@@ -21,9 +21,12 @@ affiliated with either marketplace.
   product page with an image gallery.
 - **Cart per shop.** Each shop is a separate order and payment, as the protocol needs.
 - **Checkout.** Pick a shipping option and enter delivery details with the on-screen keyboard.
-  The details live only in the checkout screen's memory. They are never written to storage,
-  are wiped when the screen closes, and leave the TV only inside a NIP-44 encrypted gift wrap
-  addressed to the shop.
+  The details live only in the checkout screen's memory. They are wiped when the screen
+  closes, and leave the TV only inside a NIP-44 encrypted gift wrap addressed to the shop.
+  They are never stored in readable form (see "Saved addresses" below).
+- **Saved addresses, locked to your Nostr key.** At checkout you can choose "Save this address
+  on this TV". Next time, "Use a saved address" fills the form after a tap on your phone.
+  Manage them under Settings → Saved addresses.
 - **Sign in only with a NIP-46 remote signer.** Scan a `nostrconnect://` QR code with a signer
   on your phone (for example Amber), or enter a `bunker://` link. An `nsec`, `ncryptsec` or raw
   hex key is refused. Browsing works without signing in.
@@ -33,6 +36,10 @@ affiliated with either marketplace.
   sent in the shop's format.
 - **Order status.** "Check for updates" reads the shop's replies: public events for Plebeian
   shops, and gift wraps that your phone decrypts for Conduit shops.
+- **Buy again.** From Orders or an order's page, put the same items back in that shop's cart
+  and open the cart. Each item is read fresh from the shop's latest listing, so it has today's
+  price. Anything that's gone, out of stock, short or now at a different price is listed first.
+  It only fills the cart: you still check out and confirm as usual.
 - **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
 
 ## How the two marketplaces differ
@@ -57,6 +64,39 @@ listings say "Conduit …". Everything else gets the Gamma dialect.
 summary (items, amount, your pubkey) is public, exactly as Plebeian Market publishes it. Your
 name, address, email and phone are never in public events. `Dispatcher` refuses to publish
 any event carrying them.
+
+## Saved addresses: locked, on this TV
+
+Typing an address with a remote is slow, so you can save it. This is how it stays private:
+
+- **Locked to your Nostr key.** When you save an address, the TV sends it to your phone's
+  signer (for example Amber), which encrypts it with NIP-44 *to your own key*. Only that key
+  can open it again. The TV never has your key, so it can't open the address by itself: each
+  time you use it, your phone decrypts it (one tap).
+- **Only the locked copy is stored.** The browser storage holds ciphertext and a random id,
+  under your public key. The nickname ("Home", "Work") is inside the ciphertext too, so the
+  list shows "Saved address 1, 2…" until you unlock it. The exact format is:
+  ```
+  localStorage["sofa-market:addresses:<your pubkey in hex>"] =
+    {"v":1,"entries":[{"id":"<random uuid>","ct":"<NIP-44 v2 ciphertext, base64>"}]}
+  ```
+  If a signer hands back anything that isn't a NIP-44 payload, nothing is stored.
+- **Only on this TV.** Saved addresses are never sent to a shop or published to a relay, and
+  never appear in URLs or logs. (Saving and unlocking are requests to your own phone over the
+  NIP-46 signer channel, which is itself encrypted between the TV and your phone, the same
+  channel that signs your orders.) They don't sync to other devices, and another TV has its own list.
+- **Per account.** Someone signed in with a different Nostr key sees none of yours, and their
+  phone couldn't open them anyway.
+- **If you lose your Nostr key, the saved addresses are lost too.** Nobody can recover them,
+  not even from this TV. Just type the address again.
+- **Opened addresses aren't kept.** An unlocked address lives only in the checkout (or
+  Settings) screen's memory and is wiped when you leave it, like a typed one.
+- **Saving is your choice, every time.** "Save this address on this TV" is off by default.
+  Turning it on asks you to confirm before your phone encrypts anything. Saving works in DRY
+  RUN too, because it sends nothing to a shop or relay.
+- **If your phone says no** (or doesn't answer within two minutes), nothing breaks: you type
+  the address as before.
+- **Delete** one, or all of them, under Settings → Saved addresses.
 
 ## Setup (development)
 
@@ -115,15 +155,16 @@ After a rebuild, the service picks up the new `dist/` with no restart needed.
 - **No wallet on the TV.** It asks the shop's LNURL server for an invoice of exactly the order
   total (live mode only). It refuses an invoice for any other amount and only follows https on
   the lightning address's own domain. It shows the invoice as a QR code.
-- **Delivery details** are never stored, logged or put in public events. Previews show them
-  redacted.
+- **Delivery details** are never logged or put in public events, and never stored in readable
+  form: a saved address is kept only as ciphertext locked to your own Nostr key. The order
+  history refuses any record carrying an address. Previews show them redacted.
 - **Relay reads are short subscriptions** that close at EOSE or on timeout.
 
 ## Status: what's done, and the gaps
 
-Done: everything under "What it does", with 69 unit tests (parsers, prices, cart, order
+Done: everything under "What it does", with 91 unit tests (parsers, prices, cart, order
 totals, both adapters, the dispatcher's dry-run and safety rules, gift-wrap round trips,
-signer input rules, LNURL checks, checkout flow, catalogue). It builds, and `svelte-check` is
+signer input rules, LNURL checks, checkout flow, catalogue, saved addresses and Buy again). It builds, and `svelte-check` is
 clean. Parsing has been checked read-only against real listings on both marketplaces' relays.
 
 **No real order has been placed yet.** The first live order needs your approval, and ideally
@@ -150,5 +191,12 @@ Gaps and next steps:
    dialect. Their merchant tools have not been checked.
 9. **Featured** uses a curator list only if you set `VITE_CURATOR_PUBKEY`. Otherwise it shows
    the newest listings.
-10. **On-screen polish**: no UI test harness yet. The screens have been compiled, but not yet
+10. **Saved addresses need a signer that encrypts to your own key.** They use the
+    `nip44_encrypt` / `nip44_decrypt` permissions with your own pubkey as the other party.
+    NIP-44 allows this, and the app asks for both permissions at pairing. A signer that refuses
+    it shows "not saved" and you type the address instead. Not yet tried with Amber on the TV.
+11. **Buy again** compares prices only for orders placed after this version (older order records
+    didn't keep the listed price). A listing hidden or deleted by the shop shows as "no longer
+    listed".
+12. **On-screen polish**: no UI test harness yet. The screens have been compiled, but not yet
     driven on the TV.
