@@ -1,0 +1,34 @@
+{
+  "name": "sofa-market",
+  "productName": "Sofa Market",
+  "version": "0.1.0",
+  "description": "A 10-foot, remote-driven client for Nostr marketplaces (Gamma market spec), for a living-room TV PC",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "svelte-check --tsconfig tsconfig.json --fail-on-warnings",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build",
+    "check:relays": "rolldown scripts/check-relays.ts --platform node --format esm --file node_modules/.cache/check-relays.mjs && node node_modules/.cache/check-relays.mjs"
+  },
+  "dependencies": {
+    "@scure/base": "^2.5.1",
+    "nostr-tools": "^2.26.1",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^24.19.4",
+    "jsdom": "^31.0.1",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "~5.9.0",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

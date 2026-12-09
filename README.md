@@ -1,0 +1,154 @@
+# Sofa Market
+
+A 10-foot client for Bitcoin shops on Nostr, for a living-room TV driven by a remote (arrows,
+OK, Back). It runs alongside Sofa Launcher as a
+web app on `http://127.0.0.1:8742`.
+
+It reads the open listing data that **Plebeian Market** and **Conduit Market** shops publish,
+so you can browse both in one place, and it sends orders in whichever format the shop's own
+marketplace understands. It is an independent app with its own name and design. It is not
+affiliated with either marketplace.
+
+> **It starts in DRY RUN, every time.** Orders and notes are built and shown, but nothing is
+> signed, encrypted or sent, and no invoice is created. LIVE needs a confirmation (Cancel is
+> the default) and switches off again when the app restarts. Every live order asks once more.
+
+## What it does (v1)
+
+- **Browse with the remote.** Featured (from an optional curator list) or the newest listings,
+  shops and their products, categories, and search with an on-screen keyboard. `?q=` deep
+  links run a search on open. Big images, prices in sats with a fiat equivalent, and a
+  product page with an image gallery.
+- **Cart per shop.** Each shop is a separate order and payment, as the protocol needs.
+- **Checkout.** Pick a shipping option and enter delivery details with the on-screen keyboard.
+  The details live only in the checkout screen's memory. They are never written to storage,
+  are wiped when the screen closes, and leave the TV only inside a NIP-44 encrypted gift wrap
+  addressed to the shop.
+- **Sign in only with a NIP-46 remote signer.** Scan a `nostrconnect://` QR code with a signer
+  on your phone (for example Amber), or enter a `bunker://` link. An `nsec`, `ncryptsec` or raw
+  hex key is refused. Browsing works without signing in.
+- **Pay from your phone.** The shop's Lightning invoice is shown as a big QR code to scan with
+  your phone wallet. The TV holds no wallet and never pays anything itself. Payment is detected
+  through the shop's LNURL `verify` URL (LUD-21) where offered, and then the payment proof is
+  sent in the shop's format.
+- **Order status.** "Check for updates" reads the shop's replies: public events for Plebeian
+  shops, and gift wraps that your phone decrypts for Conduit shops.
+- **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
+
+## How the two marketplaces differ
+
+The listing format is shared, so one catalogue reads both. The order format is not, so there
+is one adapter per dialect (`src/lib/market/adapters/`).
+
+| | Plebeian Market (Gamma spec) | Conduit Market |
+|---|---|---|
+| Products 30402, shipping 30406, profile kind 0 | Gamma spec | Gamma spec, plus a few extra tags of its own |
+| Order message | kind 16, `type` `"1"`, data in tags | kind 16, `type` `"order"`, data as JSON content |
+| Is the order public? | Yes. The order and payment request are public signed events with no personal data. Delivery details go in a separate gift wrap. | No. Every message is a NIP-17 gift wrap. |
+| Delivery address | One `address` tag, 5 lines, inside the gift wrap | `shippingAddress` in the JSON content, inside the gift wrap |
+| Payment | Buyer gets an invoice from the shop's `lud16` | The same (pay now), or the shop sends a `payment_request` |
+| Proof of payment | Public kind 17 receipt | Gift-wrapped kind 16 `payment_proof` |
+| Status values | pending / confirmed / processing / completed / cancelled | adds invoiced / paid / accepted / shipped / delivered / … |
+
+Which dialect a shop gets is decided by the NIP-89 `client` tag on its listings: Conduit's
+listings say "Conduit …". Everything else gets the Gamma dialect.
+
+**Privacy note for Plebeian-format orders:** to work with Plebeian's merchant tools, the order
+summary (items, amount, your pubkey) is public, exactly as Plebeian Market publishes it. Your
+name, address, email and phone are never in public events. `Dispatcher` refuses to publish
+any event carrying them.
+
+## Setup (development)
+
+```sh
+npm install
+npm run dev          # http://127.0.0.1:5174 (loopback only)
+npm run check        # svelte-check + vitest + build
+npm run check:relays # optional, read-only: parse real listings from the marketplaces' relays
+```
+
+Settings are optional, in `.env` (see `.env.example`): relays, an optional curator pubkey for
+"Featured", and the fiat currency (default GBP, or `off`).
+
+Tests use fakes only. `tests/setup.ts` makes every `fetch` and `WebSocket` throw, so no test
+can reach a relay, a wallet server or a price API.
+
+## Run it on the TV
+
+1. Copy the repo to the TV PC (for example `~/GitHub/sofa-market`), then build it:
+   ```sh
+   npm install && npm run build
+   ```
+2. Serve `dist/` on loopback with the systemd user unit:
+   ```sh
+   mkdir -p ~/.config/systemd/user
+   cp deploy/sofa-market.service ~/.config/systemd/user/   # adjust --directory if needed
+   systemctl --user daemon-reload
+   systemctl --user enable --now sofa-market.service       # start now and at login
+   curl -I http://127.0.0.1:8742/                          # should say 200 OK
+   ```
+   `npm run preview` serves `dist/` on the same address for a quick try.
+3. Add a tile to Sofa's `config.toml`:
+   ```toml
+   [[apps]]
+   id = "market"
+   name = "Market"
+   type = "web"
+   url = "http://127.0.0.1:8742/"
+   # Sofa's search (and the voice assistant) appends the encoded text: /?q=bitcoin%20mug
+   searchUrl = "http://127.0.0.1:8742/?q="
+   # The page does its own arrow-key navigation, so leave Sofa's remote helper off.
+   remoteNavigation = false
+   ```
+   The remote's Back goes back one screen, or closes a dialog. On the home screen it returns
+   to Sofa.
+
+After a rebuild, the service picks up the new `dist/` with no restart needed.
+
+## Safety
+
+- **DRY RUN by default, on every start.** Going LIVE takes a confirmation dialog with Cancel
+  focused. Each live order asks again, with Cancel focused.
+- **No keys on the TV.** Signing, seal encryption and decryption all happen on your phone
+  (NIP-46). The only keys here are a throwaway NIP-46 client key and a single-use gift-wrap
+  key per message. Neither can act as you.
+- **No wallet on the TV.** It asks the shop's LNURL server for an invoice of exactly the order
+  total (live mode only). It refuses an invoice for any other amount and only follows https on
+  the lightning address's own domain. It shows the invoice as a QR code.
+- **Delivery details** are never stored, logged or put in public events. Previews show them
+  redacted.
+- **Relay reads are short subscriptions** that close at EOSE or on timeout.
+
+## Status: what's done, and the gaps
+
+Done: everything under "What it does", with 69 unit tests (parsers, prices, cart, order
+totals, both adapters, the dispatcher's dry-run and safety rules, gift-wrap round trips,
+signer input rules, LNURL checks, checkout flow, catalogue). It builds, and `svelte-check` is
+clean. Parsing has been checked read-only against real listings on both marketplaces' relays.
+
+**No real order has been placed yet.** The first live order needs your approval, and ideally
+should go to a shop you know.
+
+Gaps and next steps:
+
+1. **First real order with each marketplace** (one Plebeian shop, one Conduit shop) to confirm
+   that the merchant tools accept our messages end to end.
+2. **Plebeian V4V splits** (kind 30078 `v4v_share`): Plebeian's own checkout pays a share of
+   the item subtotal to other recipients with separate invoices. We currently pay the whole
+   total to the shop.
+3. **Zap-based payment** (NIP-57). Plebeian and Conduit prefer a zap invoice when the shop's
+   LNURL allows it. We use plain LNURL with LUD-21 verify. Shops without `verify` need
+   "Check for updates" or the shop's confirmation instead of automatic detection.
+4. **Product variants** (`type` `variable` / `variation`): they are shown as separate listings.
+5. **Shipping**: no country filtering against your address (Plebeian writes ISO alpha-3 codes,
+   Conduit alpha-2). Conduit's weight-table shipping policy is not supported, so those items
+   can't be checked out yet.
+6. **Deletions and labels**: kind 5 deletions and Plebeian's NIP-32 "test" labels aren't
+   applied. We rely on relays to drop deleted listings.
+7. **Reviews** (kind 31555): neither marketplace shows them yet, so neither does this app.
+8. **Other Gamma-spec clients** (Shopstr listings appear on the same relays) get the Gamma
+   dialect. Their merchant tools have not been checked.
+9. **Featured** uses a curator list only if you set `VITE_CURATOR_PUBKEY`. Otherwise it shows
+   the newest listings.
+10. **On-screen polish**: no UI test harness yet. The screens have been compiled, but not yet
+    driven on the TV.

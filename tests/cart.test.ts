@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import { Cart, MAX_QTY, type CartLine } from '../src/lib/market/cart';
+import { sampleProduct } from './helpers/fakes';
+
+const OTHER = 'b'.repeat(64);
+
+describe('Cart', () => {
+  it('groups lines per merchant', () => {
+    const cart = new Cart();
+    cart.add(sampleProduct());
+    cart.add(sampleProduct({ address: `30402:${OTHER}:x`, pubkey: OTHER, d: 'x' }), 2);
+    expect([...cart.byMerchant().keys()]).toHaveLength(2);
+    expect(cart.count).toBe(3);
+  });
+
+  it('caps quantity at listed stock, and refuses out-of-stock items', () => {
+    const cart = new Cart();
+    expect(cart.add(sampleProduct({ stock: 2 }), 5)).toBe(2);
+    expect(cart.add(sampleProduct({ address: 'x', stock: 0 }))).toBe(0);
+    expect(cart.add(sampleProduct({ address: 'y', stock: 0, visibility: 'pre-order' }))).toBe(1);
+    expect(cart.add(sampleProduct({ address: 'z', stock: null }), 500)).toBe(MAX_QTY);
+  });
+
+  it('removes a line when quantity hits zero, and clears one merchant only', () => {
+    const cart = new Cart();
+    const p = sampleProduct();
+    cart.add(p);
+    cart.add(sampleProduct({ address: `30402:${OTHER}:x`, pubkey: OTHER }));
+    cart.setQuantity(p.address, 0);
+    expect(cart.lines).toHaveLength(1);
+    cart.clearMerchant(OTHER);
+    expect(cart.lines).toHaveLength(0);
+  });
+
+  it('persists catalogue facts only, and drops corrupt stored lines', () => {
+    let saved: CartLine[] = [];
+    const store = { load: () => [{ junk: true }, null], save: (l: CartLine[]) => { saved = l; } };
+    const cart = new Cart(store);
+    expect(cart.lines).toEqual([]);
+    cart.add(sampleProduct());
+    expect(Object.keys(saved[0]!).sort()).toEqual(['address', 'format', 'image', 'market', 'merchant', 'price', 'quantity', 'shipping', 'stock', 'title']);
+  });
+});

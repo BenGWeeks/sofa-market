@@ -1,0 +1,129 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { app, shortKey } from '../lib/app.svelte';
+  import { inStock, type MerchantProfile, type Product, type ShippingOption } from '../lib/market/model';
+  import { formatListed } from '../lib/market/price';
+  import Loading from '../components/Loading.svelte';
+
+  let { address }: { address: string } = $props();
+  let product = $state<Product | null>(null);
+  let profile = $state<MerchantProfile | undefined>();
+  let shipping = $state<ShippingOption[]>([]);
+  let loading = $state(true);
+  let shown = $state(0);
+
+  onMount(async () => {
+    try {
+      product = await app.catalog.product(address);
+      if (product) {
+        const p = product;
+        [profile, shipping] = await Promise.all([app.catalog.profile(p.pubkey), app.catalog.shippingOptions(p.shipping.map((s) => s.coord)).catch(() => [])]);
+      }
+    } finally {
+      loading = false;
+    }
+  });
+
+  const image = $derived(product?.images[shown]?.url ?? product?.images[0]?.url ?? '');
+  const available = $derived(product ? inStock(product) : false);
+
+  function add(goToCart: boolean) {
+    if (!product) return;
+    const qty = app.cart.add(product);
+    app.cartChanged();
+    if (!qty) { app.toast('Sold out', 'error'); return; }
+    if (goToCart) app.router.push({ name: 'checkout', merchant: product.pubkey });
+    else app.toast(`In your cart (${qty})`, 'ok');
+  }
+
+  async function share() {
+    if (!product) return;
+    const p = product;
+    const go = async () => {
+      const [r] = await app.share(p);
+      if (!r) return;
+      if (r.mode === 'dry-run') {
+        app.router.openDialog({ kind: 'preview', title: 'DRY RUN: note not posted', body: 'This is the note that would be posted. Nothing was signed or sent.', json: JSON.stringify(r.preview, null, 2) });
+      } else if (r.error) app.toast(`Not shared: ${r.error}`, 'error');
+      else app.toast(`Shared to ${r.ok} relay${r.ok === 1 ? '' : 's'}`, 'ok');
+    };
+    if (app.mode === 'live') {
+      if (!app.signer) { app.router.openDialog({ kind: 'pair' }); return; }
+      app.router.openDialog({ kind: 'confirm', title: 'Post a public note?', body: `“${p.title}” will be shared as a public Nostr note, signed on your phone. Notes are public and permanent.`, confirmLabel: 'Post note', onConfirm: go });
+    } else await go();
+  }
+</script>
+
+{#if loading}<Loading />
+{:else if !product}<p class="empty">This listing could not be found. It may have been removed.</p>
+{:else}
+  <section class="product">
+    <div class="gallery">
+      <div class="main">{#if image}<img src={image} alt={product.title} referrerpolicy="no-referrer" />{:else}<span class="ph">No picture</span>{/if}</div>
+      {#if product.images.length > 1}
+        <div class="thumbs">
+          {#each product.images as im, i (im.url)}
+            <button class="thumb" class:on={i === shown} data-focusable data-key="thumb-{i}" onfocus={() => (shown = i)} onclick={() => (shown = i)} aria-label="Picture {i + 1}">
+              <img src={im.url} alt="" loading="lazy" referrerpolicy="no-referrer" />
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <div class="info">
+      <h1>{product.title}</h1>
+      <div>
+        <p class="price big">{app.priceMain(product)}</p>
+        {#if app.priceSub(product)}<p class="muted">{app.priceSub(product)}</p>{/if}
+      </div>
+      <div class="row">
+        <button class="btn primary" data-focusable data-autofocus disabled={!available} onclick={() => add(true)}>Buy now</button>
+        <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
+        <button class="btn" data-focusable onclick={share}>Share</button>
+        <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey })}>{profile?.name || shortKey(product.pubkey)} →</button>
+      </div>
+      <div class="row">
+        {#if !available}<span class="chip">Sold out</span>
+        {:else if product.visibility === 'pre-order'}<span class="chip">Pre-order</span>
+        {:else if product.stock !== null}<span class="chip">{product.stock} in stock</span>{/if}
+        <span class="chip">{product.format === 'digital' ? 'Digital' : 'Physical'}</span>
+        {#each product.tags.slice(0, 6) as t (t)}<span class="chip">{t}</span>{/each}
+      </div>
+      {#if product.summary}<p class="summary">{product.summary}</p>{/if}
+      {#if product.description && product.description !== product.summary}<p class="desc muted">{product.description}</p>{/if}
+      {#if product.specs.length}
+        <dl class="specs">{#each product.specs as [k, v] (k + v)}<dt>{k}</dt><dd>{v}</dd>{/each}</dl>
+      {/if}
+      {#if product.format === 'physical'}
+        <div class="stack ship">
+          <h3>Shipping</h3>
+          {#if shipping.length}
+            {#each shipping as s (s.coord)}
+              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{:else} · anywhere{/if}</p>
+            {/each}
+          {:else}<p class="muted">The shop hasn’t published shipping options for this item.</p>{/if}
+        </div>
+      {/if}
+    </div>
+  </section>
+{/if}
+
+<style>
+  .product { display: grid; grid-template-columns: 1.15fr 1fr; gap: 4rem; padding-bottom: 6rem; align-items: start; }
+  .gallery { display: grid; gap: 1.4rem; position: sticky; top: 0; }
+  .main { aspect-ratio: 4 / 3; border-radius: calc(var(--radius) * 1.6); overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
+  .main img { width: 100%; height: 100%; object-fit: contain; background: #050a09; }
+  .ph { color: var(--muted); }
+  .thumbs { display: flex; gap: 1rem; overflow-x: auto; scrollbar-width: none; padding: 0.6rem; }
+  .thumb { flex: none; width: 9rem; height: 7rem; border-radius: var(--radius); overflow: hidden; opacity: 0.6; }
+  .thumb.on, .thumb:focus { opacity: 1; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .info { display: grid; gap: 1.8rem; align-content: start; }
+  .big { font-size: 3rem; }
+  .summary { font-size: 1.8rem; }
+  .desc { white-space: pre-line; max-height: 30rem; overflow: hidden; }
+  .specs { display: grid; grid-template-columns: auto 1fr; gap: 0.6rem 2rem; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+</style>

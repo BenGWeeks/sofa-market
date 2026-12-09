@@ -1,0 +1,13 @@
+# systemd *user* unit: serves the built app (dist/) on http://127.0.0.1:8742 for Sofa.
+# Loopback only, so nothing else on the network can reach it. (8740 is sofa-tidal.)
+# Install: see README "Run it on the TV".
+[Unit]
+Description=Sofa Market (static files on 127.0.0.1:8742)
+After=default.target
+
+[Service]
+ExecStart=/usr/bin/python3 -m http.server 8742 --bind 127.0.0.1 --directory %h/GitHub/sofa-market/dist
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

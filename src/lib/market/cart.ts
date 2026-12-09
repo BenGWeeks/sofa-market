@@ -1,0 +1,109 @@
+/**
+ * The cart, kept per merchant: an order message names exactly one merchant (both marketplaces
+ * place one order per seller), so each merchant's lines check out separately.
+ *
+ * Persisted to local storage, but only catalogue facts (what, how many, at what listed price).
+ * Shipping addresses are never part of the cart and never stored.
+ */
+import type { Market, Price, Product, ShippingRef } from './model';
+
+export interface CartLine {
+  address: string;
+  merchant: string;
+  title: string;
+  image: string;
+  price: Price;
+  quantity: number;
+  market: Market;
+  format: 'physical' | 'digital';
+  shipping: ShippingRef[];
+  /** null = the listing does not say. */
+  stock: number | null;
+}
+
+export const MAX_QTY = 99;
+
+export interface CartStore {
+  load(): unknown;
+  save(lines: CartLine[]): void;
+}
+
+export const localCartStore = (key = 'sofa-market:cart'): CartStore => ({
+  load: () => { try { return JSON.parse(localStorage.getItem(key) ?? '[]'); } catch { return []; } },
+  save: (lines) => localStorage.setItem(key, JSON.stringify(lines)),
+});
+
+const isLine = (v: unknown): v is CartLine => {
+  const l = v as CartLine;
+  return !!l && typeof l.address === 'string' && /^[0-9a-f]{64}$/.test(l.merchant) && typeof l.title === 'string'
+    && !!l.price && typeof l.price.amount === 'number' && typeof l.price.currency === 'string'
+    && Number.isInteger(l.quantity) && l.quantity > 0 && Array.isArray(l.shipping);
+};
+
+export class Cart {
+  lines: CartLine[];
+
+  constructor(private readonly store?: CartStore) {
+    const loaded = store?.load();
+    this.lines = Array.isArray(loaded) ? loaded.filter(isLine).map((l) => ({ ...l, quantity: Math.min(MAX_QTY, l.quantity) })) : [];
+  }
+
+  /** Most you can buy: the listed stock, if any (pre-orders and unknown stock cap at MAX_QTY). */
+  static cap(stock: number | null): number {
+    return stock === null ? MAX_QTY : Math.max(0, Math.min(MAX_QTY, stock));
+  }
+
+  add(p: Product, quantity = 1): number {
+    const cap = p.visibility === 'pre-order' ? MAX_QTY : Cart.cap(p.stock);
+    const existing = this.lines.find((l) => l.address === p.address);
+    if (existing) {
+      existing.quantity = Math.min(cap, existing.quantity + quantity);
+      existing.price = p.price;
+      existing.shipping = p.shipping;
+      existing.stock = p.stock;
+    } else if (cap > 0) {
+      this.lines.push({
+        address: p.address, merchant: p.pubkey, title: p.title, image: p.images[0]?.url ?? '', price: p.price,
+        quantity: Math.min(cap, quantity), market: p.market, format: p.format, shipping: p.shipping, stock: p.stock,
+      });
+    }
+    this.persist();
+    return this.lines.find((l) => l.address === p.address)?.quantity ?? 0;
+  }
+
+  setQuantity(address: string, quantity: number): void {
+    const line = this.lines.find((l) => l.address === address);
+    if (!line) return;
+    if (quantity <= 0) this.lines = this.lines.filter((l) => l !== line);
+    else line.quantity = Math.min(Cart.cap(line.stock) || MAX_QTY, Math.floor(quantity));
+    this.persist();
+  }
+
+  remove(address: string): void {
+    this.setQuantity(address, 0);
+  }
+
+  /** Lines grouped by merchant, in the order merchants were first added. */
+  byMerchant(): Map<string, CartLine[]> {
+    const groups = new Map<string, CartLine[]>();
+    for (const l of this.lines) groups.set(l.merchant, [...(groups.get(l.merchant) ?? []), l]);
+    return groups;
+  }
+
+  forMerchant(merchant: string): CartLine[] {
+    return this.lines.filter((l) => l.merchant === merchant);
+  }
+
+  clearMerchant(merchant: string): void {
+    this.lines = this.lines.filter((l) => l.merchant !== merchant);
+    this.persist();
+  }
+
+  get count(): number {
+    return this.lines.reduce((n, l) => n + l.quantity, 0);
+  }
+
+  private persist(): void {
+    this.store?.save(this.lines);
+  }
+}

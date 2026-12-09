@@ -1,0 +1,120 @@
+/**
+ * The shared catalogue model. Both Plebeian Market and Conduit Market publish their listings in
+ * the Gamma market spec (an extension of NIP-99), so one parser reads both:
+ *
+ *   30402  product listing      (NIP-99 classified, Gamma tags)
+ *   30405  collection           (Plebeian also uses one, d=featured_products, as a curated list)
+ *   30406  shipping option
+ *   0      merchant profile     (a "shop" is just a merchant's pubkey + profile; no NIP-15 stall)
+ *
+ * Orders are where the two markets differ; see ./adapters.
+ */
+export const KIND = {
+  PROFILE: 0,
+  NOTE: 1,
+  DELETION: 5,
+  DM_CHAT: 14,
+  ORDER: 16,
+  RECEIPT: 17,
+  SEAL: 13,
+  GIFT_WRAP: 1059,
+  MUTE_LIST: 10000,
+  DM_RELAYS: 10050,
+  RELAY_LIST: 10002,
+  APP_DATA: 30078,
+  PRODUCT: 30402,
+  COLLECTION: 30405,
+  SHIPPING: 30406,
+  LIST_SET: 30003,
+} as const;
+
+/** Which marketplace's order dialect a merchant expects. */
+export type Market = 'gamma' | 'conduit';
+
+export interface Price {
+  amount: number;
+  /** Upper-case ISO 4217, or SATS / BTC. */
+  currency: string;
+}
+
+export interface ProductImage {
+  url: string;
+  order: number;
+}
+
+export interface ShippingRef {
+  /** "30406:<pubkey>:<d>" (or a 30405 collection coordinate). */
+  coord: string;
+  /** Extra cost for this product with this option, in the product's currency. */
+  extraCost: number;
+}
+
+export interface Product {
+  /** "30402:<pubkey>:<d>": the addressable coordinate, stable across edits. */
+  address: string;
+  id: string;
+  pubkey: string;
+  d: string;
+  createdAt: number;
+  title: string;
+  summary: string;
+  /** Markdown or plain text, shown as plain text (never as HTML). */
+  description: string;
+  images: ProductImage[];
+  price: Price;
+  /** Lower-case category tags, de-duplicated. */
+  tags: string[];
+  specs: [string, string][];
+  /** null = the listing does not say. */
+  stock: number | null;
+  visibility: 'on-sale' | 'pre-order' | 'hidden';
+  format: 'physical' | 'digital';
+  shipping: ShippingRef[];
+  /** The publishing app, from the NIP-89 `client` tag. */
+  client: string;
+  market: Market;
+  contentWarning: boolean;
+}
+
+export interface ShippingOption {
+  coord: string;
+  pubkey: string;
+  d: string;
+  title: string;
+  price: Price;
+  /** Country codes as published (Plebeian writes alpha-3, Conduit and the spec alpha-2). Empty = anywhere. */
+  countries: string[];
+  service: string;
+  duration: string;
+}
+
+export interface MerchantProfile {
+  pubkey: string;
+  name: string;
+  picture: string;
+  banner: string;
+  about: string;
+  lud16: string;
+  lud06: string;
+}
+
+export interface Collection {
+  address: string;
+  pubkey: string;
+  d: string;
+  title: string;
+  summary: string;
+  image: string;
+  products: string[];
+}
+
+export const productAddress = (pubkey: string, d: string): string => `${KIND.PRODUCT}:${pubkey}:${d}`;
+
+/** Split "kind:pubkey:d". The d part may itself contain colons. */
+export function parseAddress(address: string): { kind: number; pubkey: string; d: string } | null {
+  const m = /^(\d+):([0-9a-f]{64}):(.*)$/.exec(address);
+  if (!m) return null;
+  return { kind: Number(m[1]), pubkey: m[2]!, d: m[3]! };
+}
+
+export const inStock = (p: Product): boolean => p.visibility === 'pre-order' || p.stock === null || p.stock > 0;

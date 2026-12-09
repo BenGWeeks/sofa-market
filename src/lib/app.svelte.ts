@@ -1,0 +1,164 @@
+/**
+ * The app's shared state: config, router, catalogue, cart, orders, signer and the dry-run /
+ * live switch. Screens read from here; all side effects go through the modules it wires up.
+ */
+import { readConfig } from './config';
+import { conduitAdapter } from './market/adapters';
+import type { PlannedEvent } from './market/adapters/types';
+import { Cart, localCartStore } from './market/cart';
+import { Catalog } from './market/catalog';
+import type { CheckoutDeps } from './market/checkout';
+import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
+import { localHistoryStore, OrderHistory } from './market/history';
+import type { Market, Product } from './market/model';
+import { fetchRates, formatFiat, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
+import { shareNote } from './market/share';
+import { Router } from './nav/router.svelte';
+import { publishToRelays, queryRelays, relaysFromList } from './nostr/relays';
+import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
+import { checkSettled, requestInvoice } from './pay/lnurl';
+
+export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
+
+const SESSION_KEY = 'sofa-market:signer';
+/** Used as the buyer in DRY RUN previews when nobody has signed in. */
+export const PREVIEW_BUYER = '0'.repeat(64);
+
+class AppState {
+  config = readConfig(import.meta.env);
+  router = new Router();
+  catalog = new Catalog({ relays: this.config.readRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
+
+  cart = new Cart(localCartStore());
+  /** Bumped on every cart change so screens re-read `cart`. */
+  cartTick = $state(0);
+  history = new OrderHistory(localHistoryStore());
+  historyTick = $state(0);
+
+  dispatcher = new Dispatcher();
+  /** Always 'dry-run' at start-up: live mode is never remembered. */
+  mode = $state<Mode>('dry-run');
+
+  signer: RemoteSigner | null = null;
+  userPubkey = $state('');
+
+  rates = $state<Rates>({});
+  fiat = $state(this.config.fiatCurrency);
+
+  toasts = $state<Toast[]>([]);
+  #toastId = 0;
+
+  constructor() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
+      if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false);
+    } catch { /* no saved session */ }
+  }
+
+  start(): void {
+    const q = new URLSearchParams(location.search).get('q')?.trim();
+    this.router.start(window, q ? { name: 'search', query: q.slice(0, 120) } : undefined);
+    void this.refreshRates();
+  }
+
+  async refreshRates(): Promise<void> {
+    try { this.rates = await fetchRates(); } catch { /* fiat display just stays off */ }
+  }
+
+  toast(text: string, tone: Toast['tone'] = 'info'): void {
+    const id = ++this.#toastId;
+    this.toasts = [...this.toasts, { id, text, tone }];
+    setTimeout(() => { this.toasts = this.toasts.filter((t) => t.id !== id); }, tone === 'error' ? 7000 : 4000);
+  }
+
+  // --- prices -------------------------------------------------------------------------------
+  sats(p: Pick<Product, 'price'>): number | null {
+    return toSats(p.price, this.rates);
+  }
+  priceMain(p: Pick<Product, 'price'>): string {
+    const s = this.sats(p);
+    return s === null ? formatListed(p.price) : formatSats(s);
+  }
+  /** Secondary line: the fiat equivalent (or the listed fiat price). */
+  priceSub(p: Pick<Product, 'price'>): string {
+    if (p.price.currency !== 'SATS' && p.price.currency !== 'BTC') return `listed at ${formatListed(p.price)}`;
+    if (!this.fiat) return '';
+    const s = this.sats(p);
+    const f = s === null ? null : satsToFiat(s, this.fiat, this.rates);
+    return f === null ? '' : `≈ ${formatFiat(f, this.fiat)}`;
+  }
+  satsWithFiat(sats: number): string {
+    const f = this.fiat ? satsToFiat(sats, this.fiat, this.rates) : null;
+    return f === null ? formatSats(sats) : `${formatSats(sats)} (≈ ${formatFiat(f, this.fiat)})`;
+  }
+
+  // --- cart ---------------------------------------------------------------------------------
+  cartChanged(): void { this.cartTick++; }
+  historyChanged(): void { this.historyTick++; }
+
+  // --- signer -------------------------------------------------------------------------------
+  adopt(signer: RemoteSigner, saved: SavedSession, persist = true): void {
+    this.signer = signer;
+    this.userPubkey = saved.userPubkey;
+    if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+  }
+
+  async signOut(): Promise<void> {
+    try { await this.signer?.close?.(); } catch { /* ignore */ }
+    this.signer = null;
+    this.userPubkey = '';
+    localStorage.removeItem(SESSION_KEY);
+    this.setMode('dry-run');
+  }
+
+  // --- dry run / live -----------------------------------------------------------------------
+  setMode(mode: Mode, confirmed = false): void {
+    if (mode === 'live') this.dispatcher.goLive(confirmed); else this.dispatcher.goDryRun();
+    this.mode = this.dispatcher.mode;
+  }
+
+  /** Where each planned event goes. Conduit merchants are reached at their DM inbox relays. */
+  sendContext(market: Market, extraRelays?: string[]): SendContext {
+    return {
+      signer: this.signer,
+      buyer: this.userPubkey || PREVIEW_BUYER,
+      publish: publishToRelays,
+      relaysFor: async (p: PlannedEvent) => {
+        if (extraRelays) return extraRelays;
+        if (p.audience === 'private' && market === 'conduit' && p.recipient) {
+          const { dm, nip65 } = await this.catalog.inboxRelayEvents(p.recipient);
+          const inbox = relaysFromList(dm);
+          return inbox.length ? inbox : relaysFromList(nip65).length ? relaysFromList(nip65) : this.config.conduitOrderRelays;
+        }
+        return market === 'conduit' ? this.config.conduitOrderRelays : this.config.gammaOrderRelays;
+      },
+    };
+  }
+
+  checkoutDeps(market: Market): CheckoutDeps {
+    const f = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) };
+    return {
+      dispatcher: this.dispatcher,
+      ctx: this.sendContext(market),
+      history: this.history,
+      freshLud16: (pk) => this.catalog.freshLud16(pk),
+      requestInvoice: (a, s, c) => requestInvoice(a, s, c, f),
+      checkSettled: (u) => checkSettled(u, f),
+    };
+  }
+
+  /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
+  async share(p: Product): Promise<SentEvent[]> {
+    const template = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
+    const planned: PlannedEvent = { label: 'Note (public)', audience: 'public', template, personal: false };
+    return this.dispatcher.send([planned], this.sendContext('gamma', this.config.noteRelays));
+  }
+
+  marketLabel(market: Market): string {
+    return market === 'conduit' ? conduitAdapter.label : 'Gamma market spec (Plebeian Market and others)';
+  }
+}
+
+export const app = new AppState();
+
+export const shortKey = (pubkey: string): string => `${pubkey.slice(0, 8)}…${pubkey.slice(-4)}`;
