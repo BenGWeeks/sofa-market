@@ -16,6 +16,12 @@
   const record = $derived((app.historyTick, app.history.get(orderId)));
   let summary = $state<OrderSummary | null>(null);
   let checking = $state(false);
+  let reordering = $state(false);
+  async function buyAgain() {
+    if (!record) return;
+    reordering = true;
+    try { await app.buyAgain(record); } finally { reordering = false; }
+  }
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const invoice = $derived(summary?.invoice && !record?.invoice ? summary.invoice : record?.invoice);
@@ -93,6 +99,7 @@
         <p class="small muted">Order format: {app.marketLabel(record.market)}</p>
         <div class="row">
           {#if record.mode === 'live'}<button class="btn primary" data-focusable data-autofocus disabled={checking} onclick={checkUpdates}>{checking ? 'Checking…' : 'Check for updates'}</button>{/if}
+          <button class="btn" data-focusable data-key="buy-again" disabled={reordering || !record.lines.length} onclick={buyAgain}>{reordering ? 'Checking the shop…' : 'Buy again'}</button>
           <button class="btn" data-focusable onclick={() => app.router.tabTo({ name: 'orders' })}>All orders</button>
           {#if record.mode === 'dry-run'}<button class="btn" data-focusable onclick={() => { app.history.remove(record.orderId); app.historyChanged(); app.router.tabTo({ name: 'orders' }); }}>Delete practice order</button>{/if}
         </div>

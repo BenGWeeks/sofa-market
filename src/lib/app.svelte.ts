@@ -10,9 +10,10 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
-import { localHistoryStore, OrderHistory } from './market/history';
+import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
 import type { Market, Product } from './market/model';
 import { fetchRates, formatFiat, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
+import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
 import { Router } from './nav/router.svelte';
 import { publishToRelays, queryRelays, relaysFromList } from './nostr/relays';
@@ -157,6 +158,39 @@ class AppState {
     const template = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
     const planned: PlannedEvent = { label: 'Note (public)', audience: 'public', template, personal: false };
     return this.dispatcher.send([planned], this.sendContext('gamma', this.config.noteRelays));
+  }
+
+  /**
+   * "Buy again": the order's items, at their latest listing, back in that shop's cart, then the
+   * cart opens. Anything gone, sold out, short or re-priced is spelled out first. It never
+   * places an order: checkout (and its confirmations) still does that.
+   */
+  async buyAgain(r: OrderRecord): Promise<void> {
+    let plan: ReorderPlan;
+    try {
+      plan = await prepareReorder(r, (addresses) => this.catalog.byAddresses(addresses));
+    } catch (e) {
+      this.toast(`Couldn’t check the shop’s listings: ${(e as Error).message}`, 'error');
+      return;
+    }
+    const issues = plan.issues.map((i) => `• ${describeIssue(i)}`).join('\n');
+    const fill = () => {
+      const n = applyReorder(this.cart, plan);
+      this.cartChanged();
+      this.router.tabTo({ name: 'cart' });
+      this.toast(`In your cart: ${n} item${n === 1 ? '' : 's'} from this order. Nothing is ordered until you check out.`, 'ok');
+    };
+    if (!plan.add.length) {
+      this.router.openDialog({
+        kind: 'confirm', title: 'Can’t buy this again', body: `${issues}\nNothing was added to your cart.`,
+        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant }),
+      });
+    } else if (plan.issues.length) {
+      this.router.openDialog({
+        kind: 'confirm', title: 'Some things have changed', body: `${issues}\nThe rest goes in your cart at today’s prices. Nothing is ordered until you check out.`,
+        confirmLabel: 'Add to cart', onConfirm: fill,
+      });
+    } else fill();
   }
 
   marketLabel(market: Market): string {

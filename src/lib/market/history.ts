@@ -3,7 +3,7 @@
  * stored is what is already in the public order message (ids, items, sats): NEVER the
  * delivery name, address, email or phone.
  */
-import type { Market } from './model';
+import type { Market, Price } from './model';
 import type { OrderDraft } from './order';
 
 export interface OrderRecord {
@@ -13,7 +13,8 @@ export interface OrderRecord {
   market: Market;
   createdAt: number;
   totalSats: number;
-  lines: { address: string; title: string; quantity: number }[];
+  /** `listed` is the listing's own price when ordered (for "Buy again"; older records lack it). */
+  lines: { address: string; title: string; quantity: number; listed?: Price }[];
   /** 'dry-run' records are kept so the flow can be practised; they were never sent. */
   mode: 'dry-run' | 'live';
   invoice?: string;
@@ -35,7 +36,7 @@ const FORBIDDEN = ['delivery', 'address', 'name', 'email', 'phone', 'shippingAdd
 export function recordFromDraft(d: OrderDraft, mode: OrderRecord['mode']): OrderRecord {
   return {
     orderId: d.orderId, merchant: d.merchant, buyer: d.buyer, market: d.market, createdAt: d.createdAt, totalSats: d.totalSats,
-    lines: d.lines.map((l) => ({ address: l.address, title: l.title, quantity: l.quantity })), mode,
+    lines: d.lines.map((l) => ({ address: l.address, title: l.title, quantity: l.quantity, listed: { amount: l.listed.amount, currency: l.listed.currency } })), mode,
   };
 }
 
