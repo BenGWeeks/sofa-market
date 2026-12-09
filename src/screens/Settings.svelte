@@ -1,5 +1,54 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { app, shortKey } from '../lib/app.svelte';
+  import type { SavedAddress } from '../lib/market/addresses';
+  import type { Delivery } from '../lib/market/order';
+
+  // Saved addresses: placeholders until the phone unlocks one; unlocked copies live only in
+  // this screen's memory and are wiped when it closes or the account changes.
+  const saved = $derived((app.addressTick, app.userPubkey ? app.addresses.list(app.userPubkey) : []));
+  let unlocked = $state<Record<string, SavedAddress>>({});
+  let unlocking = $state('');
+  let ownerOfUnlocked = '';
+  $effect(() => { if (app.userPubkey !== ownerOfUnlocked) { ownerOfUnlocked = app.userPubkey; unlocked = {}; } });
+  onDestroy(() => { unlocked = {}; });
+
+  const lines: (keyof Delivery)[] = ['name', 'street', 'extra', 'city', 'state', 'postcode', 'country', 'email', 'phone'];
+
+  async function unlock(id: string) {
+    const signer = app.signer, pubkey = app.userPubkey;
+    if (!signer || !pubkey) { app.router.openDialog({ kind: 'pair' }); return; }
+    unlocking = id;
+    app.toast('Unlock it on your phone…');
+    try {
+      const a = await app.addresses.unlock(pubkey, signer, id);
+      if (app.userPubkey === pubkey) unlocked = { ...unlocked, [id]: a };
+    } catch (e) {
+      app.toast((e as Error).message, 'error');
+    } finally {
+      unlocking = '';
+    }
+  }
+  function hide(id: string) {
+    const { [id]: _, ...rest } = unlocked;
+    unlocked = rest;
+  }
+  function remove(id: string, label: string) {
+    const pubkey = app.userPubkey;
+    app.router.openDialog({
+      kind: 'confirm', danger: true, title: `Delete ${unlocked[id]?.nickname || label}?`,
+      body: 'It is removed from this TV. Nothing else has a copy.', confirmLabel: 'Delete',
+      onConfirm: () => { app.addresses.remove(pubkey, id); hide(id); app.addressesChanged(); app.toast('Saved address deleted', 'ok'); },
+    });
+  }
+  function removeAll() {
+    const pubkey = app.userPubkey;
+    app.router.openDialog({
+      kind: 'confirm', danger: true, title: 'Delete all saved addresses?',
+      body: `All ${saved.length} addresses saved on this TV for this Nostr account are removed. Nothing else has a copy.`, confirmLabel: 'Delete all',
+      onConfirm: () => { app.addresses.clear(pubkey); unlocked = {}; app.addressesChanged(); app.toast('All saved addresses deleted', 'ok'); },
+    });
+  }
 
   function toggleLive() {
     if (app.mode === 'live') { app.setMode('dry-run'); app.toast('Back to DRY RUN: nothing will be sent.'); return; }
@@ -28,6 +77,34 @@
   </div>
 
   <div class="panel stack">
+    <h2>Saved addresses</h2>
+    {#if !app.userPubkey}
+      <p class="muted">Sign in to see the delivery addresses saved on this TV for your Nostr account.</p>
+    {:else if !saved.length}
+      <p class="muted">None saved. At checkout, turn on “Save this address on this TV”: your phone locks it to your Nostr key and only the locked copy is kept here.</p>
+    {:else}
+      <p class="muted small">Locked to your Nostr key and kept only on this TV. Unlocking one asks your phone. If you lose your Nostr key, they can’t be opened again.</p>
+      {#each saved as s (s.id)}
+        {@const a = unlocked[s.id]}
+        <div class="addr">
+          <div class="what">
+            <strong>{a ? a.nickname || s.label : s.label}</strong>
+            {#if a}
+              {#each lines as k (k)}{#if a.delivery[k]}<span class="small">{a.delivery[k]}</span>{/if}{/each}
+            {:else}<span class="small muted">Locked</span>{/if}
+          </div>
+          <div class="row">
+            {#if a}<button class="btn" data-focusable onclick={() => hide(s.id)}>Lock</button>
+            {:else}<button class="btn" data-focusable disabled={!!unlocking} onclick={() => unlock(s.id)}>{unlocking === s.id ? 'Check your phone…' : 'Unlock'}</button>{/if}
+            <button class="btn danger" data-focusable onclick={() => remove(s.id, s.label)}>Delete</button>
+          </div>
+        </div>
+      {/each}
+      <div class="row"><button class="btn danger" data-focusable onclick={removeAll}>Delete all</button></div>
+    {/if}
+  </div>
+
+  <div class="panel stack">
     <h2>Sending</h2>
     <p>Mode: <strong class:live={app.mode === 'live'} class="mode">{app.mode === 'live' ? 'LIVE' : 'DRY RUN'}</strong></p>
     <p class="muted small">DRY RUN builds orders and notes and shows them, but signs and sends nothing and creates no invoices.</p>
@@ -51,5 +128,7 @@
 
 <style>
   .mode { color: var(--dry); }
+  .addr { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1.2rem 1.6rem; border-radius: var(--radius); background: var(--surface-2); }
+  .what { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; align-items: baseline; }
   .mode.live { color: var(--live); }
 </style>

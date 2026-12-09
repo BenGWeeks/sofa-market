@@ -8,7 +8,9 @@
  * uses an nsec: anything that looks like one is refused.
  *
  * Orders travel as NIP-17 gift wraps, so besides signing, the signer is asked to NIP-44
- * encrypt (the order to the merchant) and decrypt (the merchant's replies to us).
+ * encrypt (the order to the merchant) and decrypt (the merchant's replies to us). Saved
+ * delivery addresses use the same two permissions with the user's OWN pubkey as the peer, so
+ * they are locked to the user's key (see market/addresses).
  */
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/core';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
@@ -33,7 +35,7 @@ export interface SavedSession {
 
 /**
  * Asked for at pairing: order messages (16), payment receipts (17), gift-wrap seals (13), a
- * shared note (1), and NIP-44 for the gift wraps. Nothing else: this app never publishes
+ * shared note (1), and NIP-44 for the gift wraps and saved addresses. Nothing else: this app never publishes
  * listings, profiles or anything on its own.
  */
 export const PERMISSIONS = ['get_public_key', 'sign_event:16', 'sign_event:17', 'sign_event:13', 'sign_event:1', 'nip44_encrypt', 'nip44_decrypt'];

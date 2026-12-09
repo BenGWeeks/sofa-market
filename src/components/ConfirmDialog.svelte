@@ -8,12 +8,16 @@
     await app.router.closeDialog();
     await dialog.onConfirm();
   }
+  async function no() {
+    await app.router.closeDialog();
+    await dialog.onCancel?.();
+  }
 </script>
 
 <Frame title={dialog.title}>
   <p class="body">{dialog.body}</p>
   <div class="row end">
-    <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
+    <button class="btn" data-focusable data-autofocus onclick={no}>{dialog.cancelLabel ?? 'Cancel'}</button>
     <button class="btn" class:danger={dialog.danger} class:primary={!dialog.danger} data-focusable onclick={yes}>{dialog.confirmLabel}</button>
   </div>
 </Frame>

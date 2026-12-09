@@ -1,8 +1,9 @@
 /**
- * The app's shared state: config, router, catalogue, cart, orders, signer and the dry-run /
- * live switch. Screens read from here; all side effects go through the modules it wires up.
+ * The app's shared state: config, router, catalogue, cart, orders, saved addresses, signer and
+ * the dry-run / live switch. Screens read from here; all side effects go through the modules it wires up.
  */
 import { readConfig } from './config';
+import { AddressBook, localAddressStore } from './market/addresses';
 import { conduitAdapter } from './market/adapters';
 import type { PlannedEvent } from './market/adapters/types';
 import { Cart, localCartStore } from './market/cart';
@@ -34,6 +35,9 @@ class AppState {
   cartTick = $state(0);
   history = new OrderHistory(localHistoryStore());
   historyTick = $state(0);
+  /** Saved delivery addresses: ciphertext only, locked to the signed-in key (see market/addresses). */
+  addresses = new AddressBook(localAddressStore());
+  addressTick = $state(0);
 
   dispatcher = new Dispatcher();
   /** Always 'dry-run' at start-up: live mode is never remembered. */
@@ -95,6 +99,7 @@ class AppState {
   // --- cart ---------------------------------------------------------------------------------
   cartChanged(): void { this.cartTick++; }
   historyChanged(): void { this.historyTick++; }
+  addressesChanged(): void { this.addressTick++; }
 
   // --- signer -------------------------------------------------------------------------------
   adopt(signer: RemoteSigner, saved: SavedSession, persist = true): void {

@@ -3,8 +3,9 @@
  * sats in the order's `amount`), converted from listed prices with the current rate.
  *
  * The delivery details (name, address, email, phone) live only in the draft object in memory
- * while checkout is open. They are never written to storage, and they leave this app only
- * inside a NIP-44 encrypted gift wrap addressed to the merchant.
+ * while checkout is open. They are never written to storage in the clear (a saved address is
+ * stored only as ciphertext locked to the buyer's own key, see ./addresses), and they leave
+ * this app only inside a NIP-44 encrypted gift wrap addressed to the merchant.
  */
 import type { CartLine } from './cart';
 import type { Market, ShippingOption } from './model';
