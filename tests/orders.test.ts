@@ -2091,7 +2091,7 @@ describe('a code to pay shows only right after the shop’s latest word has been
     const newer = w.now;
     await w.shopSays(paymentRequest({ order: other, to: w.phone.pubkey, at: newer, sats: TOTAL, expiration: newer + 20, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: newer, preimage: '33'.repeat(32) })]] }));
     expect(await w.show()).toBe('code');
-    expect(journal(w)).toHaveLength(2);
+    expect(journal(w)).toHaveLength(1); // the older one: take() would never act on it
     w.restart();
     phoneBack();
     w.now += 60; // the replacement has run out: read now, it counts for nothing, but its note still does
@@ -2125,6 +2125,96 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(w.relay(SHOP_INBOX[0]!).received.length).toBeGreaterThan(before);
   });
 
+  it('a "pending" whose envelope is gone doesn’t hold back the valid request after it', async () => {
+    const { w, other, phoneBack } = await busyOther((x, o) => statusUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'pending' }));
+    const pending = w.relay(MY_INBOX).events.at(-1)!;
+    await w.shopSays(paymentRequest({ order: other, to: w.phone.pubkey, at: w.now + 1, sats: TOTAL, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now + 1 })]] }));
+    expect(await w.show()).toBe('code');
+    expect((journal(w) as { decision: string }[]).map((n) => n.decision)).toEqual(['answered', 'superseded']);
+    w.restart();
+    phoneBack();
+    w.relay(MY_INBOX).events = w.relay(MY_INBOX).events.filter((e) => e !== pending);
+    await w.orders.check(other);
+    await w.orders.check(other);
+    expect([journal(w), w.history.get(other)!.attempts.length]).toEqual([[], 1]);
+    expect(await w.orders.show(other)).toHaveProperty('until');
+  });
+
+  it('a step on whose envelope is gone holds its order only until something newer for that order is taken in', async () => {
+    const { w, other, phoneBack } = await busyOther((x, o) => statusUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'confirmed' }));
+    const confirmed = w.relay(MY_INBOX).events.at(-1)!;
+    expect(await w.show()).toBe('code');
+    expect(journal(w)).toMatchObject([{ orderId: other, decision: 'moved-on' }]);
+    w.restart();
+    phoneBack();
+    w.relay(MY_INBOX).events = w.relay(MY_INBOX).events.filter((e) => e !== confirmed);
+    await w.orders.check(other);
+    expect(journal(w)).toHaveLength(1); // nothing newer yet: it still holds
+    const sent = w.relay(SHOP_INBOX[0]!).received.length;
+    await w.orders.say(other, 'Any news?').catch(() => {});
+    await w.orders.work();
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBe(sent); // its message to the shop waits
+    w.now += 5;
+    await w.shopSays(paymentRequest({ order: other, to: w.phone.pubkey, at: w.now, sats: TOTAL, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now })]] }));
+    await w.orders.check(other);
+    expect(journal(w)).toEqual([]);
+    expect(await w.orders.show(other)).toHaveProperty('until');
+    await w.orders.work();
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBeGreaterThan(sent);
+  });
+
+  it('notes are told apart by buyer, order and message: another note with the same message id doesn’t stand in', async () => {
+    const { w, other, phoneBack } = await busyOther((x, o) => statusUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'cancelled' }));
+    const cancel = w.relay(MY_INBOX).events.at(-1)!;
+    expect(await w.show()).toBe('code');
+    const [note] = journal(w) as Record<string, unknown>[], someone = getPublicKey(generateSecretKey());
+    const strays = [{ ...note, buyer: someone }, { ...note, orderId: '7c1f2f0e-0000-4000-8000-00000000000f' }];
+    w.disk.set('journal', JSON.stringify(strays));
+    w.now += 5;
+    expect(await w.show()).toBe('code'); // still busy: read again, and written down again
+    expect(journal(w)).toEqual([...strays, note]);
+    w.restart();
+    phoneBack();
+    w.relay(MY_INBOX).events = w.relay(MY_INBOX).events.filter((e) => e !== cancel);
+    await w.orders.work();
+    expect([w.history.get(other)!.cancelled, journal(w)]).toEqual(['shop', strays]);
+  });
+
+  it('a stored note that isn’t all five fields is deleted from storage', async () => {
+    const w = await invoiced(), good = { orderId: 'gone', buyer: w.phone.pubkey, id: 'cd'.repeat(32), decision: 'moved-on', until: null };
+    // Five fields, but not a note: on its own it is still deleted.
+    w.disk.set('journal', JSON.stringify([{ orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'TRACK-788', decision: 'shipped', until: 'soon' }]));
+    w.restart();
+    await w.orders.work();
+    expect(w.disk.get('journal') ?? '[]').toBe('[]');
+    w.disk.set('journal', JSON.stringify([
+      { orderId: ORDER_ID, buyer: w.phone.pubkey, tracking: 'TRACK-789' },
+      { orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'ab'.repeat(32), decision: 'moved-on', note: 'Left at door 7' },
+      'TRACK-790', null, [good], good,
+    ]));
+    w.restart();
+    await w.orders.work();
+    expect(journal(w)).toEqual([good]);
+    expect(w.disk.get('journal')).not.toMatch(/TRACK|door/);
+    expect(await w.show()).toBe('code');
+  });
+
+  it('news that couldn’t be written down: any reading that takes it in lets background work go on, no Check needed', async () => {
+    const { w, other, free } = await busyOther((x, o) => statusUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'processing' }));
+    const { save } = w.deps.journal!;
+    w.deps.journal!.save = () => { throw new Error('QuotaExceededError'); };
+    expect(await w.show()).toMatch(/Try again/);
+    w.deps.journal!.save = save;
+    const before = w.relay(SHOP_INBOX[0]!).received.length;
+    await free().catch(() => {});
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBe(before);
+    w.now += 5;
+    expect(await w.show()).toBe('code'); // another order's reveal reads it, now that it is free
+    expect(w.history.get(other)!.orderStatus).toBe('processing');
+    await w.orders.work();
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBeGreaterThan(before);
+  });
+
   it('news written down while the shop’s relays are looked up: nothing goes out', async () => {
     const w = await invoiced(), { hash } = w.due!;
     for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
@@ -2146,9 +2236,12 @@ describe('a code to pay shows only right after the shop’s latest word has been
     await w.place();
     w.disk.set('journal', JSON.stringify([{ orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'ab'.repeat(32), decision: 'moved-on', until: null }]));
     w.now += 60;
-    await w.shopSays(says(w, 'pending'));
     await w.orders.check(ORDER_ID);
     expect([w.record.attempts, w.provider.invoices.length, w.record.outbox.filter((o) => o.what === 'payment-request')]).toEqual([[], 0, []]);
+    // Something newer from the shop, taken in: the note is stale, and the invoice is fetched.
+    await w.shopSays(says(w, 'pending'));
+    await w.orders.check(ORDER_ID);
+    expect([journal(w), w.provider.invoices.length]).toEqual([[], 1]);
   });
 
   it('another account’s note is left alone, and doesn’t touch this buyer’s reading', async () => {
