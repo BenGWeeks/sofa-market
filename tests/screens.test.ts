@@ -124,6 +124,16 @@ describe('a code to pay, on screen', () => {
     expect(page()).toMatch(/The shop cancelled this order/);
   });
 
+  it('goes at once when the order moves on while it shows: a cancellation found by "Check for an answer"', async () => {
+    await ready();
+    await showing();
+    await shopSays('my-inbox.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'cancelled' }));
+    await press('check');
+    await until(() => expect(page()).toMatch(/The shop cancelled this order/));
+    expect(code()).toBeNull();
+    expect(button('show')).toBeUndefined();
+  });
+
   it('no code while one of the two inbox relays doesn’t answer, and it says which', async () => {
     await ready();
     relays['my-second.example']!.after = 'down';

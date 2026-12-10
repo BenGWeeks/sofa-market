@@ -919,6 +919,17 @@ describe('one unresolved invoice at a time', () => {
     expect(w.due!.hash).not.toBe(hash);
   });
 
+  it('after "I’ve paid": the shop isn’t told otherwise when the provider says it is paid after all', async () => {
+    const w = await invoiced(), { hash } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    w.now += 700;
+    w.pay(0, '');
+    await expect(w.orders.sayNotPaid(ORDER_ID, hash)).rejects.toThrow(/just said that it was paid/);
+    expect(w.record.attempts[0]).not.toHaveProperty('correction');
+    await w.orders.work();
+    expect((await w.shopReads()).filter((m) => m.rumor.kind === 14).map((m) => m.rumor.content)).toEqual([expect.stringContaining('I’ve paid')]);
+  });
+
   it('an invoice belongs to one order for good: reused for another, or for this one, it is refused', async () => {
     const w = new World(), other = '7c1f2f0e-0000-4000-8000-000000000002';
     await w.place();
