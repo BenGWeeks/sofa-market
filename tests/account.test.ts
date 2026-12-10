@@ -131,8 +131,9 @@ describe('the menu’s account item and the Account page', () => {
   async function enter(value: string) {
     buttons('Use bunker://').click(); await pass(100);
     const kb = app.router.dialogs.at(-1)!.dialog as unknown as { onSubmit(v: string): void };
-    await app.router.closeDialog(); await settle();
-    kb.onSubmit(value); await ticks();
+    // As KeyboardDialog does: once it has closed, straight away (the pair dialog is put up again in between).
+    void app.router.closeDialog().then(() => { flush(); kb.onSubmit(value); });
+    await settle();
   }
 
   it('Cancel before the scan closes everything at once', async () => {
@@ -213,12 +214,56 @@ describe('the menu’s account item and the Account page', () => {
     await start({ [PLEB]: mine() }, { phone });
     item().click(); await pass(300); await ticks();
     const [qr] = phone.tries;
-    qr!.scan.ok(); await ticks(); qr!.key.ok('zz'); await settle();
+    qr!.scan.ok(); await ticks(); qr!.key.ok('f'.repeat(64)); await settle(); // hex, but no point on the curve
     expect(app.userPubkey).toBe('');
     expect(toasts()).toContain('That signer sent an invalid key.');
     expect(toasts()).not.toContain('Signed in with your phone');
     expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
-    expect(app.adoptIdentity('zz')).toBe(false);
+    expect([app.adoptIdentity('zz'), app.adoptIdentity('f'.repeat(64))]).toEqual([false, false]);
+    expect(buttons('Try again')).toBeTruthy();
+  });
+
+  it('two bunker links through the keyboard leave no QR subscription open', async () => {
+    const phone = fakePhone(), K2 = getPublicKey(generateSecretKey());
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    await enter(link); await enter(link);
+    const [, second] = phone.tries.filter((t) => t.kind === 'bunker');
+    second!.connect.ok(); await ticks(); second!.key.ok(K2); await settle();
+    expect(app.userPubkey).toBe(K2);
+    const qrs = phone.tries.filter((t) => t.kind === 'qr');
+    expect(qrs.length).toBeGreaterThan(0);
+    expect(qrs.map((t) => t.destroyed() && t.signal!.aborted)).toEqual(qrs.map(() => true));
+    expect(phone.tries.every((t) => t.destroyed())).toBe(true);
+  });
+
+  it('a refused bunker link says why in the dialog on screen, with Try again for a fresh QR', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    await enter(link);
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    expect(dialog().textContent).toContain('Connecting to your signer…');
+    expect(dialog().querySelector('svg[aria-label="QR code"]')).toBeNull(); // no QR that no longer works
+    phone.tries.find((t) => t.kind === 'bunker')!.connect.no(new Error('Refused by the signer.')); await settle();
+    expect(dialog().textContent).toContain('Refused by the signer.');
+    const before = phone.tries.length;
+    buttons('Try again').click(); await pass(300); await ticks();
+    expect(dialog().querySelector('svg[aria-label="QR code"]')).not.toBeNull();
+    expect(phone.tries.length).toBe(before + 1);
+    expect(phone.tries.at(-1)!.kind).toBe('qr');
+  });
+
+  it('a held Escape’s repeats don’t cancel the QR on screen', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    vi.spyOn(history, 'back').mockImplementation(() => {});
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true, cancelable: true }));
+    await ticks();
+    expect([qr!.signal!.aborted, qr!.destroyed()]).toEqual([false, false]);
+    expect(document.querySelector('[role="dialog"] svg[aria-label="QR code"]')).not.toBeNull();
   });
 
   it('a bunker link whose connect is refused closes its socket and says why', async () => {
@@ -260,6 +305,15 @@ describe('the menu’s account item and the Account page', () => {
     expect(localStorage.getItem('sofa-market:signer')).toBeNull();
   });
 
+  it('removes an older build’s client secret even when storage is too full to keep the key', async () => {
+    localStorage.setItem('sofa-market:signer', JSON.stringify(session));
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) { if (k === 'sofa-market:identity') throw new DOMException('full', 'QuotaExceededError'); set.call(this, k, v); });
+    await start({ [PLEB]: mine() });
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull();
+    expect(app.userPubkey).toBe('');
+  });
+
   it('moves an older build’s session to the key alone, removing its client secret', async () => {
     localStorage.setItem('sofa-market:signer', JSON.stringify(session));
     await start({ [PLEB]: mine() });
@@ -273,6 +327,21 @@ describe('the menu’s account item and the Account page', () => {
     await start({ [PLEB]: mine() });
     expect(app.userPubkey).toBe(other);
     expect(localStorage.getItem('sofa-market:signer')).toBeNull();
+  });
+
+  it('asks again for a profile pushed out of what is kept by others saved since', async () => {
+    const others = Array.from({ length: 4 }, () => generateSecretKey()), keys = others.map((k) => getPublicKey(k));
+    // Kept from before: mine the oldest, three others newer.
+    localStorage.setItem('sofa-market:accounts', JSON.stringify(Object.fromEntries([[ME, { displayName: 'Ben W', at: 1_765_000_000, seen: 1 }], ...keys.slice(0, 3).map((k, i) => [k, { name: `o${i}`, at: 1_765_000_000, seen: 2 + i }])])));
+    const events = [profile({ display_name: 'Ben W' }), ...others.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `o${i}` }), 1_765_000_000))];
+    await start({ [PLEB]: mine(events) });
+    app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(1); // nothing newer: kept as it was (and still the oldest)
+    app.adoptIdentity(keys[3]!); await pass(3000); // a fifth, saved: mine drops out
+    expect(localAccountStore().load(ME)).toBeNull();
+    app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(2);
+    expect(item().querySelector('.who')!.textContent).toBe('Ben W');
   });
 
   it('asks for a missing profile once a session, not again on signing back in, nor twice at once', async () => {

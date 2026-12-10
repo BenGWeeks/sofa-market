@@ -1,10 +1,46 @@
 <script lang="ts" module>
-  import type { PairingAttempt } from '../lib/nostr/signer';
+  import { app } from '../lib/app.svelte';
+  import { ORDERING } from '../lib/ordering';
+  import type { PairingAttempt, Paired } from '../lib/nostr/signer';
+
   /**
-   * The one sign-in attempt that may still count. It lives here, not in the dialog, because the
-   * dialog is taken down while the bunker:// keyboard is over it and put up again after.
+   * The one sign-in attempt that may still count, and the dialog now on screen to tell about it.
+   * Both live here, not in a dialog, because the dialog is taken down while the bunker:// keyboard is
+   * over it and put up again after: an answer goes to whichever copy is showing then.
    */
   let current: PairingAttempt | null = null;
+  interface View { onTop(): boolean; show(state: { status: string; failed: boolean; qr?: string }): void }
+  let view: View | null = null;
+
+  const SCAN = 'Scan this with your signer app (for example Amber), then approve on your phone.';
+
+  /** Make `a` the attempt that counts (cancelling any other), and act on its answer. */
+  function track(a: PairingAttempt): void {
+    if (current !== a) current?.cancel();
+    current = a;
+    if (a.kind === 'bunker') view?.show({ status: 'Connecting to your signer…', failed: false, qr: '' });
+    a.result.then((got) => done(a, got), (e: Error) => {
+      if (a !== current || a.cancelled) return;
+      current = null;
+      if (a.kind === 'bunker' || /invalid key/.test(e.message)) fail(e.message, true);
+      else fail('No answer from a signer. Try again, or use a bunker:// link.');
+    });
+  }
+  function done(a: PairingAttempt, got: Paired): void {
+    if (a !== current || a.cancelled || !view?.onTop()) { void a.release(); return; }
+    current = null;
+    if (ORDERING) app.adopt(a.keep(), got.saved);
+    else if (!app.adoptIdentity(got.pubkey)) { void a.release(); fail('That signer sent an invalid key.', true); return; }
+    app.toast('Signed in with your phone', 'ok');
+    void app.router.closeDialog();
+  }
+  /** It didn't work: say why, with Try again (a fresh QR) beside it. */
+  function fail(message: string, loud = false) {
+    view?.show({ status: message, failed: true, qr: '' });
+    if (loud) app.toast(message, 'error');
+  }
+  /** Leaving: whatever is under way stops now, not when the dialog has gone. */
+  function stop() { current?.cancel(); current = null; }
 </script>
 
 <script lang="ts">
@@ -17,12 +53,11 @@
    *
    * Each try is a PairingAttempt that owns all it opens. Starting another, Cancel, Back or closing
    * the dialog cancels it at once; an answer counts only from the current attempt, not cancelled,
-   * while this dialog is the one on top. Anything else is let go, and closes no other dialog.
+   * while this dialog is the one on top. Anything else is let go, and closes no other dialog. A try
+   * that fails, or is replaced while this shows, leaves Try again (a fresh QR) on screen.
    */
   import { onMount } from 'svelte';
-  import { app } from '../lib/app.svelte';
-  import { ORDERING } from '../lib/ordering';
-  import { PairingAttempt as Attempt, type Paired } from '../lib/nostr/signer';
+  import { PairingAttempt as Attempt } from '../lib/nostr/signer';
   import QrCode from './QrCode.svelte';
   import Frame from './Frame.svelte';
 
@@ -31,59 +66,34 @@
   const onTop = () => app.router.dialogs.at(-1) === me;
 
   let uri = $state('');
-  let status = $state('Scan this with your signer app (for example Amber), then approve on your phone.');
+  let status = $state(SCAN);
   let failed = $state(false);
-
-  /** Make `a` the attempt that counts (cancelling any other), and act on its answer. */
-  function track(a: PairingAttempt): void {
-    if (current !== a) current?.cancel();
-    current = a;
-    a.result.then((got) => done(a, got), (e: Error) => {
-      if (a !== current || a.cancelled) return;
-      current = null;
-      if (a.kind === 'bunker' || /invalid key/.test(e.message)) fail(e.message, true);
-      else fail('No answer from a signer. Try again, or use a bunker:// link.');
-    });
-  }
-  function done(a: PairingAttempt, got: Paired): void {
-    if (a !== current || a.cancelled || !onTop()) { void a.release(); return; }
-    current = null;
-    if (ORDERING) app.adopt(a.keep(), got.saved);
-    else if (!app.adoptIdentity(got.pubkey)) { void a.release(); fail('That signer sent an invalid key.', true); return; }
-    app.toast('Signed in with your phone', 'ok');
-    void app.router.closeDialog();
-  }
-  function fail(message: string, loud = false) {
-    failed = true;
-    status = message;
-    if (loud) app.toast(message, 'error');
-  }
+  const mine: View = { onTop, show: (s) => { status = s.status; failed = s.failed; if (s.qr !== undefined) uri = s.qr; } };
 
   function begin() {
-    failed = false;
-    status = 'Scan this with your signer app (for example Amber), then approve on your phone.';
+    mine.show({ status: SCAN, failed: false });
     try {
       const a = Attempt.qr({ relays: app.config.signerRelays, identityOnly: !ORDERING });
       uri = a.uri;
       track(a);
     } catch (e) {
-      failed = true;
-      status = (e as Error).message;
+      mine.show({ status: (e as Error).message, failed: true, qr: '' });
     }
   }
-  /** Leaving: whatever is under way stops now, not when the dialog has gone. */
-  function stop() { current?.cancel(); current = null; }
 
   onMount(() => {
+    view = mine;
     // Back from the bunker:// keyboard with a link being tried: that is the attempt, not a new QR.
-    if (current?.kind === 'bunker' && !current.cancelled) status = 'Connecting to your signer…';
+    if (current?.kind === 'bunker' && !current.cancelled) mine.show({ status: 'Connecting to your signer…', failed: false, qr: '' });
     else begin();
-    return stop;
+    return () => { if (view === mine) view = null; stop(); };
   });
   // Back cancels at once, before the page has gone back: keydown comes before the browser moves.
   // That includes Alt+Left, which is how Sofa sends the remote's Back and which the browser itself
   // acts on (so it is listened to here, in the capture phase, and left for the browser to do).
+  // A held key's repeats are not a new Back (the one that closed the keyboard may still be repeating).
   function onKey(e: KeyboardEvent) {
+    if (e.repeat) return;
     const back = ['Escape', 'BrowserBack', 'GoBack', 'Backspace'].includes(e.key) || (e.altKey && e.key === 'ArrowLeft');
     if (back && onTop()) stop();
   }
@@ -94,7 +104,7 @@
     app.router.openDialog({
       kind: 'keyboard', title: 'Enter a bunker:// link', submitLabel: 'Connect', secret: true,
       hint: 'From your signer app: “bunker://…”. Never enter your nsec (private key): it will be refused.',
-      // The keyboard has closed by now, so this sign-in is on top again.
+      // The keyboard has closed by now, so this sign-in is on top again (as another copy of this dialog).
       onSubmit: (value) => { if (onTop()) track(Attempt.bunker(value, !ORDERING)); },
     });
   }

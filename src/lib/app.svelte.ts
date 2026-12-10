@@ -11,7 +11,8 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
-import { localAccountStore, MAX_ACCOUNTS, parseAccount, type Account } from './market/account';
+import { localAccountStore, NO_PROFILE, parseAccount, type Account } from './market/account';
+import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
@@ -39,7 +40,7 @@ export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error'
 const SESSION_KEY = 'sofa-market:signer';
 /** With ordering off: who signed in, and nothing else (no signer, no client secret). */
 const IDENTITY_KEY = 'sofa-market:identity';
-const isKey = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
@@ -103,10 +104,11 @@ export class AppState {
     // counts for its key alone, and goes: no client secret is left on this TV.
     let legacy: unknown = null;
     try { legacy = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: just removed */ }
+    // The secret goes first, whatever happens next: even if storage is too full to keep the key.
+    try { localStorage.removeItem(SESSION_KEY); } catch { /* storage unavailable */ }
     try {
-      if (isSavedSession(legacy) && !isKey(localStorage.getItem(IDENTITY_KEY))) localStorage.setItem(IDENTITY_KEY, legacy.userPubkey);
-      localStorage.removeItem(SESSION_KEY);
-    } catch { /* storage unavailable */ }
+      if (isSavedSession(legacy) && isKey(legacy.userPubkey) && !isKey(localStorage.getItem(IDENTITY_KEY))) localStorage.setItem(IDENTITY_KEY, legacy.userPubkey);
+    } catch { /* full: signed out, but nothing secret is left */ }
     try {
       const who = localStorage.getItem(IDENTITY_KEY);
       if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); }
@@ -348,27 +350,32 @@ export class AppState {
   account = $state.raw<Account | null>(null);
   #accounts = localAccountStore();
   /**
-   * Keys whose profile has been asked for this session (from when the asking starts, so never twice
-   * at once, nor again on signing back in): as many as are kept, so one that has dropped out of what
-   * is kept is asked for again.
+   * Asked for already: a lookup under way, or one this session whose answer (a profile, or that
+   * there is none) is still kept. So never two at once, never again on signing back in, and one that
+   * has dropped out of what is kept is asked for again. Bounded by what is kept, plus what is in flight.
    */
-  #accountAsked: string[] = [];
+  #accountAsked = new Set<string>();
+  #accountAsking = new Set<string>();
   #knowAccount(pubkey: string): void {
     this.account = this.#accounts.load(pubkey);
-    if (this.#accountAsked.includes(pubkey)) return;
-    this.#accountAsked = [pubkey, ...this.#accountAsked.filter((k) => k !== pubkey)].slice(0, MAX_ACCOUNTS);
-    void this.#askAccount(pubkey);
+    const kept = new Set(this.#accounts.keys());
+    for (const k of this.#accountAsked) if (!kept.has(k)) this.#accountAsked.delete(k);
+    if (this.#accountAsking.has(pubkey) || this.#accountAsked.has(pubkey)) return;
+    this.#accountAsking.add(pubkey);
+    void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
   }
   async #askAccount(pubkey: string): Promise<void> {
     let newest: Account | null = null;
     try {
       const found = await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: [pubkey] });
       for (const ev of found) { const a = ev.pubkey === pubkey ? parseAccount(ev) : null; if (a && (!newest || a.at > newest.at)) newest = a; }
-    } catch { return; /* what is kept, if anything, stays */ }
+    } catch { return; /* what is kept, if anything, stays; asked again next time */ }
     const had = this.#accounts.load(pubkey);
-    if (!newest || (had && had.at >= newest.at)) return;
-    this.#accounts.save(pubkey, newest);
-    if (this.userPubkey === pubkey) this.account = newest;
+    this.#accountAsked.add(pubkey);
+    if (had && (!newest || had.at >= newest.at)) return;
+    const now = newest ?? NO_PROFILE;
+    this.#accounts.save(pubkey, now);
+    if (this.userPubkey === pubkey) this.account = now;
   }
 
   async signOut(): Promise<void> {

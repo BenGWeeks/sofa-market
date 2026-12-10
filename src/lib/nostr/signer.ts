@@ -16,6 +16,7 @@ import type { EventTemplate, VerifiedEvent } from 'nostr-tools/core';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
+import { isPublicKey } from './keys';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 
 /** What the rest of the app needs from a signer. BunkerSigner satisfies it; tests use a fake. */
@@ -112,7 +113,9 @@ export class PairingAttempt {
   cancelled = false;
   readonly uri: string;
   readonly result: Promise<Paired>;
-  #pool: SignerPool;
+  #deps: SignerDeps;
+  /** Made only when a transport is about to open, never after a release. */
+  #pool: SignerPool | null = null;
   #signer: RemoteSigner | null = null;
   #abort = new AbortController();
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,7 +123,7 @@ export class PairingAttempt {
   #released = false;
 
   private constructor(readonly kind: 'qr' | 'bunker', deps: SignerDeps, uri: string, run: (self: PairingAttempt) => Promise<Paired>) {
-    this.#pool = deps.newPool();
+    this.#deps = deps;
     this.uri = uri;
     this.result = run(this);
     this.result.catch(() => { /* the caller hears of it */ });
@@ -134,7 +137,7 @@ export class PairingAttempt {
     return new PairingAttempt('qr', deps, uri, (self) => self.#run(options.identityOnly, async () => {
       // Out of time: everything closes, and the wait ends in a refusal (it counts as no answer, not as Cancel).
       self.#timer = setTimeout(() => void self.release(), options.timeoutMs ?? 5 * 60_000);
-      const signer = await deps.fromURI(clientSecret, uri, self.#abort.signal, { skipSwitchRelays: options.identityOnly, pool: self.#pool });
+      const signer = await deps.fromURI(clientSecret, uri, self.#abort.signal, { skipSwitchRelays: options.identityOnly, pool: self.#open() });
       return { signer, clientSecret, bunker: signer.bp };
     }));
   }
@@ -146,11 +149,12 @@ export class PairingAttempt {
       if (!value.toLowerCase().startsWith('bunker://')) throw new SignerInputError('Paste a bunker:// link from your signer app.');
       const bp = await deps.parseBunkerInput(value);
       if (!bp || !bp.relays.length) throw new SignerInputError('That bunker:// link is not valid (it needs a pubkey and a relay).');
-      if (self.cancelled) throw new SignerInputError('Cancelled.');
+      self.#check();
       const clientSecret = deps.generateSecretKey();
-      const signer = deps.fromBunker(clientSecret, bp, self.#pool);
+      const signer = deps.fromBunker(clientSecret, bp, self.#open());
       self.#signer = signer;
       await signer.connect();
+      self.#check();
       return { signer, clientSecret, bunker: bp };
     }));
   }
@@ -158,12 +162,13 @@ export class PairingAttempt {
   async #run(identityOnly: boolean, open: () => Promise<{ signer: RemoteSigner; clientSecret: Uint8Array; bunker: BunkerPointer }>): Promise<Paired> {
     await Promise.resolve(); // so `this.result` exists before anything can fail
     try {
+      this.#check(); // cancelled before it began: nothing is ever opened
       const { signer, clientSecret, bunker } = await open();
       this.#signer = signer;
-      if (this.cancelled) throw new SignerInputError('Cancelled.');
+      this.#check();
       const pubkey = await signer.getPublicKey();
-      if (this.cancelled) throw new SignerInputError('Cancelled.');
-      if (typeof pubkey !== 'string' || !/^[0-9a-f]{64}$/.test(pubkey)) throw new SignerInputError('That signer sent an invalid key.');
+      this.#check();
+      if (!isPublicKey(pubkey)) throw new SignerInputError('That signer sent an invalid key.');
       return { pubkey, saved: { clientSecret: bytesToHex(clientSecret), bunker, userPubkey: pubkey } };
     } catch (e) {
       await this.release();
@@ -174,24 +179,40 @@ export class PairingAttempt {
     }
   }
 
+  /** Cancelled, released or timed out: go no further. */
+  #check(): void {
+    if (this.cancelled) throw new SignerInputError('Cancelled.');
+    if (this.#released) throw new SignerInputError('No answer from the signer.');
+  }
+  /** The attempt's own relay pool, opened now; never once it has been let go. */
+  #open(): SignerPool {
+    this.#check();
+    return (this.#pool ??= this.#deps.newPool());
+  }
+
   /** Stop: nothing it gives from now on counts, and everything it opened is closed. Synchronous in effect. */
   cancel(): void {
     this.cancelled = true;
     void this.release();
   }
 
-  /** Close everything it opened (unless kept). Safe to call any number of times, in any state. */
+  /**
+   * Close everything it opened (unless kept). Safe to call any number of times, in any state, and
+   * never skipped: each call closes whatever is open by then, so a transport that opened after an
+   * earlier release is closed by the next (`#run` releases again after every step).
+   */
   async release(): Promise<void> {
     clearTimeout(this.#timer);
     this.#abort.abort();
-    if (this.#kept || this.#released) return;
+    if (this.#kept) return;
     this.#released = true;
-    const signer = this.#signer;
+    const signer = this.#signer, pool = this.#pool;
     this.#signer = null;
+    this.#pool = null;
     // Both at once (close() does its work before its first await), then wait for the close to settle.
     let closing: Promise<void> | undefined;
     try { closing = signer?.close?.(); } catch { /* closed anyway */ }
-    try { this.#pool.destroy(); } catch { /* none */ }
+    try { pool?.destroy(); } catch { /* none */ }
     try { await closing; } catch { /* closed anyway */ }
   }
 

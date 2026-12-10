@@ -37,10 +37,14 @@ export const accountName = (pubkey: string, a: Account | null | undefined): stri
 export const MAX_ACCOUNTS = 4;
 const KEY = 'sofa-market:accounts';
 
-export interface AccountStore { load(pubkey: string): Account | null; save(pubkey: string, a: Account): void }
+/** `keys`: whose profiles are kept now (a lookup that found none is kept too, as an empty one). */
+export interface AccountStore { load(pubkey: string): Account | null; save(pubkey: string, a: Account): void; keys(): string[] }
+/** Kept for a key whose profile was looked for and not found, so it isn't looked for again and again. */
+export const NO_PROFILE: Account = { displayName: '', name: '', picture: '', nip05: '', about: '', at: 0 };
 export const localAccountStore = (): AccountStore => {
   const all = (): Record<string, Account & { seen?: number }> => { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, Account> : {}; } catch { return {}; } };
   return {
+    keys: () => Object.keys(all()),
     load: (pubkey) => {
       const a = all()[pubkey];
       if (!a || typeof a !== 'object') return null;

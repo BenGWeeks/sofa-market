@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { generateSecretKey } from 'nostr-tools/pure';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { isPublicKey } from '../src/lib/nostr/keys';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { bytesToHex } from 'nostr-tools/utils';
 import { IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SignerInputError, connectBunker, isSavedSession, looksLikePrivateKey, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
@@ -46,6 +47,11 @@ describe('NIP-46 signer', () => {
 
   it('needs signer relays', () => {
     expect(() => startPairing({ relays: [] }, deps())).toThrow(SignerInputError);
+  });
+
+  it('believes only a key that is a point on the curve', () => {
+    expect(isPublicKey(getPublicKey(generateSecretKey()))).toBe(true);
+    for (const bad of ['f'.repeat(64), '0'.repeat(64), 'zz', 'F'.repeat(64), getPublicKey(generateSecretKey()).toUpperCase(), 'a'.repeat(63), 5]) expect(isPublicKey(bad), String(bad)).toBe(false);
   });
 
   describe('a pairing attempt owns everything it opens', () => {
