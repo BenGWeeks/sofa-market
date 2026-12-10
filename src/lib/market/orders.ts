@@ -449,8 +449,7 @@ export class Orders {
   /** Ask the payment provider (LUD-21) whether the invoice on screen has been paid. */
   pollPayment(orderId: string): Promise<boolean> {
     return this.locked(orderId, async () => {
-      await this.poll(orderId);
-      await this.sendReceipt(orderId).catch(() => {});
+      await this.poll(orderId); // sends the receipt too
       return !!this.live(orderId).paidAt;
     });
   }
