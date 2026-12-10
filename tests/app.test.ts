@@ -11,6 +11,7 @@ async function start(url = '/') {
   const { flushSync, mount, unmount } = await import('svelte');
   const { app } = await import('../src/lib/app.svelte');
   const { default: App } = await import('../src/App.svelte');
+  await app.remember();
   app.start();
   const running = mount(App, { target: document.getElementById('app')! });
   stop = () => void unmount(running);

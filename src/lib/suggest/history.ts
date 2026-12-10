@@ -29,11 +29,50 @@ export function describe(p: Product): string {
 export const learnable = (p: Product): boolean => !p.test && !p.contentWarning && !sensitive(p);
 
 export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void }
-export const localHistory = (key = 'sofa-market:looked-at'): HistoryStore => ({
-  load: () => { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
-  save: (v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* not remembered, still works */ } },
-  clear: () => { try { localStorage.removeItem(key); } catch { /* nothing to clear */ } },
-});
+/** Kept for this run only. */
+export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; } });
+
+const DB = 'sofa-market', STORE = 'kv', KEY = 'looked-at', LEGACY = 'sofa-market:looked-at';
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open(DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+}
+function run<T>(db: IDBDatabase, mode: IDBTransactionMode, act: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return new Promise((ok, no) => {
+    const t = db.transaction(STORE, mode), r = act(t.objectStore(STORE));
+    t.oncomplete = () => ok(r.result);
+    t.onerror = t.onabort = () => no(t.error);
+  });
+}
+const parse = (v: unknown): unknown => { try { return typeof v === 'string' ? JSON.parse(v) : null; } catch { return null; } };
+
+/**
+ * What was looked at, in IndexedDB: in localStorage it would share room with last time's shelf, the
+ * filters, saved shops and shop names, so how much was looked at could decide which of those are kept.
+ * What an earlier version left in localStorage is moved here. If IndexedDB can't be had, it is kept
+ * for this run only.
+ */
+export async function openHistory(): Promise<HistoryStore> {
+  let legacy: unknown = null;
+  try { legacy = parse(localStorage.getItem(LEGACY)); localStorage.removeItem(LEGACY); } catch { /* none */ }
+  try {
+    const db = await openDb();
+    let value = legacy ?? parse(await run(db, 'readonly', (s) => s.get(KEY)));
+    if (legacy !== null) await run(db, 'readwrite', (s) => s.put(JSON.stringify(legacy), KEY));
+    // One at a time, in order: the last word written is the one kept.
+    let queue = Promise.resolve();
+    const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => {}, () => {}); };
+    return {
+      load: () => value,
+      save: (v) => { value = v; const json = JSON.stringify(v); write((s) => s.put(json, KEY)); },
+      clear: () => { value = null; write((s) => s.delete(KEY)); },
+    };
+  } catch { return memoryHistory(legacy); }
+}
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
 function entry(v: unknown, now: number): Refused | null {

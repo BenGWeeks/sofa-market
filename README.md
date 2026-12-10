@@ -78,8 +78,10 @@ alike, the row stays empty, in its place.
 
 - **What counts:** looking at something for three seconds or more (longer counts for more), opening its
   phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
-- **It stays on this TV**, in the browser's storage (`sofa-market:looked-at`): at most 200 things, for 90
-  days. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
+- **It stays on this TV**, in the browser's IndexedDB (database `sofa-market`, key `looked-at`), with
+  "Not interested": at most 200 of each, for 90 days. Not in localStorage, so however much was looked at,
+  it never takes the room last time's shelf, the filters, saved shops or shop names need. A copy an
+  earlier version left in localStorage is moved there and deleted. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
   and shops this TV opens, as they must to answer, but nothing is asked of them because of what you looked
   at earlier. So "Recently viewed" has only what is among the listings Home reads for everybody: something
   older shows again once you open it.
@@ -444,6 +446,10 @@ Small, and not fixed yet:
   been withdrawn (LOW).
 - "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
   day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
+- Moving the focus into or through your own rows (Recently viewed, Suggested for you) can change which
+  pictures in the other rows load, and when: what you do differs, so what loads can too (LOW).
+- Working out suggestions takes a little time on the TV, which can shift when other things happen by tens
+  of milliseconds (LOW).
 - A listing without a picture, which Home doesn't show, still counts for where its shop is (LOW).
 - When a listing's new version is unfit for Home, what its earlier version said about where the shop is
   stays known until the shop's listings are sent again (LOW).

@@ -18,7 +18,7 @@ import { inStock, KIND, type Market, type MerchantProfile, type Product } from '
 import { localPlaceStore, type Filters } from './market/filters';
 import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
-import { localHistory, Looks } from './suggest/history';
+import { Looks, memoryHistory, openHistory } from './suggest/history';
 import { canSuggest, PLENTY, Suggester } from './suggest/suggestions';
 import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
 import { parseProfile } from './market/parse';
@@ -189,7 +189,10 @@ export class AppState {
 
   // --- suggestions ----------------------------------------------------------------------------
   /** What was looked at, on this TV only. */
-  looks = new Looks(localHistory());
+  /** Until `remember` has read what is kept, nothing. */
+  looks = new Looks(memoryHistory());
+  /** What was looked at, as kept on this TV (in IndexedDB). Done before Home is first worked out. */
+  async remember(): Promise<void> { this.looks = new Looks(await openHistory()); this.looksTick++; }
   /** Bumped when that, or the setting, changes. */
   looksTick = $state(0);
   get remembering(): boolean { void this.looksTick; return this.looks.on; }

@@ -25,6 +25,7 @@ async function start(relays: Record<string, FakeRelay>, screen?: Screen) {
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
   const { default: App } = await import('../src/App.svelte');
+  await app.remember();
   app.start();
   if (screen) app.router.stack = [{ screen }];
   const running = mount(App, { target: document.getElementById('app')! });

@@ -24,6 +24,7 @@ async function start(relays: Record<string, FakeRelay>) {
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
   const { default: App } = await import('../src/App.svelte');
+  await app.remember();
   app.start();
   const running = mount(App, { target: document.getElementById('app')! });
   stop = () => void unmount(running);
@@ -785,6 +786,10 @@ describe('suggestions', () => {
     await pass(9000);
     for (const i of [1, 2, 3]) await look(`food ${i}`, i, 5000);
     expect(app.looks.looks).toHaveLength(3);
+    // Kept in IndexedDB (here, the tests' stand-in for it), never in localStorage with the rest.
+    await pass(10);
+    expect(localStorage.getItem('fake-idb:sofa-market:kv:looked-at')).toMatch(/food 3/);
+    expect(localStorage.getItem('sofa-market:looked-at')).toBeNull();
     await pass(3000); suggested(); await pass(5000); expect(suggested()).toBeDefined();
     app.router.tabTo({ name: 'settings' }); await pass(300);
     click('suggestions'); await look('food 4', 4, 5000);
@@ -796,7 +801,8 @@ describe('suggestions', () => {
     for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
     await pass(300);
     expect(app.looks.looks).toHaveLength(0);
-    expect(localStorage.getItem('sofa-market:looked-at')).not.toMatch(/food/);
+    expect(localStorage.getItem('sofa-market:looked-at')).toBeNull();
+    expect(localStorage.getItem('fake-idb:sofa-market:kv:looked-at') ?? '').not.toMatch(/food/);
     expect(localStorage.getItem('sofa-market:last-visit')).toBeNull(); // until the next read makes a new one
     expect(forgotten).toBe(1);
     app.router.tabTo({ name: 'home' }); await pass(9000);

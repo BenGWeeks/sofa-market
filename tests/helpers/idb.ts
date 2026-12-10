@@ -1,0 +1,39 @@
+/**
+ * Just enough IndexedDB for the viewing history (open, one object store, get, put, delete), as jsdom
+ * has none. What it holds is kept in localStorage under its own keys, so `localStorage.clear()`
+ * between runs clears it too, as a new TV would be.
+ */
+type Req<T = unknown> = { result: T; error: unknown; onsuccess?: () => void; onerror?: () => void; onupgradeneeded?: () => void };
+const later = (f: () => void) => void Promise.resolve().then(f);
+const slot = (db: string, store: string, key: string) => `fake-idb:${db}:${store}:${key}`;
+
+export function installFakeIndexedDB(): void {
+  if (globalThis.indexedDB) return;
+  const fake = {
+    open(name: string) {
+      const stores = new Set<string>(JSON.parse(localStorage.getItem(`fake-idb:${name}`) ?? '[]') as string[]);
+      const db = {
+        createObjectStore(store: string) { stores.add(store); localStorage.setItem(`fake-idb:${name}`, JSON.stringify([...stores])); },
+        transaction(store: string) {
+          if (!stores.has(store)) throw new Error(`no store ${store}`);
+          const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; error: unknown; objectStore: (s: string) => unknown } = {
+            error: null,
+            objectStore: () => {
+              const done = <T>(result: T): Req<T> => { const r: Req<T> = { result, error: null }; later(() => tx.oncomplete?.()); return r; };
+              return {
+                get: (key: string) => done(localStorage.getItem(slot(name, store, key)) ?? undefined),
+                put: (v: string, key: string) => { localStorage.setItem(slot(name, store, key), v); return done(key); },
+                delete: (key: string) => { localStorage.removeItem(slot(name, store, key)); return done(undefined); },
+              };
+            },
+          };
+          return tx;
+        },
+      };
+      const req: Req = { result: db, error: null };
+      later(() => { if (!localStorage.getItem(`fake-idb:${name}`)) req.onupgradeneeded?.(); req.onsuccess?.(); });
+      return req;
+    },
+  };
+  globalThis.indexedDB = fake as unknown as IDBFactory;
+}

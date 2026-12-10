@@ -1,5 +1,8 @@
 // Tests must never reach a real relay, LNURL server or price API: any WebSocket or fetch fails loudly.
 import { beforeEach } from 'vitest';
+import { installFakeIndexedDB } from './helpers/idb';
+
+installFakeIndexedDB();
 
 class NoNetworkWebSocket {
   constructor(url: string) {
