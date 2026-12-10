@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { bytesToHex } from 'nostr-tools/utils';
-import { IDENTITY_PERMISSIONS, PERMISSIONS, SignerInputError, bunkerIdentity, connectBunker, isSavedSession, looksLikePrivateKey, pairIdentity, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
+import { IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SignerInputError, connectBunker, isSavedSession, looksLikePrivateKey, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
 import { fakeSigner } from './helpers/fakes';
 
 const deps = (over: Partial<SignerDeps> = {}): SignerDeps => ({
   generateSecretKey,
+  newPool: () => ({ destroy: () => {} }),
   fromURI: vi.fn(async () => Object.assign(fakeSigner(), { bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null } })),
   fromBunker: vi.fn(() => Object.assign(fakeSigner(), { connect: async () => {} })),
   parseBunkerInput: vi.fn(async () => ({ pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null })),
@@ -47,43 +48,91 @@ describe('NIP-46 signer', () => {
     expect(() => startPairing({ relays: [] }, deps())).toThrow(SignerInputError);
   });
 
-  describe('signing in only to say who you are (ordering off)', () => {
-    /** A signer that answers getPublicKey when told to, and notes being let go. */
-    function held() {
-      const signer = fakeSigner(), closed = vi.fn(async () => {}), destroy = vi.fn();
-      let answer!: () => void;
-      const asked = new Promise<void>((r) => { answer = r; });
-      return { signer: Object.assign(signer, { close: closed, pool: { destroy }, bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, getPublicKey: async () => { await asked; return signer.pubkey; } }), closed, destroy, answer: () => answer() };
+  describe('a pairing attempt owns everything it opens', () => {
+    /** Each stage answers only when told: the scan, the connect, the key. */
+    function phone() {
+      const pool = { destroy: vi.fn() }, closed = vi.fn(async () => {});
+      const gate = <T>() => { let ok!: (v: T) => void, no!: (e: Error) => void; const p = new Promise<T>((a, b) => { ok = a; no = b; }); return { p, ok, no }; };
+      const scan = gate<void>(), connect = gate<void>(), key = gate<string>();
+      const signer = Object.assign(fakeSigner(), { close: closed, bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, connect: () => connect.p, getPublicKey: () => key.p });
+      let signal!: AbortSignal, opts!: { skipSwitchRelays: boolean };
+      const d = deps({
+        newPool: () => pool,
+        fromURI: vi.fn(async (_sk, _uri, s, o) => { signal = s; opts = o; s.addEventListener('abort', () => scan.no(new Error('aborted'))); await scan.p; return signer; }),
+        fromBunker: vi.fn(() => signer),
+      });
+      const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+      return { d, pool, closed, signer, scan, connect, key, tick, signal: () => signal, opts: () => opts };
     }
+    const link = 'bunker://' + 'b'.repeat(64) + '?relay=wss://r.invalid';
+    const shut = (h: ReturnType<typeof phone>) => [h.closed.mock.calls.length > 0, h.pool.destroy.mock.calls.length > 0];
 
-    it('asks for the public key and nothing else, skips switch_relays, then lets the signer go', async () => {
-      const h = held(), d = deps({ fromURI: vi.fn(async () => h.signer) });
-      const p = pairIdentity({ relays: ['wss://r.invalid'] }, d);
-      expect(decodeURIComponent(new URL(p.uri).searchParams.get('perms') ?? '').split(',')).toEqual(IDENTITY_PERMISSIONS);
+    it('ordering off: asks for the key only, skips switch_relays, and lets everything go once it has it', async () => {
+      const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: true }, h.d);
+      expect(decodeURIComponent(new URL(a.uri).searchParams.get('perms') ?? '').split(',')).toEqual(IDENTITY_PERMISSIONS);
       expect(IDENTITY_PERMISSIONS).toEqual(['get_public_key']);
-      expect((d.fromURI as ReturnType<typeof vi.fn>).mock.calls[0]![3]).toBe(true); // no switch_relays
-      h.answer();
-      expect(await p.pubkey).toBe(h.signer.pubkey);
-      expect([h.closed.mock.calls.length, h.destroy.mock.calls.length]).toEqual([1, 1]);
+      await h.tick();
+      expect(h.opts().skipSwitchRelays).toBe(true);
+      h.scan.ok(); await h.tick(); h.key.ok(h.signer.pubkey);
+      expect((await a.result).pubkey).toBe(h.signer.pubkey);
+      expect(shut(h)).toEqual([true, true]);
       expect(h.signer.calls).toEqual([]); // nothing signed, encrypted or decrypted
     });
 
-    it('lets the signer go even when the answer comes after Cancel', async () => {
-      const h = held(), d = deps({ fromURI: vi.fn(async () => h.signer) });
-      const p = pairIdentity({ relays: ['wss://r.invalid'] }, d);
-      await Promise.resolve(); await Promise.resolve();
-      p.cancel(); // while getPublicKey is still waiting
-      h.answer();
-      await p.pubkey; // (the dialog throws this away: see account.test)
-      expect(h.closed).toHaveBeenCalledOnce();
-      expect(h.destroy).toHaveBeenCalledOnce();
+    it('Cancel before the scan closes its subscriptions (its own pool) at once', async () => {
+      const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: true }, h.d);
+      await h.tick();
+      a.cancel();
+      expect(h.signal().aborted).toBe(true);
+      expect(h.pool.destroy).toHaveBeenCalledOnce();
+      await expect(a.result).rejects.toThrow();
     });
 
-    it('with a bunker:// link, keeps only the key and lets the signer go', async () => {
-      const signer = fakeSigner(), closed = vi.fn(async () => {});
-      const d = deps({ fromBunker: vi.fn(() => Object.assign(signer, { connect: async () => {}, close: closed })) });
-      expect(await bunkerIdentity('bunker://' + 'b'.repeat(64) + '?relay=wss://r.invalid', d)).toBe(signer.pubkey);
-      expect(closed).toHaveBeenCalledOnce();
+    it('Cancel with the key still to come: the late key doesn’t count, and the signer is closed', async () => {
+      const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: true }, h.d);
+      h.scan.ok(); await h.tick();
+      a.cancel();
+      h.key.ok(h.signer.pubkey);
+      await expect(a.result).rejects.toThrow(/Cancelled/);
+      expect(shut(h)).toEqual([true, true]);
+    });
+
+    it('a bunker link whose connect, or whose key request, is refused closes its socket', async () => {
+      for (const refuse of ['connect', 'key'] as const) {
+        const h = phone(), a = PairingAttempt.bunker(link, true, h.d);
+        if (refuse === 'connect') h.connect.no(new Error('refused'));
+        else { h.connect.ok(); await h.tick(); h.key.no(new Error('refused')); }
+        await expect(a.result, refuse).rejects.toThrow('refused');
+        expect(shut(h), refuse).toEqual([true, true]);
+      }
+    });
+
+    it('refuses a key that isn’t one, and lets go', async () => {
+      const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: true }, h.d);
+      h.scan.ok(); await h.tick(); h.key.ok('not-a-key');
+      await expect(a.result).rejects.toThrow('That signer sent an invalid key.');
+      expect(shut(h)).toEqual([true, true]);
+    });
+
+    it('times out as no answer, not as a cancel, and closes everything', async () => {
+      vi.useFakeTimers();
+      try {
+        const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: true, timeoutMs: 1000 }, h.d);
+        await h.tick(); await vi.advanceTimersByTimeAsync(1001);
+        await expect(a.result).rejects.toThrow();
+        expect(a.cancelled).toBe(false);
+        expect(h.pool.destroy).toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('ordering on: the signer is kept once taken, and letting the attempt go then closes nothing', async () => {
+      const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: false }, h.d);
+      expect(decodeURIComponent(new URL(a.uri).searchParams.get('perms') ?? '').split(',')).toEqual(PERMISSIONS);
+      h.scan.ok(); await h.tick(); h.key.ok(h.signer.pubkey);
+      await a.result;
+      expect(a.keep()).toBe(h.signer);
+      await a.release();
+      expect(shut(h)).toEqual([false, false]);
     });
   });
 });

@@ -36,14 +36,14 @@ describe('starting the app with ordering switched off', () => {
   const session = { clientSecret: 'a'.repeat(64), userPubkey: 'b'.repeat(64), bunker: { pubkey: 'c'.repeat(64), relays: ['wss://signer.example'], secret: null } };
 
   it.each(['/', '/?q=coffee', '/?screen=checkout', '/#/orders'])('knows who signed in, but never calls their signer (opened at %s)', async (url) => {
-    const saved = JSON.stringify(session);
-    localStorage.setItem('sofa-market:signer', saved);
+    localStorage.setItem('sofa-market:signer', JSON.stringify(session));
     const app = await start(url);
     expect(app.signer).toBeNull();
     expect(app.userPubkey).toBe('b'.repeat(64)); // only to say who it is, in the menu
     expect(opened.length).toBeGreaterThan(0); // it did look for listings…
     expect(opened).not.toContain('signer.example'); // …but never called the signer
-    expect(localStorage.getItem('sofa-market:signer')).toBe(saved);
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull(); // its client secret is gone…
+    expect(localStorage.getItem('sofa-market:identity')).toBe('b'.repeat(64)); // …and only the key is kept
     expect([...document.querySelectorAll('.tab:not(.account)')].map((t) => t.textContent?.trim())).toEqual(['Home', 'Shops', 'Categories', 'Search', 'Settings']);
     expect(document.querySelector('.account .who')!.textContent).toMatch(/^npub1/);
     expect(document.body.textContent).not.toMatch(/sign in|checkout|dry run/i);

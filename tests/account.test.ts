@@ -45,13 +45,42 @@ describe('the profile of whoever is signed in', () => {
   });
 });
 
+/**
+ * The phone, as nostr-tools' BunkerSigner sees it: each pairing try waits at each stage (the scan,
+ * the connect, the key) until the test answers. The attempt's own relay pool is real but unused;
+ * what matters is that it is destroyed.
+ */
+function fakePhone() {
+  const gate = <T>() => { let ok!: (v: T) => void, no!: (e: Error) => void; const p = new Promise<T>((a, b) => { ok = a; no = b; }); p.catch(() => {}); return { p, ok, no }; };
+  type Try = { kind: 'qr' | 'bunker'; signal?: AbortSignal; scan: ReturnType<typeof gate<void>>; connect: ReturnType<typeof gate<void>>; key: ReturnType<typeof gate<string>>; close: ReturnType<typeof vi.fn>; destroyed: () => boolean; signer: object };
+  const tries: Try[] = [];
+  const make = (kind: Try['kind'], pool: { destroy(): void }): Try => {
+    const destroy = vi.spyOn(pool, 'destroy');
+    const t = { kind, scan: gate<void>(), connect: gate<void>(), key: gate<string>(), close: vi.fn(async () => {}), destroyed: () => destroy.mock.calls.length > 0 } as Try;
+    t.signer = { bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, connect: () => t.connect.p, getPublicKey: () => t.key.p, close: t.close, signEvent: vi.fn(), nip44Encrypt: vi.fn(), nip44Decrypt: vi.fn() };
+    tries.push(t);
+    return t;
+  };
+  const BunkerSigner = {
+    fromURI: async (_sk: Uint8Array, _uri: string, params: { pool: { destroy(): void } }, signal: AbortSignal) => {
+      const t = make('qr', params.pool);
+      t.signal = signal;
+      signal.addEventListener('abort', () => t.scan.no(new Error('subscription closed before connection was established.')));
+      await t.scan.p;
+      return t.signer;
+    },
+    fromBunker: (_sk: Uint8Array, _bp: unknown, params: { pool: { destroy(): void } }) => make('bunker', params.pool).signer,
+  };
+  return { tries, BunkerSigner };
+}
+
 describe('the menu’s account item and the Account page', () => {
   let stop: (() => void) | undefined, app: AppState, flush: () => void, asked: Filter[];
-  async function start(relays: Record<string, FakeRelay>, mocks: { signer?: Record<string, unknown>; ordering?: boolean } = {}) {
+  async function start(relays: Record<string, FakeRelay>, mocks: { phone?: ReturnType<typeof fakePhone>; ordering?: boolean } = {}) {
     stop?.();
     vi.resetModules();
-    vi.doUnmock('../src/lib/nostr/signer'); vi.doUnmock('../src/lib/ordering');
-    if (mocks.signer) vi.doMock('../src/lib/nostr/signer', async (real) => ({ ...(await real<object>()), ...mocks.signer }));
+    vi.doUnmock('nostr-tools/nip46'); vi.doUnmock('../src/lib/ordering');
+    if (mocks.phone) vi.doMock('nostr-tools/nip46', async (real) => ({ ...(await real<object>()), BunkerSigner: mocks.phone!.BunkerSigner }));
     if (mocks.ordering !== undefined) vi.doMock('../src/lib/ordering', async (real) => ({ ...(await real<object>()), ORDERING: mocks.ordering }));
     globalThis.WebSocket = FakeSocket;
     setRelays(relays);
@@ -83,16 +112,8 @@ describe('the menu’s account item and the Account page', () => {
     globalThis.IntersectionObserver = class { observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
     Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
   });
-  afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.doUnmock('../src/lib/nostr/signer'); vi.doUnmock('../src/lib/ordering'); });
+  afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.doUnmock('nostr-tools/nip46'); vi.doUnmock('../src/lib/ordering'); });
   const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); await pass(300); };
-  /** Pairing that answers only when the test says. */
-  function slowPairing() {
-    let answer!: (pubkey: string) => void;
-    const cancel = vi.fn();
-    const pairIdentity = vi.fn(() => ({ uri: 'nostrconnect://' + 'd'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', pubkey: new Promise<string>((r) => { answer = r; }), cancel }));
-    return { pairIdentity, cancel, answer: (k: string) => answer(k) };
-  }
-
   it('shows the sign-in dialog with identity-only wording when ordering is off', async () => {
     await start({ [PLEB]: mine() });
     item().click(); await pass(300);
@@ -102,48 +123,145 @@ describe('the menu’s account item and the Account page', () => {
     expect(dialog.querySelector('svg[aria-label="QR code"]')).not.toBeNull();
   });
 
-  it('throws away a sign-in that answers after Cancel, and closes no other dialog', async () => {
-    const p = slowPairing();
-    await start({ [PLEB]: mine() }, { signer: { pairIdentity: p.pairIdentity } });
-    item().click(); await pass(300);
-    expect(p.pairIdentity).toHaveBeenCalledOnce();
-    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === 'Cancel')!.click();
+  const buttons = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === label)!;
+  const ticks = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  const toasts = () => app.toasts.map((t) => t.text);
+  const link = 'bunker://' + 'b'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid';
+  /** Enter a bunker:// link as the keyboard would: it closes, then hands the link over. */
+  async function enter(value: string) {
+    buttons('Use bunker://').click(); await pass(100);
+    const kb = app.router.dialogs.at(-1)!.dialog as unknown as { onSubmit(v: string): void };
+    await app.router.closeDialog(); await settle();
+    kb.onSubmit(value); await ticks();
+  }
+
+  it('Cancel before the scan closes everything at once', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    buttons('Cancel').click();
+    expect([qr!.signal!.aborted, qr!.destroyed()]).toEqual([true, true]); // before the page has even gone back
     await settle();
-    expect(p.cancel).toHaveBeenCalled();
     expect(app.router.dialogs).toHaveLength(0);
-    // Something else opens; then the phone answers, late.
-    app.router.openDialog({ kind: 'confirm', title: 'Another', body: 'B', confirmLabel: 'OK', onConfirm: () => {} }); await pass(100);
-    p.answer(ME); await settle();
-    expect(app.userPubkey).toBe('');
-    expect(localStorage.getItem('sofa-market:identity')).toBeNull();
-    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
-    expect(item().textContent!.trim()).toBe('Sign in');
   });
 
-  it('keeps only the key when a sign-in counts', async () => {
-    const p = slowPairing();
-    await start({ [PLEB]: mine() }, { signer: { pairIdentity: p.pairIdentity } });
-    item().click(); await pass(300);
-    p.answer(ME); await settle();
+  it('a key that arrives after Cancel, even before the page has gone back, doesn’t count', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await ticks();
+    buttons('Cancel').click();
+    qr!.key.ok(ME); await ticks(); // popstate hasn't happened yet
+    await settle();
+    expect(app.userPubkey).toBe('');
+    expect(localStorage.getItem('sofa-market:identity')).toBeNull();
+    expect(toasts()).not.toContain('Signed in with your phone');
+    expect([qr!.close.mock.calls.length > 0, qr!.destroyed()]).toEqual([true, true]);
+  });
+
+  it('a late answer after the dialog has gone closes no other dialog', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await ticks();
+    buttons('Cancel').click(); await settle();
+    app.router.openDialog({ kind: 'confirm', title: 'Another', body: 'B', confirmLabel: 'OK', onConfirm: () => {} }); await pass(100);
+    qr!.key.ok(ME); await settle();
+    expect(app.userPubkey).toBe('');
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
+  });
+
+  it('keeps only the key when a sign-in counts, and lets the phone go', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await ticks(); qr!.key.ok(ME); await settle();
     expect(app.userPubkey).toBe(ME);
     expect(app.signer).toBeNull();
     expect(localStorage.getItem('sofa-market:identity')).toBe(ME);
     expect(localStorage.getItem('sofa-market:signer')).toBeNull(); // no client secret
     expect(app.router.dialogs).toHaveLength(0);
+    expect([qr!.close.mock.calls.length > 0, qr!.destroyed()]).toEqual([true, true]);
+    expect(toasts()).toContain('Signed in with your phone');
+  });
+
+  it('a key that isn’t one is refused, and never says Signed in', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await ticks(); qr!.key.ok('zz'); await settle();
+    expect(app.userPubkey).toBe('');
+    expect(toasts()).toContain('That signer sent an invalid key.');
+    expect(toasts()).not.toContain('Signed in with your phone');
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['pair']);
+    expect(app.adoptIdentity('zz')).toBe(false);
+  });
+
+  it('a bunker link whose connect is refused closes its socket and says why', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    await enter(link);
+    const bunker = phone.tries.find((t) => t.kind === 'bunker')!;
+    bunker.connect.no(new Error('Refused by the signer.')); await settle();
+    expect([bunker.close.mock.calls.length > 0, bunker.destroyed()]).toEqual([true, true]);
+    expect(toasts()).toContain('Refused by the signer.');
+    expect(app.userPubkey).toBe('');
+  });
+
+  it('of two bunker links answered out of order, only the newer counts', async () => {
+    const phone = fakePhone(), K1 = getPublicKey(generateSecretKey()), K2 = getPublicKey(generateSecretKey());
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    await enter(link); await enter(link);
+    const [first, second] = phone.tries.filter((t) => t.kind === 'bunker');
+    first!.connect.ok(); await ticks(); first!.key.ok(K1); await settle();
+    expect(app.userPubkey).toBe('');
+    expect([first!.close.mock.calls.length > 0, first!.destroyed()]).toEqual([true, true]);
+    second!.connect.ok(); await ticks(); second!.key.ok(K2); await settle();
+    expect(app.userPubkey).toBe(K2);
+    expect(app.router.dialogs).toHaveLength(0);
   });
 
   it('with ordering on, lets go of a signer whose answer came after Cancel', async () => {
-    let answer!: (v: unknown) => void;
-    const close = vi.fn(async () => {});
-    const startPairing = vi.fn(() => ({ uri: 'nostrconnect://' + 'd'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', session: new Promise((r) => { answer = r; }), cancel: vi.fn() }));
-    await start({ [PLEB]: mine() }, { ordering: true, signer: { startPairing } });
-    item().click(); await pass(300);
-    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === 'Cancel')!.click();
-    await settle();
-    answer({ signer: { close, getPublicKey: async () => ME }, saved: session }); await settle();
-    expect(close).toHaveBeenCalledOnce();
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone, ordering: true });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await ticks();
+    buttons('Cancel').click();
+    qr!.key.ok(ME); await settle();
+    expect([qr!.close.mock.calls.length > 0, qr!.destroyed()]).toEqual([true, true]);
     expect(app.userPubkey).toBe('');
     expect(localStorage.getItem('sofa-market:signer')).toBeNull();
+  });
+
+  it('moves an older build’s session to the key alone, removing its client secret', async () => {
+    localStorage.setItem('sofa-market:signer', JSON.stringify(session));
+    await start({ [PLEB]: mine() });
+    expect(app.userPubkey).toBe(ME);
+    expect(localStorage.getItem('sofa-market:identity')).toBe(ME);
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull();
+    // A broken old record never hides a good identity, and goes too.
+    const other = getPublicKey(generateSecretKey());
+    localStorage.setItem('sofa-market:identity', other);
+    localStorage.setItem('sofa-market:signer', '{not json');
+    await start({ [PLEB]: mine() });
+    expect(app.userPubkey).toBe(other);
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull();
+  });
+
+  it('asks for a missing profile once a session, not again on signing back in, nor twice at once', async () => {
+    await start({ [PLEB]: mine([]) });
+    app.adoptIdentity(ME); app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(1);
+    await app.signOut(); app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(1);
   });
 
   it('Back from the Account page opened in Settings returns to Settings, on its button', async () => {

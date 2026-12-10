@@ -1,87 +1,107 @@
+<script lang="ts" module>
+  import type { PairingAttempt } from '../lib/nostr/signer';
+  /**
+   * The one sign-in attempt that may still count. It lives here, not in the dialog, because the
+   * dialog is taken down while the bunker:// keyboard is over it and put up again after.
+   */
+  let current: PairingAttempt | null = null;
+</script>
+
 <script lang="ts">
   /**
    * Sign in with a NIP-46 remote signer only: scan the nostrconnect:// QR with the signer app on
    * the phone (e.g. Amber), or type/paste a bunker:// link. An nsec is refused outright.
    *
    * With ordering off, signing in only says who you are: only the public key is asked for, the
-   * signer is let go as soon as it has answered, and only the key is kept (see `app.adoptIdentity`).
+   * attempt lets go of everything as soon as it has answered, and only the key is kept.
    *
-   * An answer counts only if this sign-in is still the dialog on screen. One that comes after
-   * Cancel, Back or a new attempt is thrown away and its signer let go: nothing is adopted, and
-   * no other dialog is closed.
+   * Each try is a PairingAttempt that owns all it opens. Starting another, Cancel, Back or closing
+   * the dialog cancels it at once; an answer counts only from the current attempt, not cancelled,
+   * while this dialog is the one on top. Anything else is let go, and closes no other dialog.
    */
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { ORDERING } from '../lib/ordering';
-  import { bunkerIdentity, connectBunker, pairIdentity, release, startPairing, type RemoteSigner, type SavedSession } from '../lib/nostr/signer';
+  import { PairingAttempt as Attempt, type Paired } from '../lib/nostr/signer';
   import QrCode from './QrCode.svelte';
   import Frame from './Frame.svelte';
 
-  type Signed = { signer: RemoteSigner; saved: SavedSession } | { pubkey: string };
-  /** This dialog, as the router holds it: still there, and on top, or the answer is too late. */
+  /** This dialog, as the router holds it. */
   const me = app.router.dialogs.at(-1);
-  const current = () => app.router.dialogs.at(-1) === me;
+  const onTop = () => app.router.dialogs.at(-1) === me;
 
-  let pairing = $state<{ uri: string; cancel(): void } | null>(null);
+  let uri = $state('');
   let status = $state('Scan this with your signer app (for example Amber), then approve on your phone.');
   let failed = $state(false);
-  let attempt = 0, alive = true;
 
-  /** Use what a signer gave, if it still may be; otherwise let it go. */
-  function finish(got: Signed, valid: boolean): void {
-    if (!valid || !current()) { if ('signer' in got) void release(got.signer); return; }
-    if ('signer' in got) app.adopt(got.signer, got.saved); else app.adoptIdentity(got.pubkey);
+  /** Make `a` the attempt that counts (cancelling any other), and act on its answer. */
+  function track(a: PairingAttempt): void {
+    if (current !== a) current?.cancel();
+    current = a;
+    a.result.then((got) => done(a, got), (e: Error) => {
+      if (a !== current || a.cancelled) return;
+      current = null;
+      if (a.kind === 'bunker' || /invalid key/.test(e.message)) fail(e.message, true);
+      else fail('No answer from a signer. Try again, or use a bunker:// link.');
+    });
+  }
+  function done(a: PairingAttempt, got: Paired): void {
+    if (a !== current || a.cancelled || !onTop()) { void a.release(); return; }
+    current = null;
+    if (ORDERING) app.adopt(a.keep(), got.saved);
+    else if (!app.adoptIdentity(got.pubkey)) { void a.release(); fail('That signer sent an invalid key.', true); return; }
     app.toast('Signed in with your phone', 'ok');
     void app.router.closeDialog();
+  }
+  function fail(message: string, loud = false) {
+    failed = true;
+    status = message;
+    if (loud) app.toast(message, 'error');
   }
 
   function begin() {
     failed = false;
-    pairing?.cancel();
-    const mine = ++attempt, valid = () => alive && mine === attempt;
+    status = 'Scan this with your signer app (for example Amber), then approve on your phone.';
     try {
-      if (ORDERING) {
-        const p = startPairing({ relays: app.config.signerRelays });
-        pairing = p;
-        p.session.then((got) => finish(got, valid()), () => { if (valid()) fail(); });
-      } else {
-        const p = pairIdentity({ relays: app.config.signerRelays });
-        pairing = p;
-        p.pubkey.then((pubkey) => finish({ pubkey }, valid()), () => { if (valid()) fail(); });
-      }
+      const a = Attempt.qr({ relays: app.config.signerRelays, identityOnly: !ORDERING });
+      uri = a.uri;
+      track(a);
     } catch (e) {
       failed = true;
       status = (e as Error).message;
     }
   }
-  function fail() {
-    failed = true;
-    status = 'No answer from a signer. Try again, or use a bunker:// link.';
-  }
+  /** Leaving: whatever is under way stops now, not when the dialog has gone. */
+  function stop() { current?.cancel(); current = null; }
+
   onMount(() => {
-    begin();
-    return () => { alive = false; attempt++; pairing?.cancel(); };
+    // Back from the bunker:// keyboard with a link being tried: that is the attempt, not a new QR.
+    if (current?.kind === 'bunker' && !current.cancelled) status = 'Connecting to your signer…';
+    else begin();
+    return stop;
   });
+  // Back (the remote's, or Escape) cancels at once, before the page has gone back.
+  function onKey(e: KeyboardEvent) {
+    if (onTop() && ['Escape', 'BrowserBack', 'GoBack', 'Backspace'].includes(e.key)) stop();
+  }
+
+  function cancel() { stop(); void app.router.closeDialog(); }
 
   function useBunker() {
     app.router.openDialog({
       kind: 'keyboard', title: 'Enter a bunker:// link', submitLabel: 'Connect', secret: true,
       hint: 'From your signer app: “bunker://…”. Never enter your nsec (private key): it will be refused.',
-      // The keyboard has closed by now, so this sign-in is on top again (as another copy of this dialog).
-      onSubmit: async (value) => {
-        try {
-          finish(ORDERING ? await connectBunker(value) : { pubkey: await bunkerIdentity(value) }, true);
-        } catch (e) {
-          if (current()) app.toast((e as Error).message, 'error');
-        }
-      },
+      // The keyboard has closed by now, so this sign-in is on top again.
+      onSubmit: (value) => { if (onTop()) track(Attempt.bunker(value, !ORDERING)); },
     });
   }
 </script>
 
+<svelte:window onkeydowncapture={onKey} />
+
 <Frame title="Sign in with your phone" wide>
   <div class="pair">
-    {#if pairing}<QrCode text={pairing.uri} size="30rem" />{/if}
+    {#if uri}<QrCode text={uri} size="30rem" />{/if}
     <div class="stack">
       <p class:muted={!failed}>{status}</p>
       {#if ORDERING}
@@ -90,7 +110,7 @@
         <p class="muted small">Sign in with your phone to show your name and picture. The TV never signs or posts anything.</p>
       {/if}
       <div class="row">
-        <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
+        <button class="btn" data-focusable data-autofocus onclick={cancel}>Cancel</button>
         {#if failed}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}
         <button class="btn" data-focusable onclick={useBunker}>Use bunker://</button>
       </div>

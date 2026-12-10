@@ -91,15 +91,26 @@ export class AppState {
 
   constructor() {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
+    if (ORDERING) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
+        if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false);
+      } catch { /* no saved session */ }
+      return;
+    }
+    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted:
+    // signing in only says who you are (the menu's account item). An older build's whole session
+    // counts for its key alone, and goes: no client secret is left on this TV.
+    let legacy: unknown = null;
+    try { legacy = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: just removed */ }
     try {
-      const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
-      if (ORDERING) { if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false); return; }
-      // With ordering off there is nothing to sign, so the phone's signer isn't even contacted:
-      // signing in only says who you are (the menu's account item). An older build's whole session
-      // counts for its key alone.
-      const who = localStorage.getItem(IDENTITY_KEY) ?? (isSavedSession(saved) ? saved.userPubkey : '');
+      if (isSavedSession(legacy) && !isKey(localStorage.getItem(IDENTITY_KEY))) localStorage.setItem(IDENTITY_KEY, legacy.userPubkey);
+      localStorage.removeItem(SESSION_KEY);
+    } catch { /* storage unavailable */ }
+    try {
+      const who = localStorage.getItem(IDENTITY_KEY);
       if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); }
-    } catch { /* no saved session */ }
+    } catch { /* not signed in */ }
   }
 
   start(): void {
@@ -323,22 +334,28 @@ export class AppState {
   }
 
   /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
-  adoptIdentity(pubkey: string): void {
-    if (!isKey(pubkey)) return;
+  /** False (and nothing changes) for a key that isn't one. */
+  adoptIdentity(pubkey: string): boolean {
+    if (!isKey(pubkey)) return false;
     this.signer = null;
     this.userPubkey = pubkey;
     try { localStorage.setItem(IDENTITY_KEY, pubkey); } catch { /* for this session only */ }
     this.#knowAccount(pubkey);
+    return true;
   }
 
   /** The signed-in key's own profile (kind 0): name and picture for the menu and the Account screen. */
   account = $state.raw<Account | null>(null);
   #accounts = localAccountStore();
-  /** Keys whose profile was asked for this session: once each, while it is still kept (as many as are kept). */
+  /**
+   * Keys whose profile has been asked for this session (from when the asking starts, so never twice
+   * at once, nor again on signing back in): as many as are kept, so one that has dropped out of what
+   * is kept is asked for again.
+   */
   #accountAsked: string[] = [];
   #knowAccount(pubkey: string): void {
     this.account = this.#accounts.load(pubkey);
-    if (this.#accountAsked.includes(pubkey) && this.account) return;
+    if (this.#accountAsked.includes(pubkey)) return;
     this.#accountAsked = [pubkey, ...this.#accountAsked.filter((k) => k !== pubkey)].slice(0, MAX_ACCOUNTS);
     void this.#askAccount(pubkey);
   }
