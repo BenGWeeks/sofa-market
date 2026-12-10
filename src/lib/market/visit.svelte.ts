@@ -14,7 +14,8 @@
  */
 import { Bounded } from '../bounded';
 import { extend, listed, merged, type Catalog, type Listings } from './catalog';
-import { CATEGORIES, categoryLabel, categoryOf, homeworthy, tagsFor, unsuitableShops, type CategoryId } from './curate';
+import { CATEGORIES, categoryLabel, categoryOf, homeworthy, tagsFor, type CategoryId } from './curate';
+import { unsuitableShops } from './unfit';
 import type { Place } from './place.svelte';
 import type { Product, ShippingOption } from './model';
 import { toSats, type Rates } from './price';

@@ -7,6 +7,7 @@
  */
 import type { Price, Product, ShippingOption } from './model';
 import { safeUrl } from './parse';
+import { sensitive } from './unfit';
 
 export const MAX_SAVED = 300;
 export const MAX_SAVED_OPTIONS = 400;
@@ -21,7 +22,8 @@ export const localShelfStore = (key = 'sofa-market:last-visit'): ShelfStore => (
   clear: () => { try { localStorage.removeItem(key); } catch { /* nothing to clear */ } },
 });
 
-const trimmed = (p: Product): Product => ({ ...p, summary: p.summary.slice(0, 160), description: '', images: p.images.slice(0, 1), specs: [], tags: p.tags.slice(0, 12), shipping: p.shipping.slice(0, 8) });
+/** Its description goes, but not what that said about it: see ./unfit. */
+const trimmed = (p: Product): Product => ({ ...p, ...(sensitive(p) ? { delicate: true } : {}), summary: p.summary.slice(0, 160), description: '', images: p.images.slice(0, 1), specs: [], tags: p.tags.slice(0, 12), shipping: p.shipping.slice(0, 8) });
 
 export function pack(products: readonly Product[], options: readonly ShippingOption[], now = Date.now()): string {
   const kept = products.slice(0, MAX_SAVED).map(trimmed), used = new Set(kept.flatMap((p) => p.shipping.map((s) => s.coord)));
@@ -44,6 +46,7 @@ function product(v: unknown, now: number): Product | null {
     format: p.format === 'digital' ? 'digital' : 'physical', formatStated: p.formatStated === true, hasOptions: p.hasOptions === true, parent: '',
     shipping: list(p.shipping).slice(0, 8).map((s) => ({ coord: str((s as { coord?: unknown } | null)?.coord, 300), extraCost: num((s as { extraCost?: unknown } | null)?.extraCost) })).filter((s) => s.coord),
     client: str(p.client, 80), market: p.market === 'conduit' ? 'conduit' : 'gamma', contentWarning: false, test: p.test === true, where: str(p.where, 200), handover: str(p.handover, 300),
+    ...(p.delicate === true ? { delicate: true } : {}),
   };
 }
 

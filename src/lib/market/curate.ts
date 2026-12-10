@@ -5,6 +5,7 @@
  */
 import { maybeTest } from './testing';
 import { inStock, type Product } from './model';
+import { unsuitable } from './unfit';
 import { SATS_PER_BTC, toSats, type Rates } from './price';
 
 export type CategoryId = 'clothing' | 'art' | 'food' | 'electronics' | 'home' | 'beauty' | 'books' | 'digital' | 'collectibles' | 'outdoors' | 'services' | 'property' | 'vehicles' | 'other';
@@ -79,31 +80,6 @@ const NOT_A_KIND = /^(shopstr|bitcoin|btc|sats?|satoshi|lightning|nostr|monero|x
 export const meansSomething = (tag: string): boolean => tag.length > 1 && !NOT_A_KIND.test(tag);
 
 // --- what doesn't belong on a front page -------------------------------------------------------
-
-const ADULT = /\b(nsfw|porn\w*|xxx|erotic\w*|onlyfans|dildos?|vibrators?|sex ?(toys?|dolls?|cam|chat|shop)|butt ?plugs?|fleshlight|fetish|bdsm|bondage|escorts?|nudes|nude (photos?|pics?|models?|photograph\w*)|kinky?|hentai|sensual massage|adults?[ -](only|content|toys?))\b/;
-const DRUGS = /\b(cocaine|coca(ine)? paste|crack rocks?|heroin|mdma|ecstasy pills?|xtc|lsd|acid tabs?|dmt|ketamine|meth(amphetamine)?|amphetamines?|adderall|ritalin|modafinil|xanax|alprazolam|diazepam|valium|clonazepam|lorazepam|zolpidem|ambien|benzos?|benzodiazepines?|oxycodone|oxycontin|percocet|hydrocodone|tramadol|codeine|morphine|fentanyl|opium|steroids?|anabolic|trenbolone|tren (a|e|ace)|testosterone|nandrolone|dianabol|anavar|winstrol|stanozolol|oxandrolone|sustanon|masteron|boldenone|clenbuterol|sarms?|hgh|somatropin|cannabis|marijuana|weed (strain|seeds?|oz)|thc|hashish|kush|sativa|indica|psilocybin|psilocybe|magic mushrooms?|shrooms|ayahuasca|mescaline|kratom|viagra|cialis|sildenafil|tadalafil|ozempic|semaglutide|tirzepatide|retatrutide|bpc-?157|peptides?|epith?alon|epitalon|ipamorelin|vapes?|nicotine pouches|snus|cigarettes?)\b/;
-const WEAPONS = /\b(firearms?|handguns?|pistols?|rifles?|shotguns?|glock|ar-?15|ak-?47|ammo|ammunition|silencers?|suppressor|switchblade|brass knuckles|explosives?|grenades?|tasers?|stun gun|body armou?r|gun (parts|holster|magazine)|9mm)\b/;
-const CROOKED = /\b(fake (ids?|passports?|documents?|money|notes)|counterfeit|cloned? cards?|carding|fullz|cvv|bank logs?|stolen|hacked accounts?|driver'?s licen[cs]e|ssn)\b/;
-const HEALTH = /\b(health(care)?|medic(al|ines?|ation|inal)\w*|medex|pharma\w*|prescription|antibiotics?|ivermectin|fenbendazole|hydroxychloroquine|insulin|supplements?|vitamins?|herbal remed\w+|tinctures?|cbd|(?<!orange[ -])pills?(?![ -]case)|capsules|\d+ ?mg|diet|weight loss|slimming|therapy|therapist|depression|anxiety|autism|adhd|cancer|diabetes|hiv|std|pregnan\w+|fertility|contracepti\w+|condoms?|menopause|nad\+|erectile|addiction|detox)\b/;
-
-const said = (p: Product): string => `${p.title} ${p.tags.join(' , ')} ${p.summary}`.toLowerCase();
-
-/** Adult, drugs, weapons or crooked. Not shown on Home, whoever is in the room. Search still finds it. */
-export function unsuitable(p: Product): boolean {
-  if (p.contentWarning) return true;
-  const t = said(p);
-  return ADULT.test(t) || DRUGS.test(t) || CROOKED.test(t) || WEAPONS.test(t);
-}
-
-/** Those, and anything about somebody's health: never learned from, and never suggested. */
-export const sensitive = (p: Product): boolean => unsuitable(p) || HEALTH.test(said(p));
-
-/** A shop that mostly sells such things: its other listings ("Enanthate 250") rarely say so themselves. */
-export function unsuitableShops(products: readonly Product[]): Set<string> {
-  const by = new Map<string, { all: number; bad: number }>();
-  for (const p of products) { const s = by.get(p.pubkey) ?? { all: 0, bad: 0 }; s.all++; if (unsuitable(p)) s.bad++; by.set(p.pubkey, s); }
-  return new Set([...by].filter(([, s]) => s.bad >= 3 && s.bad / s.all >= 0.2).map(([pubkey]) => pubkey));
-}
 
 /** 12345, 1111, 9999999: what people type when there is no price yet, and prices that can't be meant. */
 export function placeholderPrice(p: Product, rates: Rates): boolean {

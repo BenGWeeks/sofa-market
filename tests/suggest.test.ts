@@ -102,6 +102,15 @@ describe('what this TV remembers', () => {
     expect(l.refused).toHaveLength(0);
   });
 
+  it('nothing about a plain title whose description says it is private', () => {
+    const store = memory(), l = new Looks(store, NOW), kit = item(1, 'Starter kit', { description: 'Home HIV test kit, for personal use.' });
+    for (const p of [kit, item(2, 'Starter kit', { summary: 'A kit.', description: 'Home HIV test kit.' }), item(3, 'Box', { specs: [['Contents', 'condoms']] })]) { l.looked(p, 60_000, NOW); l.wanted(p, NOW); l.refuse(p, NOW); }
+    expect([l.looks, l.refused, store.v]).toEqual([[], [], null]);
+    // Written down before the rules were this strict: gone the next time it is read.
+    const old = { address: kit.address, id: kit.id, title: 'Starter kit', text: 'Starter kit. Home HIV test kit', at: NOW, how: 2 };
+    expect(new Looks(memory({ on: true, looks: [old], refused: [old] }), NOW).looks).toEqual([]);
+  });
+
   it('nothing at all while switched off, and that is remembered', () => {
     const store = memory(), l = new Looks(store, NOW);
     l.looked(item(1, 'Mug'), 9000, NOW); l.set(false, NOW);

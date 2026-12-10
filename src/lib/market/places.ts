@@ -6,6 +6,7 @@
  */
 
 import type { Product, ShippingOption } from './model';
+import { fetched, placesIn, tells } from './wording';
 
 /** alpha-2 alpha-3 pairs: every country seen on real listings, and their neighbours. */
 const CODES = 'AD AND AE ARE AL ALB AM ARM AR ARG AT AUT AU AUS BA BIH BE BEL BG BGR BR BRA CA CAN CH CHE CL CHL CN CHN CO COL CR CRI CY CYP CZ CZE DE DEU DK DNK EC ECU EE EST EG EGY ES ESP FI FIN FR FRA GB GBR GE GEO GH GHA GR GRC GT GTM HK HKG HN HND HR HRV HU HUN ID IDN IE IRL IL ISR IN IND IS ISL IT ITA JP JPN KE KEN KR KOR LI LIE LT LTU LU LUX LV LVA MA MAR MC MCO MD MDA ME MNE MK MKD MT MLT MW MWI MX MEX MY MYS NA NAM NG NGA NI NIC NL NLD NO NOR NZ NZL PA PAN PE PER PH PHL PK PAK PL POL PT PRT PY PRY RO ROU RS SRB RU RUS SE SWE SG SGP SI SVN SK SVK SV SLV TH THA TR TUR TW TWN UA UKR US USA UY URY VE VEN VN VNM ZA ZAF'.split(' ');
@@ -15,7 +16,7 @@ ALPHA2.set('UK', 'GB');
 
 /** What people call them, besides the English name. Plain letters, lower case. */
 const ALIASES: Record<string, string[]> = {
-  GB: ['uk', 'u k', 'gb', 'gbr', 'great britain', 'britain', 'england', 'scotland', 'wales', 'northern ireland', 'regno unito', 'reino unido', 'royaume uni', 'vereinigtes konigreich'],
+  GB: ['uk', 'u k', 'gb', 'gbr', 'great britain', 'britain', 'england', 'scotland', 'wales', 'northern ireland', 'regno unito', 'reino unido', 'royaume uni', 'vereinigtes konigreich', 'vereinigte konigreich', 'vereinigten konigreich', 'grossbritannien', 'gran bretagna', 'gran bretana', 'gra bretanha', 'grande bretagne', 'inghilterra', 'inglaterra', 'angleterre'],
   AE: ['uae'], AT: ['osterreich'], BE: ['belgie', 'belgique'], BR: ['brasil'], CH: ['schweiz', 'suisse', 'svizzera'], CZ: ['czech republic', 'ceska republika', 'cesko'],
   DE: ['deutschland', 'germania', 'alemania'], DK: ['danmark'], ES: ['espana', 'spagna', 'catalunya', 'catalonia'], FR: ['francia'], IE: ['republic of ireland', 'eire'], IT: ['italia'], MX: ['mexico'],
   NL: ['holland', 'nederland', 'the netherlands'], PL: ['polska'], SE: ['sverige'], TR: ['turkey'], US: ['usa', 'u s a', 'u s', 'us', 'america', 'united states of america'],
@@ -98,22 +99,10 @@ export function namesCountry(text: string, country: string): boolean {
     && parts.every((p) => towns.includes(p) || shared.includes(p) || narrower(p));
 }
 
-const FAR = /\b(world ?wide|anywhere in the world|todo el mundo|tutto il mondo|monde entier|weltweit)\b/;
-/** "Worldwide", "Ships worldwide", "Free tracked shipping worldwide", but not "no worldwide shipping". */
-export function saysWorldwide(text: string): boolean {
-  const t = plain(text.slice(0, 400));
-  const at = FAR.exec(t);
-  return !!at && !/\b(no|not|don'?t|cannot|can'?t|isn'?t|without|except|excluding|yet|soon)\b/.test(t.slice(Math.max(0, at.index - 40), at.index + at[0].length + 30));
-}
-
-/** The same in a long description, where "worldwide" alone means nothing: it must be about delivery. */
-export const shipsWorldwide = (text: string): boolean => {
-  const t = plain(text.slice(0, 4000));
-  for (const m of t.matchAll(/\b(ship(s|ped|ping)?|deliver(s|y|ed)?|post(age)?) (\w+ ){0,2}world ?wide\b|\bworld ?wide (\w+ ){0,2}(shipping|delivery|postage)\b|\bspedizion\w+ (\w+ ){0,2}tutto il mondo\b|\benvios? (\w+ ){0,2}todo el mundo\b|\bweltweiter versand\b/g)) {
-    if (!/\b(no|not|don'?t|cannot|can'?t|isn'?t|without|except|excluding|yet|soon)\b/.test(t.slice(Math.max(0, m.index - 30), m.index + m[0].length + 20))) return true;
-  }
-  return false;
-};
+/** Does this text say that it delivers there? `about`: it is the name of a way of delivering. */
+export const deliversTo = (text: string, country: string, about = false): 'yes' | 'no' | 'unknown' => tells(text, {
+  mine: namesOf(country), other: (w) => ALL.some((c) => c !== country && namesOf(c).some((n) => n !== 'us' && has(w, n))),
+}, about);
 
 /** Does it name some other place we know? ("Danville, IN", "Trieste, Italia".) */
 const namesElsewhere = (text: string, country: string): boolean => {
@@ -137,22 +126,30 @@ export interface Reach {
 /** What a listing says about delivery to, and being in, a country. `options`: its shipping options that we know. */
 export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 'where' | 'handover' | 'summary' | 'description'>, options: readonly ShippingOption[], country: string): Reach {
   const codes = (o: ShippingOption) => o.countries.map((c) => countryCode(c));
-  const pickup = (o: ShippingOption) => o.service === 'pickup' || /\bpick ?up\b|\bcollect(ion)? in person\b/i.test(o.title);
+  const pickup = (o: ShippingOption) => o.service === 'pickup' || fetched(o.title);
   const posted = options.filter((o) => !pickup(o)), collected = options.filter(pickup);
-  const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital' || saysWorldwide(o.title) || namesCountry(o.title, country));
+  const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital' || deliversTo(o.title, country, true) === 'yes');
   const by = posted.filter(covers).sort((a, b) => a.price.amount - b.price.amount);
   const told = `${p.handover ?? ''}`;
+  /** Its own words, when no option of the shop's has anything to say about it. A "no" in either place wins. */
+  const words = () => {
+    const is = [deliversTo(told, country, true), deliversTo(`${p.summary}\n${p.description}`, country)];
+    return is.includes('no') ? 'no' : is.includes('yes') ? 'yes' : 'unknown';
+  };
   const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(told) ? 'digital'
     : by.length ? 'yes'
-      // Every option lists its countries, and this isn't one of them. That beats any "worldwide" in the text.
-      : posted.length && posted.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
-        : saysWorldwide(told) || shipsWorldwide(`${p.summary}\n${p.description}`) ? 'yes'
-          : 'unknown';
+      // All its options are known, and none comes here: that beats any "worldwide" in the text.
+      : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
+        // Some options aren't known, or say something else: the text can't settle it.
+        : p.shipping.length > options.length || options.some((o) => o.countries.length) || collected.length ? 'unknown'
+          : words();
 
-  const places = [p.where ?? '', ...collected.map((o) => o.place ?? '')].filter(Boolean);
+  // What an option says in a field made for it comes first, then the shop's own words for where it is.
   const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);
-  const from = sentFrom.includes(country) || places.some((t) => namesCountry(t, country)) ? 'yes'
-    : sentFrom.length || places.some((t) => namesElsewhere(t, country)) ? 'no' : 'unknown';
-  const here = (o: ShippingOption) => o.from === country || (!o.from && (namesCountry(o.place ?? '', country) || (codes(o).length === 1 && codes(o)[0] === country)));
-  return { to, from, by, collect: [...new Set(collected.filter(here).map((o) => o.place ?? ''))] };
+  const places = [...placesIn(p.where ?? ''), ...collected.flatMap((o) => placesIn(o.place ?? ''))];
+  const here = places.filter((t) => namesCountry(t, country)), there = places.filter((t) => !here.includes(t) && namesElsewhere(t, country));
+  const from = sentFrom.length ? (sentFrom.includes(country) ? 'yes' : 'no')
+    : here.length ? (there.length ? 'unknown' : 'yes') : there.length ? 'no' : 'unknown';
+  const near = (o: ShippingOption) => o.from === country || (!o.from && (namesCountry(o.place ?? '', country) || (codes(o).length === 1 && codes(o)[0] === country)));
+  return { to, from, by, collect: [...new Set(collected.filter(near).map((o) => o.place ?? ''))] };
 }

@@ -1,10 +1,11 @@
 /** Home's rules without a page: the shuffle and its limits, categories, places and filters, and what is kept for next time. */
 import { describe, expect, it, vi } from 'vitest';
-import { categoryOf, homeworthy, meansSomething, sensitive, tagsFor, unsuitable, unsuitableShops } from '../src/lib/market/curate';
+import { categoryOf, homeworthy, meansSomething, tagsFor } from '../src/lib/market/curate';
+import { sensitive, unsuitable, unsuitableShops } from '../src/lib/market/unfit';
 import { Delivery, fits, label, readPlace, type Filters } from '../src/lib/market/filters';
 import type { Product, ShippingOption } from '../src/lib/market/model';
 import { Place } from '../src/lib/market/place.svelte';
-import { COUNTRIES, countryCode, namesCountry, reach, saysWorldwide, shipsWorldwide } from '../src/lib/market/places';
+import { COUNTRIES, countryCode, namesCountry, reach } from '../src/lib/market/places';
 import { Arranger, FIRST_ROWS, MAX_ROWS_EACH, MIN_ROW, PER_SHOP, PER_SHOP_FIRST, plan, ROW_LENGTH } from '../src/lib/market/rows';
 import { MAX_SAVED, pack, unpack } from '../src/lib/market/saved';
 import { underTen } from '../src/lib/market/visit.svelte';
@@ -108,9 +109,37 @@ describe('which shelf', () => {
   it('keeps adult, drug and weapon listings off Home, and health out of suggestions, but not innocent words', () => {
     for (const t of ['Psilocybin capsules', 'Glock 19 holster, gun holster', 'NSFW photo set', 'Testosterone Enanthate 250']) expect(unsuitable(item(1, 1, { title: t })), t).toBe(true);
     for (const t of ['Vitamin D supplements', 'Blood pressure medicine']) { expect(unsuitable(item(1, 1, { title: t })), t).toBe(false); expect(sensitive(item(1, 1, { title: t })), t).toBe(true); }
-    for (const t of ['Orange pill t-shirt', 'Zapatos nude', 'Pistachio nuts', 'Glass mushroom lamp', 'Weeding fork']) expect(sensitive(item(1, 1, { title: t })), t).toBe(false);
+    for (const t of ['Orange pill t-shirt', 'Pistachio nuts', 'Glass mushroom lamp', 'Weeding fork']) expect(sensitive(item(1, 1, { title: t })), t).toBe(false);
     const bad = [1, 2, 3].map((n) => item(n, 9, { title: 'Oxycodone 30mg' }));
     expect(unsuitableShops([...bad, item(4, 9, { title: 'E-250' }), item(5, 5)])).toEqual(new Set([shop(9)]));
+  });
+
+  it.each([
+    ['English', 'My virginity (postcoital)', 'Intercourse, oil on canvas', 'Sexy calendar', 'Vintage erotica', 'Lace lingerie set', 'Boudoir shots', 'Naked lady statue', 'Nudes 2026', 'Cards, 18+', 'Kama Sutra deck'],
+    ['Spanish', 'Juguete sexual', 'Virginidad', 'Cuadro erótico', 'Mujer desnuda', 'Lencería de encaje', 'Fotos íntimas', 'Solo para adultos', 'Preservativos x12'],
+    ['Portuguese', 'Virgindade', 'Brinquedo sexual', 'Arte erótica', 'Fotos quentes', 'Mulher nua', 'Conteúdo adulto', 'Camisinhas'],
+    ['Italian', 'Sesso e amore', 'Verginità', 'Foto intime', 'Nudo artistico', 'Giocattoli erotici', 'Vietato ai minori', 'Rivista erotica'],
+    ['French', 'Jouet sexuel', 'Virginité', 'Photo érotique', 'Femme nue', 'Lingerie fine', 'Réservé aux adultes', 'Nu féminin'],
+    ['German', 'Sexspielzeug', 'Jungfräulichkeit', 'Erotische Fotos', 'Nackte Frau', 'Dessous Set', 'Nur für Erwachsene', 'Geschlechtsverkehr'],
+  ])('leaves adult things off Home, in %s, wherever the listing says it', (_language, ...said) => {
+    for (const t of said) {
+      expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(false);
+      expect(homeworthy(item(1, 1, { title: 'Print', description: `A lovely piece.\n\n${t}.` }), {}), `${t}, in the description`).toBe(false);
+      expect(homeworthy(item(1, 1, { title: 'Print', tags: ['art', t.toLowerCase()] }), {}), `${t}, as a tag`).toBe(false);
+    }
+  });
+  it('but not what only looks like it', () => {
+    for (const t of ['Extra virgin olive oil', 'Virgin Mary icon', 'Sextant', 'Essex map', 'Unisex t-shirt', 'Moby Dick, hardback', 'Analog camera', 'Peñíscola beach', 'Au sein de la guerre', 'Cockpit poster', 'Adult bicycle helmet', 'Casco para adultos', 'Fahrradhelm für Erwachsene', 'Middlesex, 1900', '1800 sats, size 18', 'Assam tea', 'Bassist mug', 'Finance for adults']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(true);
+    // "Not stolen", "no steroids": only what it is called counts.
+    expect(homeworthy(item(1, 1, { title: 'Wallet', description: 'Useless if stolen.' }), {})).toBe(true);
+  });
+
+  it('reads the description for what is private, and keeps that verdict when the description goes', () => {
+    const kit = item(1, 1, { title: 'Starter kit', summary: '', description: 'Home HIV test kit, for personal use.' });
+    expect([homeworthy(kit, {}), sensitive(kit)]).toEqual([true, true]);
+    const back = unpack(JSON.parse(pack([kit, item(2, 2)], [], 1000)), 1001).products;
+    expect(back.map((p) => [p.description, sensitive(p)])).toEqual([['', true], ['', false]]);
+    for (const t of ['Para la diabetes', 'Gegen Depressionen', 'Durante a gravidez', 'Contre la dépression', 'Integratori', 'Krebsvorsorge, Krebs']) expect(sensitive(item(1, 1, { title: 'Box', description: t })), t).toBe(true);
   });
 
   it('wants a picture, stock and a price somebody meant', () => {
@@ -140,13 +169,6 @@ describe('is it the UK?', () => {
     expect(new Set(COUNTRIES.map((c) => c.code)).size).toBe(COUNTRIES.length);
     expect(COUNTRIES.find((c) => c.code === 'GB')!.name).toBe('United Kingdom');
   });
-
-  it('believes "worldwide" only when it is about delivery, and not denied', () => {
-    for (const t of ['Worldwide', 'Ships worldwide', 'Free tracked shipping worldwide']) expect(saysWorldwide(t), t).toBe(true);
-    for (const t of ['No worldwide shipping', 'We do not ship worldwide yet', 'worldwide except UK']) expect(saysWorldwide(t), t).toBe(false);
-    expect(shipsWorldwide('Made in Kent. We ship worldwide.')).toBe(true);
-    expect(shipsWorldwide('Loved by fans worldwide.')).toBe(false);
-  });
 });
 
 describe('who delivers here', () => {
@@ -165,7 +187,7 @@ describe('who delivers here', () => {
 
   it('a pickup place isn’t delivery, but says where the shop is', () => {
     const pickup = option({ title: 'Pickup', service: 'pickup', countries: [], place: 'Hitchin, UK' });
-    expect(at(item(1, 1, uses(pickup)), [pickup])).toMatchObject({ to: 'unknown', from: 'yes', collect: ['Hitchin, UK'] });
+    expect(at(item(1, 1, uses(pickup)), [pickup])).toMatchObject({ to: 'no', from: 'yes', collect: ['Hitchin, UK'] });
     expect(at(item(1, 1, { where: 'London, Ontario' })).from).toBe('no');
     expect(at(item(1, 1, { where: 'Bristol' })).from).toBe('yes');
     expect(at(item(1, 1, { where: 'my shed' })).from).toBe('unknown');

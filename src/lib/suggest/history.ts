@@ -1,9 +1,10 @@
 /**
  * What was looked at on this TV, to suggest more like it. It is kept here and nowhere else: never
  * published, never sent anywhere, and separate from orders. Nothing about adult, drug, weapon or
- * health listings is ever written down. With "Suggestions" off, nothing is written at all.
+ * health listings is ever written down, whichever part of the listing says what it is. With "Suggestions" off, nothing is written at all.
  */
-import { categoryLabel, categoryOf, meansSomething, sensitive } from '../market/curate';
+import { categoryLabel, categoryOf, meansSomething } from '../market/curate';
+import { sensitive, sensitiveText } from '../market/unfit';
 import type { Product } from '../market/model';
 
 export const MAX_LOOKS = 200, MAX_REFUSED = 200;
@@ -40,7 +41,8 @@ function entry(v: unknown, now: number): Refused | null {
   if (!e || typeof e !== 'object' || typeof e.address !== 'string' || !ADDRESS.test(e.address) || typeof e.id !== 'string' || !ID.test(e.id)) return null;
   if (typeof e.at !== 'number' || !(e.at <= now + 60_000) || now - e.at > KEEP_MS) return null;
   const title = str(e.title, 200), text = str(e.text, TEXT_MAX);
-  return title && text ? { address: e.address, id: e.id, title, text, at: e.at } : null;
+  // Judged again: the rules may have become stricter since it was written down.
+  return title && text && !sensitiveText(`${title} , ${text}`) ? { address: e.address, id: e.id, title, text, at: e.at } : null;
 }
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v.slice(0, 500) : []);
 

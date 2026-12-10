@@ -88,6 +88,8 @@ export interface Product {
   contentWarning: boolean;
   /** Somebody trying out their software, not something for sale (see ./testing). */
   test: boolean;
+  /** Kept without its description, which had something in it that is nobody else's business (see ./unfit). */
+  delicate?: boolean;
   /** Where the item or shop is, in the shop's own words ('' or missing = it doesn't say). */
   where?: string;
   /** What its own delivery tags say, if anything: 'pickup', 'digital', or free text about shipping. */
