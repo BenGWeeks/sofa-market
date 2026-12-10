@@ -153,13 +153,6 @@ export class Catalog {
     return (await this.profilesFor([pubkey])).get(pubkey);
   }
 
-  /** Read a merchant's lightning address fresh (just before asking for an invoice). */
-  async freshLud16(pubkey: string): Promise<string> {
-    this.profiles.delete(pubkey);
-    const p = await this.profile(pubkey);
-    return p?.lud16 || p?.lud06 || '';
-  }
-
   async shippingOptions(coords: string[]): Promise<ShippingOption[]> {
     const parts = coords.map(parseAddress).filter((a): a is NonNullable<ReturnType<typeof parseAddress>> => !!a && a.kind === KIND.SHIPPING);
     if (!parts.length) return [];
@@ -173,13 +166,5 @@ export class Catalog {
       if (!prev || prev.ev.created_at < ev.created_at) best.set(opt.coord, { ev, opt });
     }
     return coords.map((c) => best.get(c)?.opt).filter((o): o is ShippingOption => !!o);
-  }
-
-  /** Where a Conduit merchant reads private messages: kind 10050, else NIP-65 read relays. */
-  async inboxRelayEvents(pubkey: string): Promise<{ dm?: NostrEvent; nip65?: NostrEvent }> {
-    const events = await this.q({ kinds: [KIND.DM_RELAYS, KIND.RELAY_LIST], authors: [pubkey] });
-    const newest = (k: number) => events.filter((e) => e.kind === k).sort((a, b) => b.created_at - a.created_at)[0];
-    const dm = newest(KIND.DM_RELAYS), nip65 = newest(KIND.RELAY_LIST);
-    return { ...(dm ? { dm } : {}), ...(nip65 ? { nip65 } : {}) };
   }
 }
