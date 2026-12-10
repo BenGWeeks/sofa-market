@@ -13,8 +13,8 @@
  */
 import type { EventTemplate, NostrEvent, VerifiedEvent } from 'nostr-tools/core';
 import type { Filter } from 'nostr-tools/filter';
-import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
-import { Relay } from 'nostr-tools/relay';
+import { AbstractRelay as Relay } from 'nostr-tools/abstract-relay';
+import { finalizeEvent, generateSecretKey, verifyEvent } from 'nostr-tools/pure';
 import { ORDERING, OrderingOffError } from '../ordering';
 import { GIFT_WRAP_KIND, SafetyError } from './giftwrap';
 
@@ -32,7 +32,7 @@ export interface Delivery {
 export type SignLogin = (template: EventTemplate) => Promise<VerifiedEvent>;
 
 export interface Mailbox {
-  /** Ask every relay and wait for all of them (each for at most the time limit). */
+  /** Ask every relay at once. Once more than half have answered, the rest get a moment longer. */
   ask(relays: string[], filters: Filter[], login?: SignLogin): Promise<Answers>;
   /** Give one gift wrap to every relay. */
   put(relays: string[], wrap: NostrEvent): Promise<Delivery>;
@@ -45,14 +45,15 @@ export interface MailboxOptions {
   ordering?: boolean;
   webSocket?: typeof WebSocket;
   waitMs?: number;
+  graceMs?: number;
 }
 
 const MAX_EVENTS = 2000;
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
-export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000 }: MailboxOptions = {}): Mailbox {
+export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, graceMs = 2500 }: MailboxOptions = {}): Mailbox {
   async function withRelay<T>(url: string, use: (relay: Relay) => Promise<T>): Promise<T> {
-    const relay = new Relay(url, webSocket ? { websocketImplementation: webSocket } : {});
+    const relay = new Relay(url, { verifyEvent, websocketImplementation: webSocket ?? WebSocket });
     relay.onnotice = () => {}; // never log what a relay says
     relay.publishTimeout = waitMs;
     await relay.connect({ timeout: waitMs });
@@ -76,14 +77,23 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000 }:
     async ask(relays, filters, login) {
       const found = new Map<string, NostrEvent>();
       const out: Answers = { events: [], asked: relays.length, answered: [], failed: [] };
-      await Promise.all(relays.map((url) => withRelay(url, async (relay) => {
+      let over = false, enough = () => {};
+      const grace = new Promise<void>((resolve) => { enough = () => setTimeout(resolve, graceMs); });
+      const all = Promise.all(relays.map((url) => withRelay(url, async (relay) => {
         let r = await collect(relay, filters, found);
         if (!r.done && login && /^(auth-required|restricted)/.test(r.reason)) {
           await relay.auth(login);
           r = await collect(relay, filters, found);
         }
         if (!r.done) throw new Error(r.reason);
-      }).then(() => { out.answered.push(url); }, (e) => { out.failed.push({ url, reason: reasonOf(e) }); })));
+      }).then(() => {
+        if (over) return;
+        out.answered.push(url);
+        // Your own inbox (`login`) is worth the wait: an answer may be on the slowest relay only.
+        if (!login && out.answered.length * 2 > relays.length) enough();
+      }, (e) => { if (!over) out.failed.push({ url, reason: reasonOf(e) }); })));
+      await Promise.race([all, grace]);
+      over = true;
       out.events = [...found.values()];
       return out;
     },

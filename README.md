@@ -24,6 +24,10 @@ design. It is not affiliated with any marketplace.
   listing doesn't show where it came from, the code is a standard `nostr:naddr…` link instead,
   which needs a phone app that shows Nostr listings, such as Amethyst. The site addresses were
   checked against the live sites (`src/lib/market/phone.ts`).
+- **Fresh, and quick to show.** The first listings show as soon as one relay has sent its own, and
+  shops' names are remembered on this TV, so they show at once and refresh quietly. Listings that are
+  sold, expired, closed or deleted are marked or left out, and sizes and colours are one card, not
+  many. If the relays don't answer, the app says so and offers "Try again".
 - **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
@@ -38,6 +42,13 @@ Each one is a shop's public key on one marketplace, with its last known name and
 so the row shows at once, and a shop that can't be reached still shows and can be removed. To
 keep names fresh the app asks the relays for those shops' profiles, the same kind of read as
 opening a shop, so a relay's operator can see that this TV asked.
+
+## Shop names
+
+Names and pictures come from each seller's Nostr profile. The app asks the marketplaces' relays and
+`purplepag.es`, a public directory of profiles, which has far more of them. The last known ones are
+kept in this TV's browser storage (`sofa-market:shop-faces`, up to 800 shops). A shop that has no name
+shows as "Shop npub1…", from its public key.
 
 ## Voice search: Sofa listens, not this page
 
@@ -62,8 +73,8 @@ type, bundled from `@fontsource/mulish` (no font CDN). **Lime means "you are her
 only for the focused item and the logo. A focused card has one 4px outline on its edge; a focused
 button, menu item or key is solid lime. There are no glows, rings or hairline borders, and surfaces
 are told apart by shade. The tokens and both focus rules are in `src/app.css`. Warnings are
-amber. The app has its own mark (a market-stall
-awning over a sofa). KnowAll appears only as the "by" credit, in the menu and in Settings.
+amber. The app has its own mark (a shopping bag
+with a sofa cut out of it). KnowAll appears only as the "by" credit, in the menu and in Settings.
 
 - `assets/brand/logo.svg`: the app logo, also the favicon. `logo-512.png` is the same at 512 px.
 - `assets/brand/tile.png`: a 1280x800 tile for Sofa.
@@ -130,6 +141,8 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
   `publishToRelays` both check), no phone signer is connected, and the cart, checkout, orders and
   account screens aren't in the built app. `tests/ordering.test.ts` covers this.
 - **No keys and no wallet on the TV.**
+- **Strangers' addresses.** Pictures are loaded only over https from public names, never from an IP
+  address or a home-network name. A Content-Security-Policy lets only the app's own scripts run.
 - **Relay reads are short subscriptions** that close when the relays have answered or on timeout.
 
 ## Ordering is switched off
@@ -238,9 +251,7 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
 
 ## Status: what's done, and the gaps
 
-Done: everything under "What it does", with 92 unit tests (parsers, prices, cart, order
-totals, both adapters, the dispatcher's dry-run and safety rules, gift-wrap round trips,
-signer input rules, LNURL checks, checkout flow, catalogue, saved addresses and Buy again). It builds, and `svelte-check` is
+Done: everything under "What it does", with unit tests for all of it. It builds, and `svelte-check` is
 clean. Parsing has been checked read-only against real listings on both marketplaces' relays.
 
 **No real order has been placed yet.** The first live order needs your approval, and ideally
@@ -256,12 +267,11 @@ Gaps and next steps:
 3. **Zap-based payment** (NIP-57). Plebeian and Conduit prefer a zap invoice when the shop's
    LNURL allows it. We use plain LNURL with LUD-21 verify. Shops without `verify` need
    "Check for updates" or the shop's confirmation instead of automatic detection.
-4. **Product variants** (`type` `variable` / `variation`): they are shown as separate listings.
+4. **Product variants**: sizes and colours show on the main listing. Choosing one happens on your phone.
 5. **Shipping**: no country filtering against your address (Plebeian writes ISO alpha-3 codes,
    Conduit alpha-2). Conduit's weight-table shipping policy is not supported, so those items
    can't be checked out yet.
-6. **Deletions and labels**: kind 5 deletions and Plebeian's NIP-32 "test" labels aren't
-   applied. We rely on relays to drop deleted listings.
+6. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
 7. **Reviews** (kind 31555): neither marketplace shows them yet, so neither does this app.
 8. **Other Gamma-spec clients** (Shopstr listings appear on the same relays) get the Gamma
    dialect. Their merchant tools have not been checked.

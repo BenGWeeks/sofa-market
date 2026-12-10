@@ -124,8 +124,7 @@
   <div class="panel stack">
     <h2>Relays</h2>
     <p class="small muted">Listings: {app.config.readRelays.join(', ')}</p>
-    {#if ORDERING}<p class="small muted">Orders (Gamma / Plebeian): {app.config.gammaOrderRelays.join(', ')}</p>
-    <p class="small muted">Orders (Conduit fallback): {app.config.conduitOrderRelays.join(', ')}</p>
+    {#if ORDERING}<p class="small muted">Orders: only the relays in each shop’s own inbox list, always encrypted to the shop.</p>
     <p class="small muted">Signer: {app.config.signerRelays.join(', ')}</p>{/if}
   </div>
 </section>

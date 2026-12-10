@@ -65,6 +65,8 @@ export type PlaceResult =
 const INBOX_CACHE_S = 3600;
 /** An order that still hasn't got through by then needs the buyer to say "go on": prices and plans change. */
 const KEEP_TRYING_S = 24 * 3600;
+/** After the phone said no (or nothing), don't ask it again by ourselves for a while. */
+const PHONE_REST_S = 15 * 60;
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? 'Your phone did not answer.' : `Your phone said no, or couldn’t do it (${messageOf(e).slice(0, 120)}).`);
 
@@ -73,6 +75,7 @@ export class Orders {
   private readonly now: () => number;
   private readonly net: FetchDeps;
   private busy = new Map<string, Promise<unknown>>();
+  private phoneRest = new Map<string, number>();
   private ownInbox: { pubkey: string; at: number; inbox: Inbox } | null = null;
 
   constructor(private readonly d: OrderDeps) {
@@ -204,7 +207,7 @@ export class Orders {
     const r = this.live(orderId);
     const signer = this.signerFor(r);
     let wraps;
-    try { wraps = await this.d.dispatcher.wrap(template, { buyer: r.buyer, shop: r.merchant }, signer, r.mode); } catch (e) { throw new Error(phoneProblem(e)); }
+    try { wraps = await this.d.dispatcher.wrap(template, { buyer: r.buyer, shop: r.merchant }, signer, r.mode); } catch (e) { this.phoneRest.set(orderId, this.now() + PHONE_REST_S); throw new Error(phoneProblem(e)); }
     this.update(orderId, { ...also, outbox: [...this.live(orderId).outbox, { what, to: 'shop', wrap: wraps.shop }, { what, to: 'me', wrap: wraps.me }] });
     return this.flush(orderId);
   }
@@ -254,6 +257,7 @@ export class Orders {
       await this.locked(r.orderId, async () => {
         if (this.live(r.orderId).outbox.length && !(await this.flush(r.orderId))) await this.offerStraightAway(r.orderId);
         if (watching) await this.poll(r.orderId);
+        if (!only && (this.phoneRest.get(r.orderId) ?? 0) > this.now()) return;
         await this.sendReceipt(r.orderId);
         await this.sendCancellation(r.orderId);
       }).catch(() => { /* still pending; tried again next time */ });
@@ -291,13 +295,16 @@ export class Orders {
     });
     let problem = result.phoneSilent ? 'Your phone did not answer, so there may be more to read.' : result.unreachable ? 'Couldn’t reach your own inbox relays. Try again in a moment.' : '';
     for (const r of mine) {
-      const messages = this.reader.about(r).filter((m) => m.orderId === r.orderId);
+      const messages = this.reader.about(r);
       if (messages.length) await this.locked(r.orderId, () => this.take(r.orderId, messages)).catch((e) => { problem ||= messageOf(e); });
     }
     return problem;
   }
 
-  /** Act on everything this shop has said about this order so far. Safe to repeat. */
+  /**
+   * Act on everything this shop has said about this order so far. Safe to repeat. A general
+   * message that names no order counts as an answer (it shows the shop reads these), no more.
+   */
   private async take(orderId: string, messages: OrderMessage[]): Promise<void> {
     let r = this.live(orderId);
     const patch: Partial<OrderRecord> = { answered: true };
@@ -321,6 +328,8 @@ export class Orders {
     // that one this minute, so it stays until it runs out. Nobody should pay twice.
     const onScreen = !!r.payment && r.payment.expiresAt > this.now() && request?.amountSats === r.payment.amountSats;
     if (request && request.id !== r.request?.id && !onScreen) {
+      // About to take an invoice off the screen: has it just been paid?
+      if (r.payment?.verifyUrl) { await this.poll(orderId).catch(() => {}); if (this.live(orderId).paidAt) return; }
       const pay = request.payments.filter((p) => p.medium === 'lightning' && p.reference);
       const lightning = pay.find((p) => looksLikeInvoice(p.reference)) ?? pay[0];
       // A request for the amount the buyer agreed to is fine as it is; any other needs a yes.

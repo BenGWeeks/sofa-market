@@ -8,7 +8,7 @@
  * this app only inside a NIP-44 encrypted gift wrap addressed to the merchant.
  */
 import type { CartLine } from './cart';
-import { isCountry } from './countries';
+import { coversCountry, isCountry } from './countries';
 import type { ShippingOption } from './model';
 import { toSats, type Rates } from './price';
 
@@ -76,16 +76,17 @@ export function validateDelivery(d: Delivery): string[] {
   if (!d.city.trim()) problems.push('Town or city is needed');
   if (!d.postcode.trim()) problems.push('Postcode is needed');
   if (!isCountry(d.country)) problems.push('Country must be a 2-letter code, e.g. GB');
-  if (d.email.trim() && !EMAIL.test(d.email.trim())) problems.push('That email does not look right');
+  if (d.email.trim() && !EMAIL.test(d.email.trim())) problems.push(BAD_EMAIL);
   return problems;
 }
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const BAD_EMAIL = 'That email does not look right';
 
 /** A digital order has nowhere to go but an email address. */
 export function validateContact(d: Delivery): string[] {
   if (!d.email.trim()) return ['An email address is needed: it’s where the shop sends digital items'];
-  return EMAIL.test(d.email.trim()) ? [] : ['That email does not look right'];
+  return EMAIL.test(d.email.trim()) ? [] : [BAD_EMAIL];
 }
 
 /** Trim everything and cap lengths: what we send is exactly what the buyer saw. */
@@ -117,8 +118,11 @@ export function buildDraft(input: DraftInput): OrderDraft {
   if (lines.some((l) => l.merchant !== input.merchant)) throw new DraftError('An order can only go to one shop.');
   const physical = needsDelivery(lines);
   if (physical && !shippingOption) throw new DraftError('Pick a shipping option.');
-  const problems = physical ? validateDelivery(input.delivery) : validateContact(input.delivery);
+  // Something digital in the cart has to be sent to an email address, parcel or not.
+  const digital = lines.some((l) => l.format !== 'physical');
+  const problems = [...new Set([...(physical ? validateDelivery(input.delivery) : []), ...(digital ? validateContact(input.delivery) : [])])];
   if (problems.length) throw new DraftError(problems.join('. '));
+  if (physical && shippingOption && coversCountry(shippingOption.countries, input.delivery.country) === 'no') throw new DraftError(`“${shippingOption.title}” doesn’t deliver to ${input.delivery.country.trim().toUpperCase()}.`);
   const needRate = [...lines.map((l) => l.price), ...(physical && shippingOption ? [shippingOption.price] : [])].some((p) => p.currency !== 'SATS' && p.currency !== 'BTC');
   if (needRate && !(input.now - input.ratesAt <= MAX_RATE_AGE_S)) throw new DraftError('The exchange rate is out of date, so the price in sats isn’t certain. Try again in a moment.');
 

@@ -29,7 +29,7 @@ export function fakeQuery(events: NostrEvent[], log: Filter[] = []): Query {
     return events.filter((e) =>
       (!f.kinds || f.kinds.includes(e.kind))
       && (!f.authors || f.authors.includes(e.pubkey))
-      && (['#d', '#t', '#p'] as const).every((k) => {
+      && (['#d', '#t', '#p', '#a', '#e'] as const).every((k) => {
         const want = (f as Record<string, string[] | undefined>)[k];
         return !want || e.tags.some((t) => t[0] === k[1] && want.includes(t[1]!));
       }));
@@ -67,7 +67,7 @@ export function conduitListing(sk = MERCHANT_SK, d = 'c-1'): NostrEvent {
 
 export const sampleProduct = (over: Partial<Product> = {}): Product => ({
   address: `30402:${MERCHANT}:p1`, id: 'e'.repeat(64), pubkey: MERCHANT, d: 'p1', createdAt: 1, title: 'Mug', summary: '', description: '',
-  images: [], price: { amount: 1000, currency: 'SATS' }, tags: [], specs: [], stock: 5, visibility: 'on-sale', format: 'physical',
+  images: [], price: { amount: 1000, currency: 'SATS' }, per: '', tags: [], specs: [], stock: 5, sold: false, formatStated: true, hasOptions: false, parent: '', visibility: 'on-sale', format: 'physical',
   shipping: [{ coord: `30406:${MERCHANT}:ship1`, extraCost: 0 }], client: 'Plebeian Market', market: 'gamma', contentWarning: false, ...over,
 });
 

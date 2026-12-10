@@ -57,10 +57,10 @@ export function cancelMessage(m: { shop: string; orderId: string; at: number }):
   };
 }
 
-/** `preimage` is '' when the buyer says they paid and there is no proof to add. */
+/** `preimage` is '' when there is no proof to add: the buyer says they paid, or the shop did. */
 export function receiptMessage(m: { shop: string; orderId: string; amountSats: number; invoice: string; preimage: string; at: number }): EventTemplate {
   return {
-    kind: KIND.RECEIPT, created_at: Math.floor(m.at), content: m.preimage ? '' : 'The buyer says this invoice is paid. Their wallet has the proof.',
+    kind: KIND.RECEIPT, created_at: Math.floor(m.at), content: m.preimage ? '' : 'This invoice has been paid. The buyer’s wallet has the proof of payment.',
     tags: [['p', m.shop], ['subject', 'order-receipt'], ['order', m.orderId], ['payment', 'lightning', m.invoice, m.preimage], ['amount', String(m.amountSats)]],
   };
 }

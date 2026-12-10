@@ -1,24 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <title>Sofa Market</title>
-  <!-- A market-stall awning over a sofa. KnowAll lime on charcoal. -->
-  <defs>
-    <clipPath id="sm-awning">
-      <path d="M124 92 H388 L436 196 a43 43 0 0 1 -86 0 a43 43 0 0 1 -86 0 a43 43 0 0 1 -86 0 a43 43 0 0 1 -86 0 Z"/>
-    </clipPath>
-  </defs>
+  <!-- A shopping bag with a sofa cut out of it. KnowAll lime on charcoal. The sofa sits on a
+       16-unit grid, so its gaps land on whole pixels and stay sharp at 32 px. -->
   <rect width="512" height="512" rx="112" fill="#0f1216"/>
-  <g clip-path="url(#sm-awning)">
-    <rect x="80" y="80" width="360" height="170" fill="#9dfe0a"/>
-    <path d="M190 80 H256 V250 H178 Z M322 80 H400 L450 250 H350 Z" fill="#80db08"/>
-  </g>
-  <g fill="#9dfe0a" stroke="#0f1216" stroke-width="12" stroke-linejoin="round">
-    <rect x="144" y="282" width="224" height="80" rx="28"/>
-    <rect x="144" y="360" width="224" height="52" rx="10"/>
-    <rect x="96" y="314" width="70" height="104" rx="30"/>
-    <rect x="346" y="314" width="70" height="104" rx="30"/>
-  </g>
-  <g fill="#9dfe0a">
-    <rect x="118" y="410" width="24" height="28" rx="6"/>
-    <rect x="370" y="410" width="24" height="28" rx="6"/>
+  <path d="M184 176 V136 a72 72 0 0 1 144 0 V176" fill="none" stroke="#9dfe0a" stroke-width="30"/>
+  <path d="M142 144 H370 A32 32 0 0 1 401.7 171.5 L434 400 A48 48 0 0 1 386.5 454 H125.5 A48 48 0 0 1 78 400 L110.3 171.5 A32 32 0 0 1 142 144 Z" fill="#9dfe0a"/>
+  <g fill="#0f1216">
+    <rect x="148" y="208" width="216" height="110" rx="34"/>
+    <!-- The gaps between the cushions are the lime outlines of the arms and the seat. -->
+    <path d="M109 296 a25.5 25.5 0 0 1 51 0 V368 H352 V296 a25.5 25.5 0 0 1 51 0 Q403 309 393 317 V376 A24 24 0 0 1 369 400 H143 A24 24 0 0 1 119 376 V317 Q109 309 109 296 Z" stroke="#9dfe0a" stroke-width="32" paint-order="stroke"/>
+    <rect x="176" y="304" width="160" height="48" rx="20" stroke="#9dfe0a" stroke-width="32" paint-order="stroke"/>
+    <path d="M119 340 V376 A24 24 0 0 0 143 400 H369 A24 24 0 0 0 393 376 V340 H352 V368 H160 V340 Z"/>
+    <path d="M144 390 H176 V416 a9 9 0 0 1 -9 9 H153 a9 9 0 0 1 -9 -9 Z M336 390 H368 V416 a9 9 0 0 1 -9 9 H345 a9 9 0 0 1 -9 -9 Z"/>
   </g>
 </svg>

@@ -36,7 +36,10 @@
       // A dialog is open on top: these keys are its, not ours.
       if (e.ctrlKey || e.metaKey || e.altKey || root?.closest('[inert]')) return;
       if (enter.key(e.key)) { e.preventDefault(); onsubmit(value); return; }
-      if (e.key === 'Backspace') { e.preventDefault(); del(); return; }
+      // Backspace deletes; with nothing left to delete it is Back, as on every other screen.
+      // (Not while held down, or clearing the box would also leave the page.)
+      if (e.key === 'Backspace' && (value || e.repeat)) { e.preventDefault(); del(); return; }
+      if (e.key === 'Backspace') return;
       if (e.key.length === 1) {
         e.preventDefault();
         type(e.key);

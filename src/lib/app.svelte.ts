@@ -2,31 +2,35 @@
  * The app's shared state: config, router, catalogue, cart, orders, saved addresses, signer and
  * the dry-run / live switch. Screens read from here; all side effects go through the modules it wires up.
  */
+import type { EventTemplate } from 'nostr-tools/core';
 import { readConfig } from './config';
 import { canDictate } from './dictation';
 import { AddressBook, localAddressStore } from './market/addresses';
-import { conduitAdapter } from './market/adapters';
-import type { PlannedEvent } from './market/adapters/types';
 import { Cart, localCartStore } from './market/cart';
 import { Catalog } from './market/catalog';
-import type { CheckoutDeps } from './market/checkout';
-import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
+import { Dispatcher, type Mode } from './market/dispatch';
+import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
-import type { Market, MerchantProfile, Product } from './market/model';
+import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
+import { Orders } from './market/orders';
+import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
+import { localSkipStore } from './market/updates';
 import { Router } from './nav/router.svelte';
 import { ORDERING } from './ordering';
 import { phoneLink } from './market/phone';
-import { publishToRelays, queryRelays, relaysFromList } from './nostr/relays';
+import { makeMailbox } from './nostr/mailbox';
+import { publishToRelays, queryRelays, warmUp } from './nostr/relays';
 import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
-import { checkSettled, requestInvoice } from './pay/lnurl';
 
 export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
 
 const SESSION_KEY = 'sofa-market:signer';
+/** How often to look for anything an order still has to send (it may have been interrupted). */
+const RESUME_EVERY_MS = 60_000;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
@@ -48,6 +52,11 @@ class AppState {
   favourites = new Favourites(localFavouriteStore());
   favouriteTick = $state(0);
 
+  /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
+  faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
+  faceTick = $state(0);
+  #faceFrame = 0;
+
   dispatcher = new Dispatcher();
   /** Always 'dry-run' at start-up: live mode is never remembered. */
   mode = $state<Mode>('dry-run');
@@ -56,6 +65,23 @@ class AppState {
   userPubkey = $state('');
 
   rates = $state<Rates>({});
+  /** When those rates were fetched, in Unix seconds: an order is never priced with old ones. */
+  ratesAt = 0;
+
+  /** Everything about placing an order and what follows (see market/orders). */
+  orders = new Orders({
+    dispatcher: this.dispatcher,
+    history: this.history,
+    mailbox: makeMailbox(),
+    relays: this.config.readRelays,
+    directories: this.config.profileRelays,
+    skipStore: localSkipStore(),
+    fetch: (input, init) => fetch(input, init),
+    account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
+    rates: () => ({ rates: this.rates, at: this.ratesAt }),
+    refreshRates: async () => { await this.fetchRates(); return { rates: this.rates, at: this.ratesAt }; },
+    onChange: () => { this.historyTick++; },
+  });
   fiat = $state(this.config.fiatCurrency);
 
   /** Whether Sofa is there to listen for a voice search. */
@@ -76,8 +102,13 @@ class AppState {
   start(): void {
     const q = new URLSearchParams(location.search).get('q')?.trim();
     this.router.start(window, q ? { name: 'search', query: q.slice(0, 120) } : undefined);
+    warmUp([...this.config.profileRelays, ...this.config.readRelays]);
     void this.refreshRates();
     void this.refreshDictation();
+    if (!ORDERING) return;
+    // Finish whatever was interrupted: an order on its way out, a receipt still owed.
+    void this.orders.work();
+    setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
   }
 
   async refreshDictation(): Promise<void> {
@@ -85,7 +116,11 @@ class AppState {
   }
 
   async refreshRates(): Promise<void> {
-    try { this.rates = await fetchRates(); } catch { /* fiat display just stays off */ }
+    try { await this.fetchRates(); } catch { /* fiat display just stays off */ }
+  }
+  private async fetchRates(): Promise<void> {
+    this.rates = await fetchRates();
+    this.ratesAt = Date.now() / 1000;
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -98,9 +133,9 @@ class AppState {
   sats(p: Pick<Product, 'price'>): number | null {
     return toSats(p.price, this.rates);
   }
-  priceMain(p: Pick<Product, 'price'>): string {
+  priceMain(p: Pick<Product, 'price'> & { per?: string }): string {
     const s = this.sats(p);
-    return s === null ? formatListed(p.price) : formatSats(s);
+    return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per ? ` / ${p.per}` : ''}`;
   }
   /** Secondary line: the fiat equivalent (or the listed fiat price). */
   priceSub(p: Pick<Product, 'price'>): string {
@@ -131,9 +166,29 @@ class AppState {
       this.toast(`Not saved: ${(e as Error).message}`, 'error');
     }
   }
-  /** Newer names and pictures from the relays, whenever a screen happens to have some. */
-  refreshFavourites(profiles: ReadonlyMap<string, MerchantProfile>): void {
-    try { if (this.favourites.refresh(profiles)) this.favouriteTick++; } catch { /* keep what we had */ }
+
+  // --- shops' names and pictures ------------------------------------------------------------
+  face(pubkey: string): Face { void this.faceTick; return this.faces.get(pubkey); }
+  /** Its real name if we have one ('' otherwise, never a stand-in): what a favourite is saved with. */
+  shopName(pubkey: string): string { const f = this.face(pubkey); return f.status === 'known' ? f.name : ''; }
+
+  private async askProfiles(pubkeys: string[], found: (p: MerchantProfile, at: number) => void): Promise<void> {
+    const waiting = new Set(pubkeys);
+    await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: pubkeys }, {
+      onEvent: (ev) => { const p = parseProfile(ev); if (p) { waiting.delete(p.pubkey); found(p, ev.created_at); } },
+      enough: () => !waiting.size,
+    });
+  }
+
+  /** Names arrive in bursts: repaint once per frame, and keep the favourites' copies fresh too. */
+  private facesChanged(): void {
+    if (this.#faceFrame) return;
+    this.#faceFrame = requestAnimationFrame(() => {
+      this.#faceFrame = 0;
+      this.faceTick++;
+      const known = this.favourites.shops.map((f) => [f.pubkey, this.faces.get(f.pubkey)] as const).filter(([, f]) => f.status === 'known');
+      try { if (this.favourites.refresh(new Map(known))) this.favouriteTick++; } catch { /* keep what we had */ }
+    });
   }
 
   // --- signer -------------------------------------------------------------------------------
@@ -157,46 +212,15 @@ class AppState {
     this.mode = this.dispatcher.mode;
   }
 
-  /** Where each planned event goes. Conduit merchants are reached at their DM inbox relays. */
-  sendContext(market: Market, extraRelays?: string[]): SendContext {
-    return {
-      signer: this.signer,
-      buyer: this.userPubkey || PREVIEW_BUYER,
-      publish: publishToRelays,
-      relaysFor: async (p: PlannedEvent) => {
-        if (extraRelays) return extraRelays;
-        if (p.audience === 'private' && market === 'conduit' && p.recipient) {
-          const { dm, nip65 } = await this.catalog.inboxRelayEvents(p.recipient);
-          const inbox = relaysFromList(dm);
-          return inbox.length ? inbox : relaysFromList(nip65).length ? relaysFromList(nip65) : this.config.conduitOrderRelays;
-        }
-        return market === 'conduit' ? this.config.conduitOrderRelays : this.config.gammaOrderRelays;
-      },
-    };
-  }
-
-  checkoutDeps(market: Market): CheckoutDeps {
-    const f = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) };
-    return {
-      dispatcher: this.dispatcher,
-      ctx: this.sendContext(market),
-      history: this.history,
-      freshLud16: (pk) => this.catalog.freshLud16(pk),
-      requestInvoice: (a, s, c) => requestInvoice(a, s, c, f),
-      checkSettled: (u) => checkSettled(u, f),
-    };
-  }
-
   /** "Buy on your phone": a QR code for the listing. Nothing is signed or sent. */
   openOnPhone(p: Product): void {
     this.router.openDialog({ kind: 'phone', product: p.title, ...phoneLink(p, this.config.readRelays) });
   }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
-  async share(p: Product): Promise<SentEvent[]> {
-    const template = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
-    const planned: PlannedEvent = { label: 'Note (public)', audience: 'public', template, personal: false };
-    return this.dispatcher.send([planned], this.sendContext('gamma', this.config.noteRelays));
+  async share(p: Product): Promise<{ mode: Mode; ok: number; note: EventTemplate }> {
+    const note = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
+    return { ...(await this.dispatcher.shareNote(note, this.signer, publishToRelays, this.config.noteRelays)), note };
   }
 
   /**
@@ -222,7 +246,7 @@ class AppState {
     if (!plan.add.length) {
       this.router.openDialog({
         kind: 'confirm', title: 'Can’t buy this again', body: `${issues}\nNothing was added to your cart.`,
-        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant, market: r.market }),
+        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant }),
       });
     } else if (plan.issues.length) {
       this.router.openDialog({
@@ -230,10 +254,6 @@ class AppState {
         confirmLabel: 'Add to cart', onConfirm: fill,
       });
     } else fill();
-  }
-
-  marketLabel(market: Market): string {
-    return market === 'conduit' ? conduitAdapter.label : 'Gamma market spec (Plebeian Market and others)';
   }
 }
 

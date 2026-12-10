@@ -60,7 +60,7 @@
     {#if pairing}<QrCode text={pairing.uri} size="30rem" />{/if}
     <div class="stack">
       <p class:muted={!failed}>{status}</p>
-      <p class="muted small">Your key stays on your phone. Sofa Market only asks it to sign orders, payment receipts and notes you choose to share, and to encrypt your delivery details for the shop.</p>
+      <p class="muted small">Your key stays on your phone. Sofa Market asks it to lock your order messages so only the shop can read them, to open the shop’s answers, and to sign notes you choose to share.</p>
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={() => app.router.closeDialog()}>Cancel</button>
         {#if failed}<button class="btn" data-focusable onclick={begin}>Try again</button>{/if}

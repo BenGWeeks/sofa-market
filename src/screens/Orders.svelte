@@ -1,7 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
-  import { statusLabel } from '../lib/market/adapters';
-  import type { OrderRecord } from '../lib/market/history';
+  import { progress, type OrderRecord } from '../lib/market/history';
   const records = $derived((app.historyTick, app.history.records));
   let reordering = $state('');
   async function buyAgain(r: OrderRecord) {
@@ -21,8 +20,8 @@
           <span class="mode-label" class:live={r.mode === 'live'}>{r.mode === 'live' ? 'LIVE' : 'DRY RUN'}</span>
           <span class="what">{r.lines.map((l) => `${l.quantity} × ${l.title}`).join(', ')}</span>
           <span class="muted small">{when(r.createdAt)}</span>
-          <span class="price">{r.totalSats.toLocaleString('en')} sats</span>
-          <span class="small">{r.mode === 'dry-run' ? 'Not sent' : r.paid ? 'Paid' : statusLabel(r.status ?? 'pending')}</span>
+          <span class="price">{(r.payment?.amountSats ?? r.totalSats).toLocaleString('en')} sats</span>
+          <span class="small">{progress(r)}</span>
         </button>
         <button class="btn" data-focusable data-key="again-{r.orderId}" disabled={!!reordering || !r.lines.length} onclick={() => buyAgain(r)}>{reordering === r.orderId ? 'Checking…' : 'Buy again'}</button>
       </div>

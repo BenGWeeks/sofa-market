@@ -20,6 +20,26 @@ import { controlSocketPath, dictate, dictationAvailable } from './dictate.mjs';
 
 const HOST = '127.0.0.1';
 
+/**
+ * What the page may load. Only our own scripts, and nothing may be embedded or embed us. Pictures
+ * and relays live on servers all over the internet, so those stay open, but https and wss only.
+ * (Svelte sets a few styles through style="…", hence style-src-attr.)
+ */
+export const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "style-src-attr 'unsafe-inline'",
+  "font-src 'self' data:",
+  "img-src 'self' https: data:",
+  "connect-src 'self' https: wss:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -115,6 +135,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', CSP);
     // The page never uses the TV's own devices: Sofa does the listening.
     res.setHeader('Permissions-Policy', 'microphone=(), camera=(), geolocation=()');
     let pathname;

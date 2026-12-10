@@ -3,17 +3,23 @@
   import { app } from '../lib/app.svelte';
   import { Catalog, type Category } from '../lib/market/catalog';
   import Loading from '../components/Loading.svelte';
+  import Unreachable from '../components/Unreachable.svelte';
 
   let categories = $state<Category[]>([]);
   let loading = $state(true);
-  onMount(async () => {
-    try { categories = Catalog.categories(await app.catalog.latest(500), 60); } finally { loading = false; }
-  });
+  let down = $state(false);
+  async function load() {
+    loading = true;
+    down = false;
+    try { categories = Catalog.categories(await app.catalog.recent(500), 60); } catch { down = true; } finally { loading = false; }
+  }
+  onMount(load);
 </script>
 
 <section class="screen">
   <h1>Categories</h1>
   {#if loading}<Loading />
+  {:else if down}<Unreachable onretry={load} />
   {:else if !categories.length}<p class="empty">No categories yet.</p>
   {:else}
     <div class="grid">

@@ -9,7 +9,7 @@
 
 <Frame title={dialog.marketplace ? `Open it on ${dialog.marketplace}` : 'Open it in a Nostr app'} wide>
   <div class="two">
-    <QrCode text={dialog.text} size="26rem" />
+    <QrCode text={dialog.text} size="30rem" />
     <div class="stack">
       <p class="name">{dialog.product}</p>
       {#if dialog.marketplace}

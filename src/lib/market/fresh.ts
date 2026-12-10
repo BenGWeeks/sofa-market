@@ -85,7 +85,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   const [listings, shop] = await Promise.all([
     mailbox.ask(relays, [
       { kinds: [KIND.PRODUCT], authors: [merchant], '#d': wanted.map((w) => w.d) },
-      { kinds: [KIND.DELETION], authors: [merchant], '#a': cart.map((l) => l.address) },
+      { kinds: [KIND.DELETION], authors: [merchant], limit: 500 },
     ]),
     // Asked about the shop alone. (Who is asking is looked up separately, see orders.ts.)
     mailbox.ask(everywhere, [{ kinds: [KIND.PROFILE, KIND.DM_RELAYS, KIND.APP_RECOMMENDATION], authors: [merchant] }]),
@@ -103,7 +103,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
     const p = ev && !deleted(ev, listings.events) ? parseProduct(ev) : null;
     if (!ev || !p) { changes.push(`“${line.title}” is no longer listed by the shop.`); continue; }
     if (!inStock(p)) { changes.push(`“${p.title}” is sold out.`); continue; }
-    if (ev.tags.some((t) => t[0] === 'type' && t[1] === 'variable')) { blockers.push(`“${p.title}” comes in several options, each listed on its own. Remove it and pick the one you want.`); continue; }
+    if (p.hasOptions) { blockers.push(`“${p.title}” comes in several options, each listed on its own. Remove it and pick the one you want.`); continue; }
     if (ev.tags.find((t) => t[0] === 'price')?.[3]) { blockers.push(`“${p.title}” is a subscription, which can’t be ordered from this TV.`); continue; }
     const stock = p.visibility === 'pre-order' ? null : p.stock;
     const quantity = Math.min(line.quantity, stock === null ? MAX_QTY : Cart.cap(stock));

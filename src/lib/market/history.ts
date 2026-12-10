@@ -8,7 +8,7 @@
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { GIFT_WRAP_KIND, looksLikeNip44 } from '../nostr/giftwrap';
-import type { OrderStatus, ShippingStatus } from './gamma';
+import { statusLabel, type OrderStatus, type ShippingStatus } from './gamma';
 import type { Price } from './model';
 import type { OrderDraft } from './order';
 
@@ -112,6 +112,16 @@ function revive(v: unknown): OrderRecord | null {
 }
 
 export const MAX_RECORDS = 200;
+
+/** Where an order is, in a few words for the list and the order's own page. */
+export function progress(r: OrderRecord): string {
+  if (r.mode !== 'live') return 'Not sent';
+  if (r.cancelled) return r.cancelled === 'shop' ? 'Cancelled by the shop' : 'Cancelled';
+  if (r.stage === 'sending') return 'Not delivered yet';
+  if (r.paidAt) return r.status && r.status !== 'pending' ? statusLabel(r.status) : 'Paid';
+  if (r.payment) return 'Ready to pay';
+  return r.answered ? 'The shop has answered' : 'Waiting for the shop';
+}
 
 /** Something is still to be sent or found out, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.receipt === 'pending' || r.cancelNotice === 'pending');
