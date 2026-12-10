@@ -68,8 +68,11 @@ class AppState {
   /** When those rates were fetched, in Unix seconds: an order is never priced with old ones. */
   ratesAt = 0;
 
-  /** Everything about placing an order and what follows (see market/orders). */
-  orders = new Orders({
+  /**
+   * Everything about placing an order and what follows (see market/orders). Only made in a build
+   * that can order, like the screens that use it: otherwise none of it is in the app at all.
+   */
+  orders = (ORDERING ? new Orders({
     dispatcher: this.dispatcher,
     history: this.history,
     mailbox: makeMailbox(),
@@ -81,7 +84,7 @@ class AppState {
     rates: () => ({ rates: this.rates, at: this.ratesAt }),
     refreshRates: async () => { await this.fetchRates(); return { rates: this.rates, at: this.ratesAt }; },
     onChange: () => { this.historyTick++; },
-  });
+  }) : undefined) as Orders;
   fiat = $state(this.config.fiatCurrency);
 
   /** Whether Sofa is there to listen for a voice search. */
