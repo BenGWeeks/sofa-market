@@ -1795,7 +1795,8 @@ describe('one open order at a time', () => {
       await w.shopSays(later());
       await w.orders.check();
       await w.orders.retry(ORDER_ID).catch(() => {});
-      expect([w.step, progress(w.record, w.now), w.record.cancelled, w.record.request, canCancel(w.record, w.now), w.orders.openOrder(w.phone.pubkey)]).toEqual(['received', 'Received', undefined, undefined, false, '']);
+      const label = w.record.orderStatus === 'cancelled' ? 'Received · shop now says: cancelled' : 'Received';
+      expect([w.step, progress(w.record, w.now), w.record.cancelled, w.record.request, canCancel(w.record, w.now), w.orders.openOrder(w.phone.pubkey)]).toEqual(['received', label, undefined, undefined, false, '']);
       expect([w.provider.invoices.length, w.record.attempts.length]).toEqual([invoices, attempts]);
     }
     const reads = w.relay(MY_INBOX).asked.length;
@@ -1851,6 +1852,104 @@ describe('one open order at a time', () => {
       expect(await typesSent(w), how).toEqual(['16/1']);
       expect(w.record.outbox.filter((o) => o.to === 'shop')).toEqual([]);
     }
+  });
+
+  it('the reviewer’s case: "I’ve paid" told, then taken back while the shop’s inbox is down, then completed: the correction still goes', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    expect(w.current!.notice).toBe('sent');
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked';
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    expect(w.current).toMatchObject({ correction: 'pending' });
+    expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(['unpaid']);
+    w.now += 5;
+    await w.shopSays(says(w, 'completed'));
+    await w.orders.check();
+    expect(w.step).toBe('completed');
+    expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(['unpaid']); // still owed
+    expect(w.current).toMatchObject({ correction: 'pending' });
+    w.restart();
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    await w.orders.work();
+    const said = (await w.shopReads()).map((m) => m.rumor.tags.find((t) => t[0] === 'subject')?.[1] ?? m.rumor.content.slice(0, 40));
+    expect([await typesSent(w), w.current!.correction, w.record.outbox]).toEqual([['16/1', '16/2', '14', '14'], 'sent', []]);
+    expect(said).toHaveLength(4);
+  });
+
+  it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {
+    for (const end of ['cancelled', 'completed', 'received', 'closed'] as const) {
+      const w = await invoiced(), { hash } = w.due!;
+      if (end === 'received') { await w.shopSays(shippingUpdate({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, status: 'shipped' })); await w.orders.check(); }
+      // Told to the shop, but the buyer's own copy is still to go.
+      w.relay(MY_INBOX).refuses = 'blocked';
+      await w.orders.say(ORDER_ID, 'Hello');
+      const hello = w.record.outbox.find((o) => o.what === 'message' && o.to === 'me')!.wrap.id;
+      // Then the shop's inbox is down, and more is queued.
+      for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked';
+      await w.orders.say(ORDER_ID, 'Please send a new Lightning invoice').catch(() => {});
+      await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+      const sent = (await typesSent(w)).length;
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(['message', 'paid']);
+      w.now += 5;
+      if (end === 'cancelled') { await w.shopSays(says(w, 'cancelled')); await w.orders.check(); }
+      else if (end === 'completed') { await w.shopSays(says(w, 'completed')); await w.orders.check(); }
+      else if (end === 'received') expect(await w.orders.received(ORDER_ID)).toBe('');
+      else expect(await w.orders.closeHere(ORDER_ID)).toBe('');
+      expect(w.record.outbox.map((o) => `${o.what} to ${o.to}`), end).toEqual(['message to me']);
+      expect(w.current!.notice).toBeUndefined();
+      w.restart();
+      for (const u of [...SHOP_INBOX, MY_INBOX]) w.relay(u).refuses = undefined;
+      await w.orders.work();
+      expect((await typesSent(w)).length, end).toBe(sent);
+      expect([w.record.outbox, w.relay(MY_INBOX).events.some((e) => e.id === hello)]).toEqual([[], true]);
+      await expect(w.orders.sayPaid(ORDER_ID, hash)).rejects.toThrow(/finished/);
+      await expect(w.orders.say(ORDER_ID, 'Still there?')).rejects.toThrow(/finished/);
+    }
+  });
+
+  it('right before it goes, a finished order’s queue is held to the same rule, and so is whose order it is', async () => {
+    // Stored finished, with a message and an "I've paid" still queued (as an older build might have left it).
+    const w = await invoiced(), { hash } = w.due!;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked';
+    await w.orders.say(ORDER_ID, 'Please send a new Lightning invoice').catch(() => {});
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+    const sent = (await typesSent(w)).length;
+    w.history.update(ORDER_ID, { closedAt: w.now });
+    w.restart();
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    await w.orders.work();
+    expect([(await typesSent(w)).length, w.record.outbox]).toEqual([sent, []]);
+    // Signed out while the shop's relays are looked up: nothing is delivered, and it stays queued.
+    const x = new World();
+    for (const u of SHOP_INBOX) x.relay(u).refuses = 'blocked';
+    await x.place();
+    for (const u of SHOP_INBOX) x.relay(u).refuses = undefined;
+    const before = x.relay(SHOP_INBOX[0]!).received.length, ask = x.mailbox.ask.bind(x.mailbox);
+    x.mailbox.ask = async (relays, filters) => { const got = await ask(relays, filters); if (filters[0]?.kinds?.includes(10050) && filters[0].authors?.includes(MERCHANT)) x.signedIn = false; return got; };
+    await x.orders.work();
+    expect([x.relay(SHOP_INBOX[0]!).received.length, x.history.get(ORDER_ID)!.outbox.filter((o) => o.to === 'shop').map((o) => o.what)]).toEqual([before, ['order']]);
+  });
+
+  it('news after "completed" in the same reading is shown, but not taken as terms', async () => {
+    const w = await invoiced();
+    await w.shopSays(says(w, 'completed'));
+    await w.shopSays(request(w, { sats: TOTAL + 500, at: w.now + 1 }));
+    await w.orders.check();
+    expect([w.step, w.record.request]).toEqual(['completed', undefined]);
+    expect(w.orders.conversation(ORDER_ID)).toContainEqual(expect.objectContaining({ type: 'payment-request', amountSats: TOTAL + 500 }));
+  });
+
+  it('a stored end time that isn’t a positive whole number is dropped on loading, and never written back', async () => {
+    const w = new World();
+    await w.place();
+    const saved = JSON.parse(w.disk.get('orders')!) as Saved;
+    Object.assign(saved.orders[0]!, { receivedAt: 'TRACK-788', closedAt: 1.5, completedAt: -3 });
+    w.disk.set('orders', JSON.stringify(saved));
+    w.restart();
+    expect([w.orders.openOrder(w.phone.pubkey), 'receivedAt' in w.record, 'closedAt' in w.record, 'completedAt' in w.record]).toEqual([ORDER_ID, false, false, false]);
+    w.history.update(ORDER_ID, { problem: 'written again' });
+    expect(w.disk.get('orders')).not.toMatch(/TRACK-788|receivedAt|closedAt|completedAt/);
   });
 
   it('two placed at once with different shops: only the first goes', async () => {
@@ -1972,7 +2071,7 @@ describe('after a no, or a cancellation, it stops', () => {
       await w.orders.work();
       expect(await typesSent(w)).toEqual(by === 'shop' ? ['16/1'] : ['16/1', '16/3']);
       expect(w.record.outbox).toEqual([]);
-      expect(w.relay(MY_INBOX).events.map((e) => e.id)).toContain(mine); // the buyer's own copy has gone out
+      expect(w.relay(MY_INBOX).events.map((e) => e.id)).not.toContain(mine); // a copy of what the shop never had: dropped with it
     }
   });
 
@@ -1987,11 +2086,12 @@ describe('after a no, or a cancellation, it stops', () => {
     await w.shopSays(says(w, 'cancelled'));
     await w.orders.check();
     expect(progress(w.record)).toBe('Cancelled by the shop');
-    await w.orders.sayPaid(ORDER_ID, hash);
-    expect(progress(w.record)).toBe('Payment reported after cancellation');
+    // A finished order: no "I've paid" any more. A proof still makes a receipt, which the shop is owed.
+    await expect(w.orders.sayPaid(ORDER_ID, hash)).rejects.toThrow(/finished/);
+    expect(progress(w.record)).toBe('Cancelled by the shop');
     await w.orders.prove(ORDER_ID, DEFAULT_PREIMAGE);
     expect(progress(w.record)).toBe('Cancelled, but paid');
-    expect(await typesSent(w)).toEqual(['16/1', '14', '17']);
+    expect(await typesSent(w)).toEqual(['16/1', '17']);
   });
 });
 
@@ -2170,14 +2270,12 @@ describe('a code to pay shows only right after the shop’s latest word has been
     const w = await invoiced(), other = closedOther(w);
     w.now += 60;
     await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'completed' }));
-    const { signEvent } = w.phone, waiting: (() => void)[] = [];
-    w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
-    const busy = w.orders.say(other, 'Is it blue?');
-    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    // That order busy with something that takes its time (nothing can be sent for it any more, so held by hand).
+    let release = () => {};
+    const busy = (w.orders as unknown as { locked: (id: string, job: () => Promise<void>) => Promise<void> }).locked(other, () => new Promise<void>((r) => { release = r; }));
     w.now += 5;
     expect(await Promise.race([w.show(), new Promise((r) => setTimeout(() => r('held up'), 2000))])).toBe('code');
-    w.phone.signEvent = signEvent;
-    waiting.forEach((go) => go());
+    release();
     await busy;
   });
 

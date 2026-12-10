@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, canClose, canReceive, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -28,6 +28,8 @@
   let messages = $state.raw<OrderMessage[]>([]);
 
   const live = $derived(record?.mode === 'live');
+  /** Finished for good: no more payment actions, and nothing more for the shop but what it is still owed. */
+  const over = $derived(!!record && live && finished(record));
   const step = $derived(record ? stepOf(record, now) : 'waiting');
   const proven = $derived(record ? provenOf(record) : []);
   /** The one invoice to be done with before there can be another. */
@@ -57,7 +59,7 @@
     switch (step) {
       case 'practice': return { title: 'DRY RUN', lines: ['Nothing was sent. With a real order, the shop’s Lightning invoice appears here as a QR code.'] };
       case 'unclear': return { title: 'Needs checking', lines: ['An older version of this app made this order, and didn’t keep enough to go on with it here.', 'Ask the shop whether it has the order, and look in your wallet for a payment.'] };
-      case 'cancelled': return { title: 'Cancelled', lines: [r.cancelled === 'shop' ? 'The shop cancelled this order. Don’t pay for it any more.' : r.cancelNotice === 'sent' ? 'The shop’s inbox relay accepted your cancellation.' : 'The shop hasn’t been told yet. This TV keeps trying.', ...(invoice ? ['If you paid its invoice all the same, say so here.'] : [])] };
+      case 'cancelled': return { title: 'Cancelled', lines: [r.cancelled === 'shop' ? 'The shop cancelled this order. Don’t pay for it any more.' : r.cancelNotice === 'sent' ? 'The shop’s inbox relay accepted your cancellation.' : 'The shop hasn’t been told yet. This TV keeps trying.', ...(invoice ? ['If you paid its invoice all the same, enter the proof of payment here.'] : [])] };
       case 'cancelled-reported': return { title: 'Payment reported after cancellation', lines: [`${app.satsWithFiat(invoice!.amountSats)}. There is no proof of it here. Look in your wallet, and enter the proof of payment if it has one.`] };
       case 'cancelled-paid': return { title: 'Cancelled, but paid', lines: [`${paid} went through. Only the shop can give it back.`, receipt, ...other] };
       case 'paid': return { title: 'Paid ✓', lines: [paid, receipt, ...other], good: true };
@@ -237,7 +239,7 @@
         {#each record.lines as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         <p>Total <span class="price">{app.satsWithFiat(agreedOf(record))}</span></p>
         <p>Status: <strong>{progress(record, now)}</strong></p>
-        {#if record.orderStatus && record.shippingStatus}<p class="small muted">The shop’s word on the order: {statusLabel(record.orderStatus)}</p>{/if}
+        {#if record.orderStatus && (record.shippingStatus || over)}<p class="small muted" data-key="shop-word">The shop’s latest word on the order: {statusLabel(record.orderStatus)}</p>{/if}
         {#if shipping?.tracking}<p>Tracking: {shipping.carrier ? `${shipping.carrier} ` : ''}{shipping.tracking}</p>{/if}
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
         {#if said}<p class="muted">Shop says: “{said}”</p>{/if}
@@ -247,13 +249,13 @@
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'declined'))}>Don’t accept</button>
           {/if}
-          {#if invoice && invoice.expiresAt <= now && ['ran-out', 'reported', 'moved-on'].includes(step)}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
+          {#if invoice && invoice.expiresAt <= now && (over ? invoice.notice === 'sent' && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
           {#if step === 'stuck' && canRetry}<button class="btn primary" data-focusable data-key="retry" disabled={busy} onclick={() => act(() => app.orders.retry(orderId))}>Try again</button>
           {:else if step === 'stuck'}<button class="btn primary" data-focusable data-key="ask-again" disabled={busy} onclick={askForAnother}>Ask the shop for a new one</button>{/if}
-          {#if invoice && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
+          {#if invoice && !over && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
           {#if unproven.length}<button class="btn" data-focusable data-key="proof" disabled={busy} onclick={() => enterProof(unproven)}>Enter proof of payment</button>{/if}
-          {#if step === 'paid-other' || step === 'cancelled-paid'}<button class="btn" data-focusable data-key="settle" disabled={busy} onclick={askToSettle}>Ask the shop to put it right</button>{/if}
-          {#if live}<button class="btn" data-focusable data-key="write" disabled={busy} onclick={write}>Message the shop</button>{/if}
+          {#if !over && (step === 'paid-other' || step === 'cancelled-paid')}<button class="btn" data-focusable data-key="settle" disabled={busy} onclick={askToSettle}>Ask the shop to put it right</button>{/if}
+          {#if live && !over}<button class="btn" data-focusable data-key="write" disabled={busy} onclick={write}>Message the shop</button>{/if}
           {#if live && hasWork(record)}<button class="btn" data-focusable data-key="resend" disabled={busy} onclick={resend}>{busy ? 'Sending…' : 'Send again now'}</button>{/if}
           <!-- Never disabled: the highlight starts here, and must not slide on to a button that does something. -->
           {#if live}<button class="btn" data-focusable data-autofocus data-key="check" aria-busy={checking} onclick={() => check()}>{checking ? 'Checking…' : 'Check for an answer'}</button>{/if}

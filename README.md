@@ -303,11 +303,22 @@ confirmation: it only stops waiting here and tells the shop nothing. It then sho
 
 Cancelled, completed, received and closed on this TV are for good. What the shop says later is still shown at the
 next check, but it never changes where the order is: no new terms, no invoice, no code, no Cancel, and it doesn't
-count as open again (a "completed" stays so, even if a later status says otherwise). On finishing, whatever the order
-still had queued for the shop is dropped (a cancellation is still sent, and so is a receipt with its proof), and
-right before anything goes out, a payment request for a finished order is refused. So only the one open order is
-ever paid: "Show code to pay" reads nothing for a finished one, and what a reveal reads about other orders is taken
-in at the next check. A stored end time that isn't a number this TV wrote is ignored.
+count as open again (a "completed" stays so, even if a later status says otherwise). Messages are taken in one by
+one, oldest first, so terms that come after a "completed" in the same reading are only shown. If the shop cancels
+after the order finished here, the status says so beside it ("Received · shop now says: cancelled"), and the page
+shows the shop's latest word.
+
+A finished order sends the shop only what it still owes it: a receipt with its proof, a correction of an "I've paid"
+the shop may have, and the buyer's own cancellation. Everything else queued for the shop is dropped on finishing
+(cancellation included): an invoice, an "I've paid" not yet told, a request for a new invoice, any other message. The
+buyer's own copy goes with its message: dropped with it, or still sent if the shop already has the message. Right
+before each message goes, the TV checks again that the order is the signed-in buyer's, and holds a finished order to
+the same rule. Its page offers no payment actions and no "Message the shop", only "I didn't pay it" while an
+"I've paid" the shop was told stands uncorrected; a proof of payment can still be entered.
+
+So only the one open order is ever paid: "Show code to pay" reads nothing for a finished one, and what a reveal
+reads about other orders is taken in at the next check. A stored end time that isn't a positive whole number is
+dropped when the orders are loaded, and never written back.
 
 **One invoice at a time.** Once an invoice exists for an order, no other is shown for it until the first is done
 with: proven paid, or you say it wasn't, which is only possible after the invoice itself has run out. Time

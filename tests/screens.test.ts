@@ -403,6 +403,25 @@ describe('a paid order closed on this TV', () => {
   });
 });
 
+describe('a finished order on its page', () => {
+  const told = (notice?: 'sent') => {
+    const invoice = makeInvoice({ sats: TOTAL, at: NOW - 7200 }), i = checkInvoice(invoice, { sats: TOTAL, now: NOW - 7100 });
+    return order({ attempts: [{ hash: i.paymentHash, invoice, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 7200, payee: i.payee, ...(notice ? { saidPaidAt: NOW - 7000, notice } : {}) }], answered: true, shippingStatus: 'shipped', orderStatus: 'cancelled', heard: { status: [NOW - 50, 'cc'], shipping: [NOW - 900, 'bb'] }, receivedAt: NOW - 100 });
+  };
+  it('offers no payment actions, but "I didn’t pay it" while a told "I’ve paid" stands; and says what the shop says now', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(told('sent')));
+    await until(() => expect(page()).toMatch(/Received · shop now says: cancelled/));
+    expect(page()).toMatch(/latest word on the order: Cancelled/);
+    expect(button('not-paid')).toBeTruthy();
+    for (const k of ['paid', 'write', 'settle', 'ask-again', 'retry', 'cancel', 'show', 'close-here', 'received']) expect(button(k), k).toBeUndefined();
+  });
+  it('and with nothing told, not even that, nor "I’ve paid"', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(told()));
+    await until(() => expect(page()).toMatch(/Received/));
+    for (const k of ['not-paid', 'paid', 'write']) expect(button(k), k).toBeUndefined();
+  });
+});
+
 describe('what one person started isn’t finished in front of the next', () => {
   const gone = (what: RegExp) => { expect(everything()).not.toMatch(what); expect(app.router.dialogs).toEqual([]); expect(app.cart.lines).toEqual([]); };
   const slowShop = () => { for (const m of MARKETS) relays[m]!.after = 2000; };

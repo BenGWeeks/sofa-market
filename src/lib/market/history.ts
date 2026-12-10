@@ -218,17 +218,25 @@ const LABELS: Record<Step, string> = {
 /** Where an order is, in a few words for the list and the order's own page. */
 export function progress(r: OrderRecord, now = Date.now() / 1000): string {
   const step = stepOf(r, now);
-  if (step === 'cancelled' && r.cancelled === 'shop') return 'Cancelled by the shop';
   // Once it is paid, or the shop has gone on, what the shop says about it is the news.
   const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
-  if (when(r.closedAt)) return 'Closed on this TV';
-  if (when(r.receivedAt)) return 'Received';
-  return (step === 'paid' || step === 'moved-on') && said ? statusLabel(said) : LABELS[step];
+  const label = step === 'cancelled' && r.cancelled === 'shop' ? 'Cancelled by the shop'
+    : when(r.closedAt) ? 'Closed on this TV' : when(r.receivedAt) ? 'Received'
+    : (step === 'paid' || step === 'moved-on') && said ? statusLabel(said) : LABELS[step];
+  // Finished here, and then the shop cancels: said beside it, and it changes nothing.
+  return finished(r) && !r.cancelled && r.orderStatus === 'cancelled' ? `${label} · shop now says: cancelled` : label;
 }
 
 /** One live order is open at a time: from placing until it is cancelled, completed, or the buyer has received it. */
 /** A time this TV wrote down: anything else stored there is ignored. */
-const when = (t: unknown): t is number => typeof t === 'number' && Number.isFinite(t);
+const when = (t: unknown): t is number => Number.isInteger(t) && (t as number) > 0;
+/** Kept only as times this TV wrote: anything else is dropped, on loading and on writing. */
+const END_FIELDS = ['receivedAt', 'closedAt', 'completedAt'] as const;
+const withValidEnds = <T extends Partial<OrderRecord>>(r: T): T => {
+  const out = { ...r };
+  for (const k of END_FIELDS) if (k in out && !when(out[k])) delete out[k];
+  return out;
+};
 const completed = (r: OrderRecord): boolean => when(r.completedAt) || r.orderStatus === 'completed';
 /** Cancelled, completed, received or closed on this TV: for good, whatever comes after. */
 export const finished = (r: OrderRecord): boolean => !!r.cancelled || completed(r) || when(r.receivedAt) || when(r.closedAt);
@@ -298,7 +306,7 @@ function revive(v: unknown, version: number): OrderRecord | null {
   // Anything damaged in it, and it is kept the same way: there is nothing safe to go on with.
   if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts) || !r.attempts.every(isAttempt) || !r.outbox.every((o) => !!o?.wrap)) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
   // A test version of this one also kept a request's deadline on its invoices: without it, they are just older invoices.
-  return { ...Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))), attempts: r.attempts.map((a) => Object.fromEntries(Object.entries(a).filter(([k]) => ATTEMPT_FIELDS.has(k)))) } as unknown as OrderRecord;
+  return withValidEnds({ ...Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))), attempts: r.attempts.map((a) => Object.fromEntries(Object.entries(a).filter(([k]) => ATTEMPT_FIELDS.has(k)))) } as unknown as OrderRecord);
 }
 
 /** Only practice orders ever make room for new ones. */
@@ -372,7 +380,7 @@ export class OrderHistory {
   update(orderId: string, patch: Partial<OrderRecord>): OrderRecord {
     const r = this.get(orderId);
     if (!r) throw new Error('That order is no longer on this TV.');
-    const next = { ...r, ...patch };
+    const next = withValidEnds({ ...r, ...patch });
     for (const k of Object.keys(next) as (keyof OrderRecord)[]) if (next[k] === undefined) delete next[k];
     assertSafe(next);
     this.assertInvoicesKept(r, next);
