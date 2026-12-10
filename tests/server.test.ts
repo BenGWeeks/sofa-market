@@ -21,11 +21,13 @@ class FakeSofa {
   }
 }
 
+/** A pretend model: never the real one. */
+const vectors = { can: false, asked: [] as unknown[], available: async () => vectors.can, of: async (items: readonly { id: string; text: string }[]) => { vectors.asked.push(items); if (!vectors.can) throw new Error('no model'); return items.map(() => Int8Array.from({ length: 384 }, (_, i) => i - 128)); }, close: async () => {} };
 let dir: string, socketPath: string, http: Server, port: number, sofa: FakeSofa | undefined;
 
 async function start(answer?: (socket: Socket) => void, dictateTimeoutMs?: number) {
   sofa = answer && new FakeSofa(socketPath, answer);
-  http = createMarketServer({ root: dir, socketPath, dictateTimeoutMs });
+  http = createMarketServer({ root: dir, socketPath, dictateTimeoutMs, vectors });
   await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
   port = (http.address() as AddressInfo).port;
 }
@@ -111,13 +113,13 @@ describe('voice search through Sofa', () => {
   it('says whether Sofa is there', async () => {
     await start(() => {});
     const can = async () => JSON.parse((await ask('/api/capabilities', 'GET', { Host: `127.0.0.1:${port}` }).reply).body) as unknown;
-    expect(await can()).toEqual({ dictation: true });
+    expect(await can()).toEqual({ dictation: true, suggestions: false });
     await new Promise((r) => sofa!.server.close(r));
     sofa = undefined;
-    expect(await can()).toEqual({ dictation: false });
+    expect(await can()).toEqual({ dictation: false, suggestions: false });
     expect((await post()).reply).toMatchObject({ ok: false, error: 'unavailable' });
     writeFileSync(socketPath, 'just a file');
-    expect(await can()).toEqual({ dictation: false });
+    expect(await can()).toEqual({ dictation: false, suggestions: false });
   });
 
   it('finds the socket only under an absolute XDG_RUNTIME_DIR', () => {
@@ -187,5 +189,42 @@ describe('no other page can open the microphone', () => {
     expect((await ask('/?q=tea', 'GET', h).reply).body).toContain('Sofa Market');
     for (const p of ['/../../etc/passwd', '/..%2f..%2fetc/passwd', '/%2e%2e/secret', '/nope']) expect((await ask(p, 'GET', h).reply).status, p).toBeGreaterThanOrEqual(400);
     expect((await ask('/', 'POST', h).reply).status).toBe(405);
+  });
+});
+
+describe('comparing listings for suggestions', () => {
+  const items = [{ id: 'a'.repeat(64), text: 'Lamp' }];
+  const compare = (headers: Record<string, string>, body: string, method = 'POST') => ask('/api/vectors', method, headers, body).reply;
+  beforeEach(() => { vectors.can = true; vectors.asked = []; });
+
+  it('answers our own page with one vector for each text', async () => {
+    await start();
+    const r = await compare(ours(), JSON.stringify({ items }));
+    expect(r.status).toBe(200);
+    const v = Buffer.from((JSON.parse(r.body) as { vectors: string[] }).vectors[0]!, 'base64');
+    expect([v.length, v.readInt8(0), v.readInt8(255)]).toEqual([384, -128, 127]);
+    expect(vectors.asked).toEqual([items]);
+  });
+
+  it('refuses every other page, as voice search does', async () => {
+    await start();
+    const body = JSON.stringify({ items });
+    for (const [k, v] of [['Host', 'evil.example'], ['Origin', 'https://evil.example'], ['X-Sofa-Market', ''], ['Sec-Fetch-Site', 'cross-site']] as const) expect((await compare({ ...ours(), [k]: v }, body)).status, k).toBe(403);
+    expect((await compare(ours(), '', 'GET')).status).toBe(405);
+    expect(vectors.asked).toEqual([]);
+  });
+
+  it('refuses anything that isn’t a short list of texts, however long', async () => {
+    await start();
+    for (const bad of ['', '{}', JSON.stringify({ items: [{ id: 'x', text: 'y' }] }), JSON.stringify({ items: Array(33).fill(items[0]) })]) expect((await compare(ours(), bad)).status).toBe(400);
+    const r = await compare(ours(), 'x'.repeat(400_000)).catch(() => ({ status: 400 })); // or it hangs up
+    expect(r.status).toBe(400);
+    expect(vectors.asked).toEqual([]);
+  });
+
+  it('says there are none when the model is missing or fails', async () => {
+    await start();
+    vectors.can = false;
+    expect((await compare(ours(), JSON.stringify({ items }))).status).toBe(503);
   });
 });
