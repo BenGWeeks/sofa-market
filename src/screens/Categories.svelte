@@ -3,21 +3,27 @@
   import { app } from '../lib/app.svelte';
   import { Catalog, type Category } from '../lib/market/catalog';
   import Loading from '../components/Loading.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
 
   let categories = $state<Category[]>([]);
   let loading = $state(true);
   let down = $state(false);
+  let partial = $state.raw<Promise<boolean>>();
   async function load() {
     loading = true;
     down = false;
-    try { categories = Catalog.categories(await app.catalog.recent(500), 60); } catch { down = true; } finally { loading = false; }
+    try {
+      const found = await app.catalog.recent(500);
+      partial = found.partial;
+      categories = Catalog.categories(found, 60);
+    } catch { down = true; } finally { loading = false; }
   }
   onMount(load);
 </script>
 
 <section class="screen">
-  <h1>Categories</h1>
+  <div class="headline"><h1>Categories</h1>{#if !loading && !down}<Incomplete {partial} onretry={load} />{/if}</div>
   {#if loading}<Loading />
   {:else if down}<Unreachable onretry={load} />
   {:else if !categories.length}<p class="empty">No categories yet.</p>

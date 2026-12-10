@@ -6,12 +6,14 @@
   import Loading from '../components/Loading.svelte';
   import ShopAvatar from '../components/ShopAvatar.svelte';
   import ShopName from '../components/ShopName.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
 
   let shops = $state<Shop[]>([]);
   let counts = $state(new Map<string, number>());
   let loading = $state(true);
   let down = $state(false);
+  let partial = $state.raw<Promise<boolean>>();
   /** Favourites first, from what this TV remembers (so they show at once), then the busiest. */
   const cards = $derived.by(() => {
     void app.favouriteTick;
@@ -29,7 +31,8 @@
     loading = true;
     down = false;
     try {
-      const found = Catalog.shops(await app.catalog.recent(500));
+      const list = await app.catalog.recent(500), found = Catalog.shops(list);
+      partial = list.partial;
       counts = new Map(found.map((s) => [s.pubkey, s.count]));
       shops = found.slice(0, 40);
     } catch {
@@ -42,7 +45,7 @@
 </script>
 
 <section class="screen">
-  <h1>Shops</h1>
+  <div class="headline"><h1>Shops</h1>{#if !loading && !down}<Incomplete {partial} onretry={load} />{/if}</div>
   {#if cards.length}
     <div class="grid">
       {#each cards as s (s.key)}

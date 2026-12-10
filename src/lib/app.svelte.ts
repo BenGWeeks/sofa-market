@@ -35,7 +35,7 @@ export const PREVIEW_BUYER = '0'.repeat(64);
 class AppState {
   config = readConfig(import.meta.env);
   router = new Router();
-  catalog = new Catalog({ relays: this.config.readRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
+  catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
 
   cart = new Cart(localCartStore());
   /** Bumped on every cart change so screens re-read `cart`. */
@@ -108,7 +108,7 @@ class AppState {
   }
   priceMain(p: Pick<Product, 'price'> & { per?: string }): string {
     const s = this.sats(p);
-    return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per ? ` / ${p.per}` : ''}`;
+    return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per === 'recurring' ? ', recurring' : p.per ? ` / ${p.per}` : ''}`;
   }
   /** Secondary line: the fiat equivalent (or the listed fiat price). */
   priceSub(p: Pick<Product, 'price'>): string {
@@ -215,9 +215,23 @@ class AppState {
     };
   }
 
-  /** "Buy on your phone": a QR code for the listing. Nothing is signed or sent. */
-  openOnPhone(p: Product): void {
-    this.router.openDialog({ kind: 'phone', product: p.title, ...phoneLink(p, this.config.readRelays) });
+  /**
+   * "Buy on your phone": a QR code for the listing, as it is now. It is checked first, so a code
+   * never leads to something the shop has since taken down. Nothing is signed or sent.
+   */
+  async openOnPhone(p: Product): Promise<void> {
+    const here = this.router.current;
+    let now: Product | null = p, unchecked = false;
+    try {
+      now = await Promise.race([this.catalog.check(p.address), new Promise<never>((_, no) => setTimeout(no, 4000))]);
+    } catch {
+      unchecked = true;
+      now = this.catalog.cached(p.address) ?? null;
+    }
+    // They went elsewhere while it was being checked.
+    if (this.router.current !== here || this.router.dialogs.length) return;
+    if (!now) { this.toast('The shop has taken this listing down.', 'error'); return; }
+    this.router.openDialog({ kind: 'phone', product: now.title, pubkey: now.pubkey, unchecked, ...phoneLink(now, this.config.readRelays) });
   }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */

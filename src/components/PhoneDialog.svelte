@@ -4,6 +4,7 @@
   import type { Dialog } from '../lib/nav/router.svelte';
   import Frame from './Frame.svelte';
   import QrCode from './QrCode.svelte';
+  import Seller from './Seller.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'phone' }> } = $props();
 </script>
 
@@ -11,7 +12,11 @@
   <div class="two">
     <QrCode text={dialog.text} size="30rem" />
     <div class="stack">
-      <p class="name">{dialog.product}</p>
+      <div>
+        <p class="name"><bdi>{dialog.product}</bdi></p>
+        <Seller pubkey={dialog.pubkey} />
+      </div>
+      {#if dialog.unchecked}<p class="warn">We couldn’t check whether this is still for sale.</p>{/if}
       {#if dialog.marketplace}
         <p>Point your phone’s camera at the code. It opens this listing on {dialog.marketplace}’s own website, where you can buy it.</p>
         <p class="small muted">{new URL(dialog.text).host}</p>
@@ -28,5 +33,6 @@
 <style>
   .two { display: grid; grid-template-columns: auto 1fr; gap: 3rem; align-items: center; }
   .stack { gap: 1.6rem; font-size: 1.6rem; }
+  .warn { color: var(--warn); }
   .name { font-size: 1.9rem; font-weight: 700; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 </style>

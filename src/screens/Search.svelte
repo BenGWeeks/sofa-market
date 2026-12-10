@@ -6,6 +6,7 @@
   import Keyboard from '../components/Keyboard.svelte';
   import Loading from '../components/Loading.svelte';
   import Mic from '../components/Mic.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
 
@@ -17,6 +18,7 @@
   let typing = $state(true);
   let latest = 0;
   let down = $state(false);
+  let partial = $state.raw<Promise<boolean>>();
 
   async function run(q: string) {
     const query = q.trim().slice(0, 120);
@@ -34,6 +36,7 @@
     try {
       const found = await app.catalog.search(query);
       if (mine !== latest) return;
+      partial = found.partial;
       results = found;
     } catch {
       if (mine === latest) down = true;
@@ -72,9 +75,9 @@
   {:else if down && !typing}<Unreachable onretry={() => run(searched)} />
   {:else if searched && !typing}
     {#if results.length}
-      <p class="muted">{results.length} result{results.length === 1 ? '' : 's'}</p>
+      <div class="headline"><p class="muted">{results.length} result{results.length === 1 ? '' : 's'}</p><Incomplete {partial} onretry={() => run(searched)} /></div>
       <ProductGrid products={results} autofocus />
-    {:else}<p class="empty">Nothing matched “{searched}”.</p>{/if}
+    {:else}<p class="empty">Nothing matched “{searched}”.</p><Incomplete {partial} onretry={() => run(searched)} />{/if}
   {/if}
 </section>
 

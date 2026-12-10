@@ -6,6 +6,7 @@
   import Loading from '../components/Loading.svelte';
   import FavouriteShops from '../components/FavouriteShops.svelte';
   import ShopName from '../components/ShopName.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
 
@@ -15,6 +16,7 @@
   let categories = $state<Category[]>([]);
   let loading = $state(true);
   let failed = $state(false);
+  let partial = $state.raw<Promise<boolean>>();
 
   async function load() {
     loading = true;
@@ -23,6 +25,7 @@
       const [f, l] = await Promise.all([app.catalog.featured().catch(() => []), app.catalog.recent(120)]);
       // For Shops, Categories and Search, so they open at once. Not yet: names come first.
       setTimeout(() => void app.catalog.recent(500).catch(() => {}), 4000);
+      partial = l.partial;
       featured = f.slice(0, 10);
       latest = l.filter((p) => p.images.length).slice(0, 15);
       shops = Catalog.shops(l).slice(0, 5);
@@ -50,7 +53,7 @@
       <h2>Featured</h2>
       <ProductGrid products={featured} />
     {/if}
-    <h2>Just listed</h2>
+    <div class="headline"><h2>Just listed</h2><Incomplete {partial} onretry={load} /></div>
     {#if latest.length}<ProductGrid products={latest} />{:else}<p class="empty">No listings found yet.</p>{/if}
 
     {#if shops.length}
