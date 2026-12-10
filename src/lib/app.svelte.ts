@@ -12,7 +12,7 @@ import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
 import type { Market, Product } from './market/model';
-import { fetchRates, formatFiat, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
+import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
 import { Router } from './nav/router.svelte';
@@ -90,11 +90,12 @@ class AppState {
     if (!this.fiat) return '';
     const s = this.sats(p);
     const f = s === null ? null : satsToFiat(s, this.fiat, this.rates);
-    return f === null ? '' : `≈ ${formatFiat(f, this.fiat)}`;
+    return f === null ? '' : approxFiat(f, this.fiat);
   }
   satsWithFiat(sats: number): string {
     const f = this.fiat ? satsToFiat(sats, this.fiat, this.rates) : null;
-    return f === null ? formatSats(sats) : `${formatSats(sats)} (≈ ${formatFiat(f, this.fiat)})`;
+    const approx = f === null ? '' : approxFiat(f, this.fiat);
+    return approx ? `${formatSats(sats)} (${approx})` : formatSats(sats);
   }
 
   // --- cart ---------------------------------------------------------------------------------

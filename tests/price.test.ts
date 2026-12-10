@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatSats, parseYadioRates, satsToFiat, toSats } from '../src/lib/market/price';
+import { approxFiat, formatSats, parseYadioRates, satsToFiat, toSats } from '../src/lib/market/price';
 
 describe('prices', () => {
   it('converts SATS, BTC and fiat to integer sats', () => {
@@ -21,5 +21,13 @@ describe('prices', () => {
 
   it('formats sats', () => {
     expect(formatSats(21000)).toBe('21,000 sats');
+  });
+
+  it('never shows a fiat equivalent of £0.00', () => {
+    expect(approxFiat(4.2, 'GBP')).toBe('≈ £4.20');
+    expect(approxFiat(0.01, 'GBP')).toBe('≈ £0.01');
+    expect(approxFiat(0.004, 'GBP')).toBe('< £0.01');
+    expect(approxFiat(0, 'GBP')).toBe('');
+    expect(approxFiat(Number.NaN, 'GBP')).toBe('');
   });
 });

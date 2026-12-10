@@ -43,6 +43,16 @@ export function formatFiat(amount: number, currency: string): string {
   }
 }
 
+/**
+ * A fiat equivalent for display beside sats: "≈ £4.20". Amounts under one penny/cent read
+ * "< £0.01" rather than a misleading "≈ £0.00"; zero (or less) returns '' so it can be hidden.
+ */
+export function approxFiat(amount: number, currency: string): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '';
+  if (amount < 0.01) return `< ${formatFiat(0.01, currency)}`;
+  return `≈ ${formatFiat(amount, currency)}`;
+}
+
 /** The listing's own price, as published. */
 export function formatListed(price: Price): string {
   if (price.currency === 'SATS') return formatSats(price.amount);
