@@ -8,6 +8,8 @@
  * putting "[sofa:home]" at the start of the window title for a moment.
  * (Pattern from sofa-podcasts.)
  */
+import type { Market } from '../market/model';
+
 export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void>; cancelLabel?: string; onCancel?: () => void | Promise<void> }
@@ -24,7 +26,7 @@ export type Tab = 'home' | 'shops' | 'categories' | 'search' | 'cart' | 'orders'
 export type Screen =
   | { name: Tab; query?: string }
   | { name: 'product'; address: string }
-  | { name: 'shop'; pubkey: string }
+  | { name: 'shop'; pubkey: string; market?: Market }
   | { name: 'category'; tag: string }
   | { name: 'checkout'; merchant: string }
   | { name: 'order'; orderId: string };

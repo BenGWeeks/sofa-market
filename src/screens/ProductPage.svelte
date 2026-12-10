@@ -3,6 +3,7 @@
   import { app, shortKey } from '../lib/app.svelte';
   import { inStock, type MerchantProfile, type Product, type ShippingOption } from '../lib/market/model';
   import { formatListed } from '../lib/market/price';
+  import FavouriteButton from '../components/FavouriteButton.svelte';
   import Loading from '../components/Loading.svelte';
 
   let { address }: { address: string } = $props();
@@ -81,7 +82,8 @@
         <button class="btn primary" data-focusable data-autofocus disabled={!available} onclick={() => add(true)}>Buy now</button>
         <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
         <button class="btn" data-focusable onclick={share}>Share</button>
-        <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey })}>{profile?.name || shortKey(product.pubkey)} →</button>
+        <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}>{profile?.name || shortKey(product.pubkey)} →</button>
+        <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name} picture={profile?.picture} />
       </div>
       <div class="row">
         {#if !available}<span class="chip">Sold out</span>

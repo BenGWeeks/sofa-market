@@ -10,8 +10,9 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
+import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
-import type { Market, Product } from './market/model';
+import type { Market, MerchantProfile, Product } from './market/model';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
@@ -39,6 +40,10 @@ class AppState {
   /** Saved delivery addresses: ciphertext only, locked to the signed-in key (see market/addresses). */
   addresses = new AddressBook(localAddressStore());
   addressTick = $state(0);
+
+  /** Favourite shops: on this TV only, signed in or not. */
+  favourites = new Favourites(localFavouriteStore());
+  favouriteTick = $state(0);
 
   dispatcher = new Dispatcher();
   /** Always 'dry-run' at start-up: live mode is never remembered. */
@@ -102,6 +107,21 @@ class AppState {
   cartChanged(): void { this.cartTick++; }
   historyChanged(): void { this.historyTick++; }
   addressesChanged(): void { this.addressTick++; }
+
+  // --- favourite shops ----------------------------------------------------------------------
+  toggleFavourite(shop: { pubkey: string; market: Market; name: string; picture: string }): void {
+    try {
+      const saved = this.favourites.toggle(shop);
+      this.favouriteTick++;
+      this.toast(saved ? 'Shop saved on this TV' : 'Shop removed from your favourites', 'ok');
+    } catch (e) {
+      this.toast(`Not saved: ${(e as Error).message}`, 'error');
+    }
+  }
+  /** Newer names and pictures from the relays, whenever a screen happens to have some. */
+  refreshFavourites(profiles: ReadonlyMap<string, MerchantProfile>): void {
+    try { if (this.favourites.refresh(profiles)) this.favouriteTick++; } catch { /* keep what we had */ }
+  }
 
   // --- signer -------------------------------------------------------------------------------
   adopt(signer: RemoteSigner, saved: SavedSession, persist = true): void {
@@ -184,7 +204,7 @@ class AppState {
     if (!plan.add.length) {
       this.router.openDialog({
         kind: 'confirm', title: 'Can’t buy this again', body: `${issues}\nNothing was added to your cart.`,
-        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant }),
+        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant, market: r.market }),
       });
     } else if (plan.issues.length) {
       this.router.openDialog({

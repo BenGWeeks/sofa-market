@@ -5,7 +5,7 @@
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import type { Query } from '../nostr/relays';
-import { KIND, parseAddress, type Collection, type MerchantProfile, type Product, type ShippingOption } from './model';
+import { KIND, parseAddress, type Collection, type Market, type MerchantProfile, type Product, type ShippingOption } from './model';
 import { latestByAddress, matchesQuery, parseCollection, parseMuteList, parseProduct, parseProfile, parseShippingOption } from './parse';
 
 export interface CatalogOptions {
@@ -17,7 +17,8 @@ export interface CatalogOptions {
 }
 
 export interface Category { tag: string; count: number }
-export interface Shop { pubkey: string; count: number; latest: number; profile?: MerchantProfile }
+/** `market` is that of the shop's newest listing. */
+export interface Shop { pubkey: string; market: Market; count: number; latest: number; profile?: MerchantProfile }
 
 export class Catalog {
   private products = new Map<string, Product>();
@@ -126,9 +127,9 @@ export class Catalog {
   static shops(products: Product[]): Shop[] {
     const by = new Map<string, Shop>();
     for (const p of products) {
-      const s = by.get(p.pubkey) ?? { pubkey: p.pubkey, count: 0, latest: 0 };
+      const s = by.get(p.pubkey) ?? { pubkey: p.pubkey, market: p.market, count: 0, latest: 0 };
       s.count++;
-      s.latest = Math.max(s.latest, p.createdAt);
+      if (p.createdAt > s.latest) { s.latest = p.createdAt; s.market = p.market; }
       by.set(p.pubkey, s);
     }
     return [...by.values()].sort((a, b) => b.count - a.count || b.latest - a.latest);

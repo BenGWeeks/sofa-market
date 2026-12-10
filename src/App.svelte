@@ -133,7 +133,7 @@
     {#key screen}
       {#if screen.name === 'home'}<Home />
       {:else if screen.name === 'shops'}<Shops />
-      {:else if screen.name === 'shop'}<ShopPage pubkey={screen.pubkey} />
+      {:else if screen.name === 'shop'}<ShopPage pubkey={screen.pubkey} market={screen.market} />
       {:else if screen.name === 'categories'}<Categories />
       {:else if screen.name === 'category'}<Category tag={screen.tag} />
       {:else if screen.name === 'search'}<Search initial={screen.query ?? ''} />

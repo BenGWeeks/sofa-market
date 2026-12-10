@@ -42,6 +42,8 @@ affiliated with either marketplace.
   and open the cart. Each item is read fresh from the shop's latest listing, so it has today's
   price. Anything that's gone, out of stock, short or now at a different price is listed first.
   It only fills the cart: you still check out and confirm as usual.
+- **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
+  a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
 
 ## How the two marketplaces differ
@@ -99,6 +101,17 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
 - **If your phone says no** (or doesn't answer within two minutes), nothing breaks: you type
   the address as before.
 - **Delete** one, or all of them, under Settings → Saved addresses.
+
+## Favourite shops: only on this TV
+
+Favourites are kept in this TV's browser storage (`sofa-market:favourite-shops`) and nowhere
+else. **Nothing is published to Nostr, on purpose:** a follow list there is public, so it would
+show everyone where you shop. That also means they don't follow you to another device.
+
+Each one is a shop's public key on one marketplace, with its last known name and picture link,
+so the row shows at once, and a shop that can't be reached still shows and can be removed. To
+keep names fresh the app asks the relays for those shops' profiles, the same kind of read as
+opening a shop, so a relay's operator can see that this TV asked.
 
 ## Brand
 

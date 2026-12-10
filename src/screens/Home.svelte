@@ -5,6 +5,7 @@
   import type { Product } from '../lib/market/model';
   import { shopNames } from '../lib/load';
   import Loading from '../components/Loading.svelte';
+  import FavouriteShops from '../components/FavouriteShops.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
 
   let featured = $state<Product[]>([]);
@@ -16,6 +17,7 @@
   let failed = $state(false);
 
   onMount(async () => {
+    void app.catalog.profilesFor(app.favourites.shops.map((f) => f.pubkey)).then((p) => app.refreshFavourites(p)).catch(() => {});
     try {
       const [f, l] = await Promise.all([app.catalog.featured().catch(() => []), app.catalog.latest(120)]);
       featured = f.slice(0, 10);
@@ -37,6 +39,7 @@
     <p class="muted"><strong>Shops from Plebeian, Conduit and more.</strong> Prices in sats; pay with your phone wallet.</p>
   </header>
 
+  <FavouriteShops />
   {#if loading}<Loading />
   {:else if failed}<p class="empty">Couldn’t reach the relays. Check the TV’s connection and try again.</p>
   {:else}
@@ -51,7 +54,7 @@
       <h2>Busy shops</h2>
       <div class="row">
         {#each shops as s (s.pubkey)}
-          <button class="btn" data-focusable data-key="shop-{s.pubkey}" onclick={() => app.router.push({ name: 'shop', pubkey: s.pubkey })}>{names.get(s.pubkey) || 'Unnamed shop'} · {s.count}</button>
+          <button class="btn" data-focusable data-key="shop-{s.pubkey}" onclick={() => app.router.push({ name: 'shop', pubkey: s.pubkey, market: s.market })}>{names.get(s.pubkey) || 'Unnamed shop'} · {s.count}</button>
         {/each}
         <button class="btn" data-focusable onclick={() => app.router.tabTo({ name: 'shops' })}>All shops →</button>
       </div>
