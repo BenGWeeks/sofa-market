@@ -136,12 +136,26 @@ export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 
       : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
         : 'unknown';
 
-  // What an option says in a field made for it comes first, then the shop's own words for where it is.
-  const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);
-  const places = [...placesIn(p.where ?? ''), ...collected.flatMap((o) => placesIn(o.place ?? ''))];
-  const here = places.filter((t) => namesCountry(t, country)), there = places.filter((t) => !here.includes(t) && namesElsewhere(t, country));
-  const from = sentFrom.length ? (sentFrom.includes(country) ? 'yes' : 'no')
-    : here.length ? (there.length ? 'unknown' : 'yes') : there.length ? 'no' : 'unknown';
+  const from = origin(wordsOf(p.where ?? '', country), options, country);
   const near = (o: ShippingOption) => o.from === country || (!o.from && (namesCountry(o.place ?? '', country) || (codes(o).length === 1 && codes(o)[0] === country)));
   return { to, from, by, collect: [...new Set(collected.filter(near).map((o) => o.place ?? ''))] };
+}
+
+/** Which sides these places are on: 1, the country; 2, somewhere else; 3, both. */
+function sides(places: readonly string[], country: string): number {
+  let b = 0;
+  for (const t of places) b |= namesCountry(t, country) ? 1 : namesElsewhere(t, country) ? 2 : 0;
+  return b;
+}
+/** What a listing's own words say about where its shop is, as `sides` does: all that is kept of them. */
+export function wordsOf(where: string, country: string): number { return sides(placesIn(where), country); }
+/**
+ * Where the shop is, from what its listing's words said (`wordsOf`) and the options it uses. What an
+ * option says in a field made for it comes first, then the places it and the listing name.
+ */
+export function origin(words: number, options: readonly ShippingOption[], country: string): Reach['from'] {
+  const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);
+  if (sentFrom.length) return sentFrom.includes(country) ? 'yes' : 'no';
+  const b = words | sides(options.filter((o) => o.service === 'pickup').flatMap((o) => placesIn(o.place ?? '')), country);
+  return b === 1 ? 'yes' : b === 2 ? 'no' : 'unknown';
 }

@@ -5,7 +5,7 @@
  */
 import { Bounded } from '../bounded';
 import type { Product, ShippingOption } from './model';
-import { countryCode, reach, shortCountry, type Reach } from './places';
+import { countryCode, origin, reach, shortCountry, wordsOf, type Reach } from './places';
 
 export interface Filters {
   /** Delivered to the viewer's country (or digital). */
@@ -55,12 +55,28 @@ export function label(r: Reach, f: Filters, country: string): string {
  * asked of a relay later.
  */
 type From = Reach['from'];
-interface Said { from: From; listing: Product; rests: readonly string[] }
+/**
+ * A shop, as its listings say: the options they use, and for each listing (by its `d`, see `key`) one number.
+ * Bits 0-1: where it says the shop is (0 doesn't say, 1 here, 2 elsewhere); bits 2-3: what its own
+ * words said (`wordsOf`); from bit 4: which of the shop's options it uses. Nothing of the listing
+ * itself is kept, so a shop's place costs a few bytes a listing.
+ */
+interface Shop { coords: string[]; said: Map<number, number> }
+/** A listing's `d`, as a small number: two of one shop's alike (about one in five million shops) share their say. */
+function key(d: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d.charCodeAt(i), 0x01000193);
+  return h & 0x3fffffff;
+}
+/** Options a shop's listings use that are followed: more than fit in a number's bits go unwatched. */
+const COORDS = 26, PER_SHOP = 100;
+const FROM: readonly From[] = ['unknown', 'yes', 'no'];
+const fromBits = (f: From): number => FROM.indexOf(f);
 
 export class Delivery {
   #options = new Bounded<string, ShippingOption>(3000);
   /** Each shop's place, as each of its listings says it, and the options that listing has. */
-  #shops = new Bounded<string, Map<string, Said>>(500);
+  #shops = new Bounded<string, Shop>(300);
   #known = new WeakMap<Product, Reach>();
   #old = new Set<string>();
   constructor(public country: string) {}
@@ -76,20 +92,20 @@ export class Delivery {
     }
     if (changed.length) this.#forget(changed);
   }
-  move(country: string): void {
-    const seen = this.#shops.entries().flatMap(([, said]) => [...said.values()].map((s) => s.listing));
+  /** Another country: what was learnt goes, and is learnt again from the listings given. */
+  move(country: string, listings: readonly Product[] = []): void {
     this.country = country;
-    this.#shops = new Bounded(500);
+    this.#shops = new Bounded(300);
     this.#known = new WeakMap();
-    this.see(seen);
+    this.see(listings);
   }
   /** Listings a relay has sent: what they say about where their shops are. True if that changed. */
   see(products: readonly Product[]): boolean {
     let changed = false;
     for (const p of products) {
       if (p.shelved) continue;
-      const had = this.#shops.get(p.pubkey)?.get(p.address)?.from ?? 'unknown';
-      if (this.#judge(p).from !== had) changed = true;
+      const had = (this.#shops.get(p.pubkey)?.said.get(key(p.d)) ?? 0) & 3;
+      if (fromBits(this.#judge(p).from) !== had) changed = true;
     }
     return changed;
   }
@@ -108,8 +124,16 @@ export class Delivery {
     this.#known = new WeakMap();
     const changed = new Set(coords);
     // Each listing that has one of them is judged again, whether or not it was on screen.
-    const again = this.#shops.entries().flatMap(([, said]) => [...said.values()].filter((s) => s.rests.some((c) => changed.has(c))).map((s) => s.listing));
-    for (const p of again) this.#judge(p);
+    for (const [, shop] of this.#shops.entries()) {
+      const mask = shop.coords.reduce((m, c, i) => (changed.has(c) ? m | (1 << i) : m), 0);
+      if (!mask) continue;
+      for (const [d, v] of shop.said) {
+        const uses = v >>> 4;
+        if (!(uses & mask)) continue;
+        const options = shop.coords.filter((_, i) => uses & (1 << i)).map((c) => this.#now(c)).filter((o): o is ShippingOption => !!o);
+        shop.said.set(d, (v & ~3) | fromBits(origin((v >>> 2) & 3, options, this.country)));
+      }
+    }
   }
   /** Only an option a relay has sent this time is evidence; one remembered from another day isn't, yet. */
   #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.get(coord); }
@@ -136,20 +160,27 @@ export class Delivery {
   #judge(p: Product): Reach {
     const r = this.#reach(p);
     this.#known.set(p, r);
-    const said = this.#shops.get(p.pubkey) ?? new Map<string, Said>();
-    said.delete(p.address);
+    const shop = this.#shops.get(p.pubkey) ?? { coords: [], said: new Map<number, number>() };
+    let uses = 0;
+    for (const { coord } of p.shipping) {
+      let at = shop.coords.indexOf(coord);
+      if (at < 0 && shop.coords.length < COORDS) at = shop.coords.push(coord) - 1;
+      if (at >= 0) uses |= 1 << at;
+    }
+    const k = key(p.d);
+    shop.said.delete(k);
     // Kept if it says where the shop is, or might once its options are known.
-    if (r.from !== 'unknown' || p.shipping.length) said.set(p.address, { from: r.from, listing: p, rests: p.shipping.map((s) => s.coord) });
-    // Room for 200 a shop: what says nothing yet goes first.
-    if (said.size > 200) { const quiet = [...said].find(([, s]) => s.from === 'unknown'); said.delete(quiet ? quiet[0] : said.keys().next().value!); }
-    if (said.size) this.#shops.set(p.pubkey, said);
+    if (r.from !== 'unknown' || uses) shop.said.set(k, fromBits(r.from) | (wordsOf(p.where ?? '', this.country) << 2) | (uses << 4));
+    // Room for so many a shop: what says nothing yet goes first.
+    if (shop.said.size > PER_SHOP) { const quiet = [...shop.said].find(([, v]) => !(v & 3)); shop.said.delete(quiet ? quiet[0] : shop.said.keys().next().value!); }
+    if (shop.said.size) this.#shops.set(p.pubkey, shop);
     return r;
   }
   /** Read only. */
   of(p: Product): Reach {
     const r = this.#reach(p);
     if (r.from !== 'unknown' || p.shelved) return r;
-    const said = [...(this.#shops.get(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.from === 'yes'), no = said.some((s) => s.from === 'no');
+    const said = [...(this.#shops.get(p.pubkey)?.said.values() ?? [])], yes = said.some((v) => (v & 3) === 1), no = said.some((v) => (v & 3) === 2);
     return yes !== no ? { ...r, from: yes ? 'yes' : 'no' } : r;
   }
 

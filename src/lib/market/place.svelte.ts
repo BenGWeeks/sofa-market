@@ -30,7 +30,7 @@ export class Place {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #reaching: { at: number; country: string; list: Promise<Listings> } | null = null;
 
-  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached' | 'arrived'>>, private readonly store: PlaceStore, fallback: string) {
+  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached' | 'arrived' | 'held'>>, private readonly store: PlaceStore, fallback: string) {
     const saved = readPlace(store.load(), fallback);
     this.country = saved.country;
     this.filters = saved.filters;
@@ -50,7 +50,7 @@ export class Place {
     const code = countryCode(country);
     if (!code || code === this.country) return;
     this.country = code;
-    this.#delivery.move(code);
+    this.#delivery.move(code, this.catalog.held?.() ?? []);
     this.#changed();
     this.store.save({ country: code, filters: this.filters });
   }

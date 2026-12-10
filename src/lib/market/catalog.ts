@@ -378,6 +378,8 @@ export class Catalog {
     return this.accept(events).filter((o) => o.parent === p.address);
   }
 
+  /** The listings held now, newest version of each. */
+  held(): Product[] { return this.products.entries().map(([, p]) => p); }
   /** Listings as relays send them, whoever asked: for what is learnt from all of them. Returns how to stop. */
   arrived(hear: (products: readonly Product[]) => void): () => void { this.arrivals.add(hear); return () => { this.arrivals.delete(hear); }; }
 

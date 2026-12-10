@@ -261,6 +261,11 @@ describe('who delivers here', () => {
     expect(d.of(mug).from).toBe('unknown');
     d.see([vase]);
     expect(d.of(mug).from).toBe('yes');
+    // In another country, it is learnt again from the listings held.
+    d.move('FR', [item(3, 5, { where: 'United Kingdom' })]);
+    expect(d.of(mug).from).toBe('no');
+    d.move('GB');
+    expect(d.of(mug).from).toBe('unknown');
   });
 
   it('leaves out, counts, and on request includes and labels those that don’t say', () => {

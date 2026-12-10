@@ -134,8 +134,9 @@ The rule (`src/lib/market/places.ts`, with tests in `tests/wording.test.ts`):
 - **Shop in the UK** comes from the country an option is sent from, then the shop's own words about where
   it is (`wording.ts`). "Based in Paris; UK shipping available" is a shop in France, and "UK customers" or
   "Prices for UK" say nothing about where it is. One listing that says where its shop is speaks for the
-  shop's other listings, too. That is learnt from every listing as a relay sends it (up to 200 a shop, those
-  that say nothing going first), never from what is on screen, so a card can't change it.
+  shop's other listings, too. That is learnt from every listing as a relay sends it, never from what is on
+  screen, so a card can't change it. Only the verdict is kept, not the listing: a few bytes each, for up
+  to 100 listings a shop (those that say nothing go first) and 300 shops, about 4 MiB at most.
 - **Asking relays:** every list in every request (shops, listings, addresses) goes without repeats and in
   the order of its keys, cut to size only after that, and reading a cache never changes what it keeps.
   So what you looked at can't change what a relay is asked, or who is in it.
@@ -442,6 +443,8 @@ Small, and not fixed yet:
   been withdrawn (LOW).
 - "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
   day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
+- Where a shop is follows changes to the first 26 delivery options its listings use. A change to any
+  after those counts only once a listing that uses it is sent again (LOW).
 - Where shops are is learnt from every listing relays send, Search and shop pages included. So, with
   "Shop in the UK" on, what you searched for or opened earlier in the same session can change which shops'
   listings Home reads afterwards. Relays already saw those searches and pages (LOW).
