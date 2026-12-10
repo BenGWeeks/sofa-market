@@ -7,7 +7,7 @@ import type { NostrEvent, VerifiedEvent } from 'nostr-tools/core';
 import { SimplePool } from 'nostr-tools/pool';
 import { verifyEvent } from 'nostr-tools/pure';
 import { ORDERING, OrderingOffError } from '../ordering';
-import { makeQuery, sizeOf } from './query';
+import { makeQuery, sizeOf, type RelayLike } from './query';
 import { checkedOnce } from './verify';
 
 export type { Query } from './query';
@@ -23,7 +23,53 @@ const getPool = (): SimplePool => {
   return pool;
 };
 
-export const queryRelays = makeQuery((url, connectionTimeout) => getPool().ensureRelay(url, { connectionTimeout }));
+type Relay = Awaited<ReturnType<SimplePool['ensureRelay']>>;
+type Frame = (chars: number) => boolean;
+/** Per connection: the subscriptions that want their messages charged before they are read. */
+const taps = new WeakMap<Relay, Map<string, Frame>>();
+const tappedSockets = new WeakSet<object>();
+/** The subscription a message is for, from its first few characters: ["EVENT"|"EOSE"|"CLOSED", "<id>", … */
+const FOR_SUB = /^\s*\[\s*"(?:EVENT|EOSE|CLOSED)"\s*,\s*"([^"\\]{1,100})"/;
+
+/**
+ * True if the library may read this message. Only subscriptions that asked (`onframe`) are charged,
+ * so every other question is read as before. A message that can't be told apart by its start is
+ * charged to all of them, and dropped if it is bigger than any of them allows.
+ */
+function admit(relay: Relay, data: unknown): boolean {
+  const subs = taps.get(relay);
+  if (!subs?.size || typeof data !== 'string') return true;
+  const id = FOR_SUB.exec(data.slice(0, 160))?.[1];
+  if (id !== undefined) { const charge = subs.get(id); return charge ? charge(data.length) : true; }
+  let ok = true;
+  for (const charge of [...subs.values()]) if (!charge(data.length)) ok = false;
+  return ok;
+}
+
+/**
+ * A relay connection whose messages pass `admit` first. The library reads every message as soon as
+ * it comes, so this sits on the socket itself (nostr-tools 2.26 keeps it in `ws`, set on connecting).
+ */
+function tapped(relay: Relay): RelayLike {
+  const ws = (relay as unknown as { ws?: { onmessage: ((ev: MessageEvent) => void) | null } }).ws;
+  if (ws && !tappedSockets.has(ws)) {
+    tappedSockets.add(ws);
+    const read = ws.onmessage;
+    ws.onmessage = (ev) => { if (admit(relay, ev.data)) read?.call(ws, ev); };
+  }
+  return {
+    subscribe(filters, { onframe, ...on }) {
+      const sub = relay.subscribe(filters, on);
+      if (!onframe) return sub;
+      const subs = taps.get(relay) ?? new Map<string, Frame>();
+      taps.set(relay, subs);
+      subs.set(sub.id, onframe);
+      return { close: () => { subs.delete(sub.id); sub.close(); } };
+    },
+  };
+}
+
+export const queryRelays = makeQuery(async (url, connectionTimeout) => tapped(await getPool().ensureRelay(url, { connectionTimeout })));
 
 /** Start connecting before the first question, so the answer comes sooner. */
 export function warmUp(relays: string[]): void {

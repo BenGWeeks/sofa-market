@@ -3,7 +3,12 @@ import type { Filter } from 'nostr-tools/filter';
 import { matchFilter } from 'nostr-tools/filter';
 import type { NostrEvent } from 'nostr-tools/core';
 
-export interface FakeRelay { events: NostrEvent[]; /** ms, or 'silent' (connects, never answers) or 'down'. */ after: number | 'silent' | 'down' | ((f: Filter) => number | 'silent') }
+export interface FakeRelay {
+  events: NostrEvent[]; /** ms, or 'silent' (connects, never answers) or 'down'. */ after: number | 'silent' | 'down' | ((f: Filter) => number | 'silent');
+  /** Sent as they are (any text at all) in answer to a question, before its events; and told of each CLOSE. */
+  frames?: (sub: string, f: Filter) => string[];
+  closed?: (sub: string) => void;
+}
 
 let relays: Record<string, FakeRelay> = {};
 
@@ -24,7 +29,10 @@ export const FakeSocket = class {
   }
   send(text: string) {
     const [type, id, ...filters] = JSON.parse(text) as [string, string, ...Filter[]];
+    if (type === 'CLOSE') this.#relay.closed?.(id);
     if (type !== 'REQ') return;
+    const raw = this.#relay.frames?.(id, filters[0]!);
+    if (raw?.length) setTimeout(() => { for (const data of raw) if (this.readyState === 1) this.onmessage?.({ data }); }, 1);
     const { after } = this.#relay, wait = typeof after === 'function' ? after(filters[0]!) : after;
     if (typeof wait !== 'number') return;
     setTimeout(() => {
