@@ -27,6 +27,8 @@ describe('giving a message to relays', () => {
     const d = await box().put([A, B, C, 'wss://mute.example'], w);
     expect(d.accepted).toEqual([A]);
     expect(d.refused.map((r) => r.url).sort()).toEqual([B, C, 'wss://mute.example']);
+    // A clear no, or never sent: it isn't there. Sent and no answer: it may be.
+    expect(Object.fromEntries(d.refused.map((r) => [r.url, !!r.unclear]))).toEqual({ [B]: false, [C]: false, 'wss://mute.example': true });
     // Sent again after a lost answer: the relay already has this very one, so that counts.
     expect((await box().put([A], w)).accepted).toEqual([A]);
     expect(a.events).toHaveLength(1);

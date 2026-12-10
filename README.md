@@ -433,12 +433,17 @@ after the order finished here, the status says so beside it ("Received · shop n
 shows the shop's latest word.
 
 A finished order sends the shop only what it still owes it: a receipt with its proof, a correction of an "I've paid"
-the shop may have, and the buyer's own cancellation. Everything else queued for the shop is dropped on finishing
-(cancellation included): an invoice, an "I've paid" not yet told, a request for a new invoice, any other message. The
-buyer's own copy goes with its message: dropped with it, or still sent if the shop already has the message. Right
-before each message goes, the TV checks again that the order is the signed-in buyer's, and holds a finished order to
-the same rule. Its page offers no payment actions and no "Message the shop", only "I didn't pay it" while an
-"I've paid" the shop was told stands uncorrected; a proof of payment can still be entered.
+the shop may have, and the buyer's own cancellation. Everything else still queued for the shop is retired on finishing
+(cancellation included) and never sent: the order itself, an invoice, an "I've paid", a request for a new invoice, any
+other message. A message "may have reached the shop" once it was tried at a relay that didn't answer clearly (no answer
+in time, a cut line); a clear no from every relay means it didn't. That is kept as evidence only: a retired "I've paid"
+that may have got there can still be corrected, and the buyer's own copy of a retired message still goes when the
+shop's may have got there. A cancellation is sent only if the order itself may have reached the shop; otherwise it is
+just closed here ("The order never reached the shop"). A cancellation or a correction doesn't wait behind a chat
+message, an invoice or an "I've paid" that no relay takes. Right before each message goes, the TV checks again that the
+order is the signed-in buyer's, and holds a finished order to the same rule. Its page offers no payment actions and no
+"Message the shop", only "I didn't pay it" while an "I've paid" that may have reached the shop stands uncorrected; a
+proof of payment can still be entered. It says to use a Nostr app to write to the shop.
 
 So only the one open order is ever paid: "Show code to pay" reads nothing for a finished one, and what a reveal
 reads about other orders is taken in at the next check. A stored end time that isn't a positive whole number is
@@ -518,7 +523,9 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
   cost that isn't a plain number is refused, not read as nothing. Only one that was left out is nothing.
 - **No order without a known total.** A shipping option isn't offered if it has a weight, size or region limit, a
   price that depends on weight, size or distance, no name or country, a service other than the spec's four, or is
-  for pickup without saying where.
+  for pickup without saying where (a `location`, or a `pickup-address` with its `pickup-city`; both are shown).
+  Only a country's code or its whole name (GB, GBR, UK, "United Kingdom") shows that an option delivers there: a
+  part of one ("Scotland", "Great Britain") leaves it unclear at checkout, though browsing groups it with its country.
   If none is left, nothing can be ordered from here, and "Buy on your phone" is offered instead.
 - **Posted or digital?** If one listing has shipping options but doesn't say it's physical, you are asked. With
   more than one like that in a cart, they have to be ordered one at a time. Your address is only needed, and

@@ -59,7 +59,7 @@
     switch (step) {
       case 'practice': return { title: 'DRY RUN', lines: ['Nothing was sent. With a real order, the shop’s Lightning invoice appears here as a QR code.'] };
       case 'unclear': return { title: 'Needs checking', lines: ['An older version of this app made this order, and didn’t keep enough to go on with it here.', 'Ask the shop whether it has the order, and look in your wallet for a payment.'] };
-      case 'cancelled': return { title: 'Cancelled', lines: [r.cancelled === 'shop' ? 'The shop cancelled this order. Don’t pay for it any more.' : r.cancelNotice === 'sent' ? 'The shop’s inbox relay accepted your cancellation.' : 'The shop hasn’t been told yet. This TV keeps trying.', ...(invoice ? ['If you paid its invoice all the same, enter the proof of payment here.'] : [])] };
+      case 'cancelled': return { title: 'Cancelled', lines: [r.cancelled === 'shop' ? 'The shop cancelled this order. Don’t pay for it any more.' : r.cancelNotice === 'sent' ? 'The shop’s inbox relay accepted your cancellation.' : r.cancelNotice ? 'The shop hasn’t been told yet. This TV keeps trying.' : 'The order never reached the shop, so there was nothing to tell it.', ...(invoice ? ['If you paid its invoice all the same, enter the proof of payment here.'] : [])] };
       case 'cancelled-reported': return { title: 'Payment reported after cancellation', lines: [`${app.satsWithFiat(invoice!.amountSats)}. There is no proof of it here. Look in your wallet, and enter the proof of payment if it has one.`] };
       case 'cancelled-paid': return { title: 'Cancelled, but paid', lines: [`${paid} went through. Only the shop can give it back.`, receipt, ...other] };
       case 'paid': return { title: 'Paid ✓', lines: [paid, receipt, ...other], good: true };

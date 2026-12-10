@@ -637,11 +637,11 @@ describe('paying: what is said, what is reported and what is proven are three th
     const texts = async (w: World) => (await w.shopReads()).filter((m) => m.rumor.kind === 14).map((m) => m.rumor.content);
     it('not delivered yet: that message isn’t sent any more, and the shop is told in case a relay had it', async () => {
       const w = await shopInvoice(), { hash } = w.due!;
-      for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
       await w.orders.sayPaid(ORDER_ID, hash);
       expect(w.record.outbox.map((o) => o.what)).toContain('paid');
       w.now += 4000;
-      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
       await w.orders.sayNotPaid(ORDER_ID, hash);
       expect(w.record.outbox).toEqual([]);
       expect(w.record.attempts).toMatchObject([{ notPaid: true }]);
@@ -651,14 +651,14 @@ describe('paying: what is said, what is reported and what is proven are three th
     });
     it.each([['delivered', true], ['perhaps delivered', false]])('%s, and the phone says no to the correction: "I’ve paid" is taken back all the same, and no other invoice comes before the correction', async (_name, delivered) => {
       const w = await shopInvoice(), { hash } = w.due!, { signEvent } = w.phone;
-      if (!delivered) for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      if (!delivered) for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
       await w.orders.sayPaid(ORDER_ID, hash);
       w.now += 4000;
-      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
       w.phone.signEvent = async () => { throw new Error('denied'); };
       expect(await w.orders.sayNotPaid(ORDER_ID, hash)).toMatch(/Your phone said no.*still has to hear that you didn’t pay/);
       expect(w.record.attempts).toMatchObject([{ notPaid: true, correction: 'pending' }]);
-      expect(w.record.outbox.map((o) => o.what)).not.toContain('paid');
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).not.toContain('paid');
       expect(hasWork(w.record)).toBe(true);
       // The shop asks again meanwhile.
       w.now += 5;
@@ -677,7 +677,7 @@ describe('paying: what is said, what is reported and what is proven are three th
     });
     it('while the provider is asked once more, "I’ve paid" is already taken back, also through a restart', async () => {
       const w = await invoiced(), { hash, expiresAt } = w.due!;
-      for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
       await w.orders.sayPaid(ORDER_ID, hash);
       expect(w.record.outbox.map((o) => o.what)).toContain('paid');
       w.now = expiresAt + 1;
@@ -688,7 +688,7 @@ describe('paying: what is said, what is reported and what is proven are three th
       expect(during).not.toBe('');
       w.disk.set('orders', during); // the power went while the provider was asked
       w.restart();
-      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
       await w.orders.work();
       expect(await texts(w)).toEqual([expect.stringContaining('I haven’t paid')]);
     });
@@ -1134,7 +1134,7 @@ describe('interrupted, at every step, there is still only one order', () => {
     const [first] = SHOP_INBOX;
     w.publish(READ, inboxList(MERCHANT_SK, [first!]));
     const { put } = w.mailbox;
-    w.mailbox.put = async (relays, wrap) => { await put(relays, wrap); return { accepted: [], refused: relays.map((url) => ({ url, reason: 'no answer in time' })) }; };
+    w.mailbox.put = async (relays, wrap) => { await put(relays, wrap); return { accepted: [], refused: relays.map((url) => ({ url, reason: 'publish timed out', unclear: true as const })) }; };
     expect(await w.place()).toMatchObject({ state: 'placed', waiting: expect.stringMatching(/keeps trying/) });
     expect(progress(w.record)).toBe('Not delivered yet');
     w.mailbox.put = put;
@@ -1434,6 +1434,8 @@ describe('no order without a known total', () => {
       [[['location', 'Stall 4'], ['pickup-city', 'Testville']], 'Stall 4, Testville'],
       [[['pickup-address', '1 Test Street'], ['pickup-city', 'Testville']], '1 Test Street, Testville'],
       [[['location', 'Stall 4, Testville'], ['pickup-city', 'Testville']], 'Stall 4, Testville'],
+      [[['location', 'Stall 4, testville '], ['pickup-city', 'Testville']], 'Stall 4, testville'],
+      [[['pickup-address', '12 York Road'], ['pickup-city', 'York']], '12 York Road, York'],
     ] as const) {
       const w = new World();
       w.publish(READ, signed(MERCHANT_SK, 30406, [['d', 'post'], ['title', 'Pickup'], ['price', '0', 'SATS'], ['country', 'GB'], ['service', 'pickup'], ...tags.map((t) => [...t])], '', NOW));
@@ -1449,15 +1451,15 @@ describe('no order without a known total', () => {
     const w = new World();
     w.publish(READ, shippingEvent([['country', 'FR', 'Ruritania']]));
     await expect(w.draft()).rejects.toThrow(/doesn’t say clearly whether it delivers to GB/);
-    for (const whole of ['United Kingdom', 'Great Britain', 'UK', 'GB', 'GBR']) {
+    for (const whole of ['United Kingdom', 'UK', 'GB', 'GBR']) {
       const x = new World();
       x.publish(READ, shippingEvent([['country', whole]]));
       await expect(x.draft(), whole).resolves.toMatchObject({ shipping: { coord: SHIP } });
     }
   });
-  it('a part of a country isn’t proof of the whole: Scotland doesn’t cover an address in Cardiff', async () => {
-    for (const part of ['Scotland', 'England', 'Wales', 'Northern Ireland']) {
-      const w = new World(), form = w.form({ delivery: { ...w.form().delivery, city: 'Cardiff', postcode: 'CF10 1AA' } });
+  it('a part of a country isn’t proof of the whole: Scotland doesn’t cover an address in Cardiff, nor Great Britain one in Belfast', async () => {
+    for (const [part, city, postcode] of [['Scotland', 'Cardiff', 'CF10 1AA'], ['England', 'Cardiff', 'CF10 1AA'], ['Wales', 'Belfast', 'BT1 1AA'], ['Northern Ireland', 'Cardiff', 'CF10 1AA'], ['Great Britain', 'Belfast', 'BT1 1AA'], ['Britain', 'Belfast', 'BT1 1AA']] as const) {
+      const w = new World(), form = w.form({ delivery: { ...w.form().delivery, city, postcode } });
       w.publish(READ, shippingEvent([['country', part]]));
       await expect(w.draft(form), part).rejects.toThrow(/doesn’t say clearly whether it delivers to GB/);
       await expect(w.place(form), part).rejects.toThrow(/doesn’t say clearly/);
@@ -1549,17 +1551,38 @@ describe('cancelling', () => {
     expect(w.record.attempts).toMatchObject([{ provenAt: w.now, receipt: 'sent' }]);
     expect(w.record).not.toHaveProperty('cancelled');
   });
-  it('of an order that never got out: the order itself is no longer sent', async () => {
+  it.each(['down', 'refused'] as const)('of an order that never got to the shop (%s): neither it nor a cancellation is sent, and a new order goes alone', async (how) => {
     const w = new World();
-    for (const u of SHOP_INBOX) w.relay(u).down = true;
+    for (const u of SHOP_INBOX) if (how === 'down') w.relay(u).down = true; else w.relay(u).refuses = 'blocked: not now';
     await w.place();
-    await w.orders.cancel(ORDER_ID);
-    expect(w.record.cancelNotice).toBe('pending');
-    for (const u of SHOP_INBOX) w.relay(u).down = false;
+    expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['order', false]]);
+    expect(await w.orders.cancel(ORDER_ID)).toBe('');
+    expect([w.step, w.record.cancelNotice, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['cancelled', undefined, []]);
+    for (const u of SHOP_INBOX) w.relay(u).down = w.relay(u).refuses = undefined;
     w.restart();
     await w.orders.work();
-    expect(await typesSent(w)).toEqual(['16/3']);
-    expect(w.record.cancelNotice).toBe('sent');
+    expect(await typesSent(w)).toEqual([]);
+    // The replacement is the only order the shop ever gets.
+    const next = 'order-two';
+    const form = w.form({ orderId: next });
+    w.dispatcher.goLive(true);
+    expect(await w.orders.place(form, await w.draft(form), w.cartLines.map((l) => ({ ...l, rev: 'again' })))).toMatchObject({ state: 'placed' });
+    w.restart();
+    await w.orders.work();
+    const got = await w.shopReads();
+    expect(got.map((m) => [m.rumor.kind, m.rumor.tags.find((t) => t[0] === 'order')?.[1]])).toEqual([[16, next]]);
+  });
+  it('of an order that may have got to the shop (no answer in time): the cancellation goes, and the order itself no more', async () => {
+    const w = new World();
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
+    await w.place();
+    expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['order', true]]);
+    await w.orders.cancel(ORDER_ID);
+    expect(w.record.cancelNotice).toBe('pending');
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
+    w.restart();
+    await w.orders.work();
+    expect([await typesSent(w), w.record.cancelNotice, w.record.outbox]).toEqual([['16/3'], 'sent', []]);
   });
   it('by the shop is shown, also after paying', async () => {
     const w = new World();
@@ -1912,7 +1935,7 @@ describe('one open order at a time', () => {
   it('a relay took "I’ve paid" but its answer got lost, then the order was completed: the claim can still be taken back', async () => {
     const w = await invoiced(), { hash, expiresAt } = w.due!, put = w.mailbox.put;
     // The relay keeps it; its answer never reaches this TV.
-    w.mailbox.put = async (relays, wrap, ready) => { await put(relays, wrap, ready); return { accepted: [], refused: relays.map((url) => ({ url, reason: 'no answer in time' })) }; };
+    w.mailbox.put = async (relays, wrap, ready) => { await put(relays, wrap, ready); return { accepted: [], refused: relays.map((url) => ({ url, reason: 'publish timed out', unclear: true as const })) }; };
     await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
     expect([w.current!.notice, w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, o.tried])]).toEqual(['tried', [['paid', true]]]);
     w.mailbox.put = put;
@@ -1921,8 +1944,8 @@ describe('one open order at a time', () => {
     await w.shopSays(says(w, 'completed'));
     await w.orders.check();
     expect(w.step).toBe('completed');
-    // It may be with the shop: kept, and so is what the buyer may take back.
-    expect([w.current!.notice, w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)]).toEqual(['tried', ['paid']]);
+    // It is told no more, but it may be with the shop: the buyer may still take it back.
+    expect([w.current!.notice, w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)]).toEqual(['tried', []]);
     w.now = expiresAt;
     w.restart();
     for (const u of SHOP_INBOX) w.relay(u).down = false;
@@ -1932,6 +1955,21 @@ describe('one open order at a time', () => {
     expect(said).toEqual([expect.stringMatching(/I’ve paid/), expect.stringMatching(/I haven’t paid/)]);
   });
 
+  it('taking back an "I’ve paid" that may have reached the shop keeps the buyer’s own copy of it', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
+    w.relay(MY_INBOX).refuses = 'blocked: not now';
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+    const mine = w.record.outbox.find((o) => o.what === 'paid' && o.to === 'me')!.wrap.id;
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
+    w.relay(MY_INBOX).refuses = undefined;
+    expect(await w.orders.sayNotPaid(ORDER_ID, hash)).toBe('');
+    expect(w.record.attempts.find((a) => a.hash === hash)!.correction).toBe('sent');
+    expect(w.record.outbox.filter((o) => o.what === 'paid' || o.what === 'unpaid')).toEqual([]);
+    expect(w.relay(MY_INBOX).events.some((e) => e.id === mine)).toBe(true);
+  });
+
   it('an "I’ve paid" that never left the queue is never told, nor taken back', async () => {
     for (const first of ['taken back', 'completed'] as const) {
       const w = await invoiced(), { hash, expiresAt } = w.due!;
@@ -1939,7 +1977,8 @@ describe('one open order at a time', () => {
       for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked';
       await w.orders.say(ORDER_ID, 'Hello').catch(() => {});
       await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
-      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['message', true], ['paid', false]]);
+      // A clear no from every relay: not with the shop, as if never tried.
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['message', false], ['paid', false]]);
       expect(w.current!.notice).toBe('pending');
       const complete = async () => { w.now += 5; await w.shopSays(says(w, 'completed')); await w.orders.check(); };
       if (first === 'completed') await complete();
@@ -1948,13 +1987,73 @@ describe('one open order at a time', () => {
       expect(w.current!.correction, first).toBeUndefined();
       if (first === 'taken back') await complete();
       expect(w.step).toBe('completed');
-      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what), first).toEqual(['message']);
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what), first).toEqual([]);
       w.restart();
       for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
       await w.orders.work();
       const said = (await w.shopReads()).filter((m) => m.rumor.kind === 14).map((m) => m.rumor.content);
-      expect(said, first).toEqual(['Hello']);
+      expect(said, first).toEqual([]);
       expect(w.record.outbox).toEqual([]);
+    }
+  });
+
+  it.each(['refused', 'unanswered'] as const)('the reviewer’s case: an invoice, "I’ve paid" or a request for a new invoice that didn’t get through (%s), then the shop cancels: none of it is ever delivered', async (how) => {
+    for (const what of ['payment-request', 'paid', 'ask'] as const) {
+      const w = new World();
+      w.publish(READ, profile([['payment_preference', 'lud16']]));
+      await w.place();
+      w.now += 60;
+      await w.shopSays(says(w, 'pending'));
+      const bad = (on: boolean) => { for (const u of SHOP_INBOX) if (how === 'refused') w.relay(u).refuses = on ? 'blocked: not now' : undefined; else w.relay(u).unanswered = on; };
+      if (what === 'payment-request') bad(true);
+      await w.orders.check();
+      bad(true);
+      if (what === 'paid') await w.orders.sayPaid(ORDER_ID, w.due!.hash).catch(() => {});
+      if (what === 'ask') await w.orders.say(ORDER_ID, 'Please send a new Lightning invoice').catch(() => {});
+      const kept = new Set(w.relays.get(SHOP_INBOX[0]!)!.events.map((e) => e.id)), queued = w.record.outbox.filter((o) => o.to === 'shop');
+      expect(queued.map((o) => [o.what, !!o.tried]), what).toEqual([[what === 'ask' ? 'message' : what, how === 'unanswered']]);
+      w.now += 5;
+      await w.shopSays(says(w, 'cancelled'));
+      await w.orders.check();
+      expect([w.step, w.record.outbox.filter((o) => o.to === 'shop')], what).toEqual([what === 'paid' ? 'cancelled-reported' : 'cancelled', []]);
+      bad(false);
+      w.restart();
+      await w.orders.work();
+      await w.orders.check();
+      await w.orders.work();
+      const late = w.relays.get(SHOP_INBOX[0]!)!.events.filter((e) => !kept.has(e.id)).map((e) => e.id);
+      expect(late, what).toEqual([]);
+      expect(late.some((id) => queued.some((o) => o.wrap.id === id)), what).toBe(false);
+    }
+  });
+
+  it('the reviewer’s case: a correction, or a cancellation, behind a chat message the shop’s relay won’t take: it goes all the same', async () => {
+    for (const notice of ['correction', 'cancellation'] as const) {
+      const w = notice === 'correction' ? await invoiced() : new World();
+      if (notice === 'cancellation') await w.place();
+      const { hash, expiresAt } = w.due ?? { hash: '', expiresAt: 0 };
+      if (notice === 'correction') await w.orders.sayPaid(ORDER_ID, hash);
+      // The relay takes everything but this one chat message.
+      const put = w.mailbox.put;
+      let held = '', holding = true;
+      w.mailbox.put = async (relays, wrap, ready) => {
+        if (holding && !held) held = wrap.id;
+        return wrap.id === held ? { accepted: [], refused: relays.map((url) => ({ url, reason: 'blocked: spam' })) } : put(relays, wrap, ready);
+      };
+      await w.orders.say(ORDER_ID, 'Hello');
+      holding = false;
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(['message']);
+      if (notice === 'correction') { w.now = expiresAt; await w.orders.sayNotPaid(ORDER_ID, hash); } else await w.orders.cancel(ORDER_ID);
+      w.restart();
+      await w.orders.work();
+      const types = await typesSent(w);
+      if (notice === 'correction') {
+        expect([w.record.attempts.find((a) => a.hash === hash)!.correction, (await w.shopReads()).filter((m) => m.rumor.kind === 14).map((m) => m.rumor.content.slice(0, 12))]).toEqual(['sent', [expect.stringMatching(/^I’ve paid/), expect.stringMatching(/^I haven’t/)]]);
+        // The chat still waits, and so does the next invoice behind it.
+        expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(['message', 'payment-request']);
+      } else {
+        expect([types.at(-1), w.record.cancelNotice, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['16/3', 'sent', []]);
+      }
     }
   });
 
@@ -1993,9 +2092,9 @@ describe('one open order at a time', () => {
     const net = new LocalNet(), x = new World();
     try {
       const relay = await net.relay(SHOP_INBOX[0]!), Ws = net.WebSocket;
-      for (const u of SHOP_INBOX) if (tried) x.relay(u).refuses = 'blocked'; else x.relay(u).down = true;
+      for (const u of SHOP_INBOX) if (tried) x.relay(u).unanswered = true; else x.relay(u).down = true;
       await x.place();
-      for (const u of SHOP_INBOX) x.relay(u).down = x.relay(u).refuses = undefined;
+      for (const u of SHOP_INBOX) x.relay(u).down = x.relay(u).unanswered = false;
       class SignOutWhileConnecting extends Ws { constructor(url: string | URL) { super(url); x.signedIn = false; } }
       const real = makeMailbox({ ordering: true, webSocket: SignOutWhileConnecting, waitMs: 600, graceMs: 100 });
       x.mailbox.put = (relays, wrap, ready) => real.put(relays.filter((u) => u === SHOP_INBOX[0]), wrap, ready);

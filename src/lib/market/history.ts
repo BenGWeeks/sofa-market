@@ -260,7 +260,7 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 };
 
 /** Something is still to be sent, without the buyer doing anything. */
-export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.notice === 'tried' || a.correction === 'pending'));
+export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
 /** "I've paid" may have reached the shop: it went to a relay, whether or not the relay said so. */
 export const mayHaveTold = (a: PaymentAttempt): boolean => a.notice === 'tried' || a.notice === 'sent';
 

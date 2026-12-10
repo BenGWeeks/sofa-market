@@ -32,7 +32,8 @@ export interface Answers {
 }
 export interface Delivery {
   accepted: string[];
-  refused: { url: string; reason: string }[];
+  /** `unclear`: it was sent there, and no clear no came back (no answer in time, a cut line): the relay may have it. */
+  refused: { url: string; reason: string; unclear?: true }[];
 }
 export type SignLogin = (template: EventTemplate) => Promise<VerifiedEvent>;
 
@@ -90,6 +91,8 @@ export interface MailboxOptions {
 /** Per question and relay. An inbox is anybody's to write to, so reading one has to end somewhere. */
 export const MAX_EVENTS = 4000, MAX_PAGES = 40, MAX_CHARS = 16_000_000;
 const LOGIN_FIRST = /^(auth-required|restricted)/;
+/** A relay's own clear no (NIP-01 "OK" false): it didn't keep the event. */
+const SAID_NO = /^(blocked|invalid|pow|rate-limited|restricted|error|mute|auth-required)(:|$)/;
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
 export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, graceMs = 2500, maxEvents = MAX_EVENTS }: MailboxOptions = {}): Mailbox {
@@ -267,18 +270,31 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
       if (!ordering) throw new OrderingOffError();
       if (wrap.kind !== GIFT_WRAP_KIND) throw new SafetyError('Only kind 1059 gift wraps are sent from here.');
       const out: Delivery = { accepted: [], refused: [] };
-      await Promise.all(relays.map((url) => withRelay(url, async (relay) => {
-        // "duplicate": it already has this very message, so an earlier try did arrive.
-        const give = () => (ready() ? relay.publish(wrap) : Promise.reject(new Error('stopped: not to be sent any more'))).catch((e: unknown) => { if (!/^duplicate/.test(reasonOf(e))) throw e; });
-        try {
-          await give();
-        } catch (e) {
-          if (!/^auth-required/.test(reasonOf(e))) throw e;
-          const key = generateSecretKey();
-          await relay.auth(async (t) => finalizeEvent(t, key));
-          await give();
-        }
-      }).then(() => { out.accepted.push(url); }, (e) => { out.refused.push({ url, reason: reasonOf(e) }); })));
+      await Promise.all(relays.map((url) => {
+        let unclear = false;
+        return withRelay(url, async (relay) => {
+          // "duplicate": it already has this very message, so an earlier try did arrive.
+          const give = async () => {
+            if (!ready()) throw new Error('stopped: not to be sent any more');
+            unclear = true;
+            try {
+              await relay.publish(wrap);
+            } catch (e) {
+              if (/^duplicate/.test(reasonOf(e))) return;
+              if (SAID_NO.test(reasonOf(e))) unclear = false;
+              throw e;
+            }
+          };
+          try {
+            await give();
+          } catch (e) {
+            if (!/^auth-required/.test(reasonOf(e))) throw e;
+            const key = generateSecretKey();
+            await relay.auth(async (t) => finalizeEvent(t, key));
+            await give();
+          }
+        }).then(() => { out.accepted.push(url); }, (e) => { out.refused.push({ url, reason: reasonOf(e), ...(unclear ? { unclear: true as const } : {}) }); });
+      }));
       return out;
     },
   };
