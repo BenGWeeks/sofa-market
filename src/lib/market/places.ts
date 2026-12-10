@@ -128,25 +128,23 @@ export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 
   const codes = (o: ShippingOption) => o.countries.map((c) => countryCode(c));
   const pickup = (o: ShippingOption) => o.service === 'pickup' || fetched(o.title);
   const posted = options.filter((o) => !pickup(o)), collected = options.filter(pickup);
-  const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital' || deliversTo(o.title, country, true) === 'yes');
-  const by = posted.filter(covers).sort((a, b) => a.price.amount - b.price.amount);
-  // Only a name like "Worldwide" says so: then a stop in the listing's own words for this country wins.
-  const named = by.length && by.every((o) => !o.countries.length && o.service !== 'digital');
-  const told = `${p.handover ?? ''}`;
-  /** Its own words, when no option of the shop's has anything to say about it. A "no" in either place wins. */
-  const words = () => {
-    const is = [deliversTo(told, country, true), deliversTo(`${p.summary}\n${p.description}`, country)];
-    return is.includes('no') ? 'no' : is.includes('yes') ? 'yes' : 'unknown';
-  };
-  const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(told) ? 'digital'
-    : by.length ? (named && words() === 'no' ? 'no' : 'yes')
-      // All its options are known, and none comes here: that beats any "worldwide" in the text.
+  // Only an option made for it, with the country in its list, says yes by itself. A name such as
+  // "Worldwide" doesn't, though one such as "No UK delivery" says no.
+  const tagged = posted.filter((o) => o.countries.length);
+  const by = posted.filter((o) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital')).sort((a, b) => a.price.amount - b.price.amount);
+  const named = posted.some((o) => !o.countries.length && deliversTo(o.title, country, true) === 'no') ? 'no' : 'unknown';
+  // The shop's own words: in the listing's delivery field, and in its text. A "no" in either wins.
+  const said = [deliversTo(p.handover ?? '', country, true), deliversTo(`${p.summary}\n${p.description}`, country), named];
+  const text = said.includes('no') ? 'no' : said.includes('yes') ? 'yes' : 'unknown';
+  const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(p.handover ?? '') ? 'digital'
+    // An option for the country, and words that say no: it isn't clear.
+    : by.length ? (text === 'no' ? 'unknown' : 'yes')
+      // All its options are known and listed by country, and none comes here.
       : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
-        // Some options aren't known, or say something else: the text can't settle it.
-        // An option whose name says it doesn't come here ("No UK delivery") beats the description.
-        : posted.some((o) => !o.countries.length && deliversTo(o.title, country, true) === 'no') ? 'no'
-        : p.shipping.length > options.length || options.some((o) => o.countries.length) || collected.length ? 'unknown'
-          : words();
+        : text === 'no' ? 'no'
+          // Its words say yes, and no option of the shop's says otherwise, or might.
+          : text === 'yes' && p.shipping.length === options.length && !tagged.length && !collected.length ? 'yes'
+            : 'unknown';
 
   // What an option says in a field made for it comes first, then the shop's own words for where it is.
   const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);

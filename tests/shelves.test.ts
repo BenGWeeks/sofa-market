@@ -184,10 +184,10 @@ describe('is it the UK?', () => {
 
 describe('who delivers here', () => {
   const at = (p: Product, o: ShippingOption[] = []) => reach(p, o, 'GB');
-  it('counts an option that covers it, "worldwide", or nothing to deliver, and never silence', () => {
+  it('counts an option that lists the country, or nothing to deliver; never "Worldwide" by name, or silence', () => {
     const uk = option(), eu = option({ countries: ['DE', 'FR'] }), world = option({ title: 'Worldwide', countries: [] });
     expect(at(item(1, 1, uses(uk)), [uk])).toMatchObject({ to: 'yes', by: [uk] });
-    expect(at(item(1, 1, uses(world)), [world]).to).toBe('yes');
+    expect(at(item(1, 1, uses(world)), [world]).to).toBe('unknown');
     expect(at(item(1, 1, { format: 'digital', formatStated: true })).to).toBe('digital');
     expect(at(item(1, 1, uses(eu)), [eu]).to).toBe('no');
     // One of its two options isn't known: it might cover the UK.

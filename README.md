@@ -109,34 +109,35 @@ The numbers that say how alike is alike enough (`SCALE` in `src/lib/suggest/rank
 
 ## Delivers to UK
 
-Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** (a
-shipping option covers the UK, the listing clearly says it delivers there, or it's a download) and
+Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** and
 **Shop in the UK**. Change the country in Settings, or its starting value with `VITE_COUNTRY`.
 
-**Most listings don't say where they deliver**, and that is never counted as a yes. "Include shops that
-don't say" adds them, and each says "Delivery not stated". A place counts only if it clearly names the
-country or a town in it: "New England" and "London, Ontario" are not in the UK. There is no distance
-filter, because shops don't publish where exactly they are. The product page shows what delivery costs,
-and "Collect in person" with the town, when the shop gives them.
+"Delivers to UK" is a promise to you on the shop's behalf, so it is strict. **Most listings don't say**, and that is
+never counted as a yes. "Include shops that don't say" adds them, and each says "Delivery not stated".
+There is no distance filter, because shops don't publish where exactly they are. The product page
+shows what delivery costs, and "Collect in person" with the town, when the shop gives them.
 
-What decides, in this order (`src/lib/market/places.ts` and `wording.ts`, with about 100 wordings in
-`tests/wording.test.ts`):
+The rule (`src/lib/market/places.ts` and `wording.ts`, with the wordings in `tests/wording.test.ts`):
 
-1. **Delivery options with countries** beat anything written. An option to collect delivers nowhere.
-2. **A denial, a stop or "collection only"** beats a promise: "We don't ship worldwide", "Shipping to the UK
-   is on hold", "Versand nach Großbritannien eingestellt", "Local collection only – UK", or an option
-   called "No UK delivery", even next to an option merely called "Worldwide". A suspension or an end counts
-   in all six languages, wherever it is in the description; "temporarily" or "not currently" alone doesn't,
-   as "UK delivery is temporarily free" is about the price.
-3. **A clear statement that it delivers**: "Ships worldwide", "Spedizione in tutto il mondo". Naming a country isn't one.
-4. **Where a shop is** needs words about where it is, or sends from. "Based in Paris; UK shipping
-   available" is a shop in France that delivers to the UK, and "UK customers" or "Prices for UK" say
-   nothing about where the shop is.
+- **Yes** only from a shipping option whose list of countries includes the UK, a download, or a sentence
+  that says it delivers to the UK by name and has no word that denies, stops, limits, delays or conditions
+  it: no "not", "only", "except", "mainland", "temporarily", "if", "but", "soon", in any of the six languages.
+  "Free UK delivery" is a yes; "UK delivery is £4, no returns" and "UK delivery is temporarily free" aren't.
+- **No** from options that all list countries and leave out the UK, an option called something like
+  "No UK delivery", or a sentence saying delivery to the UK is refused, stopped, excluded or ended
+  ("Shipping to the UK is on hold", "Ships worldwide except the UK", "Versand nach Großbritannien
+  eingestellt"), wherever it is in the description.
+- **Doesn't say:** everything else. "Ships worldwide" and an option called "Worldwide" or "International"
+  don't name the UK. An option listing the UK beside words that say no isn't clear either.
+- **Shop in the UK** needs words about where the shop is, or sends from. "Based in Paris; UK shipping
+  available" is a shop in France, and "UK customers" or "Prices for UK" say nothing about where it is. One
+  listing that says where its shop is speaks for the shop's other listings, too.
 
-Anything else is "doesn't say". A listing that turns out not to fit, whenever its delivery options arrive,
-leaves the list, unless it has the focus: then it stays and its label says why. Only what relays have sent
-on this visit counts: a listing or option kept from an earlier day says nothing, for either filter, until it
-is sent again, and one that every relay now answers without has been retired.
+A listing that turns out not to fit, whenever its delivery options arrive, leaves the list, unless it has
+the focus: then it stays and its label says why. Only what relays have sent on this visit counts: a listing
+or option kept from an earlier day says nothing, for either filter, until it is sent again, and one that
+every relay now answers without has been retired. When an option changes, only what rested on it is
+worked out again.
 
 ## Favourite shops: only on this TV
 
