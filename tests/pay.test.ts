@@ -107,7 +107,10 @@ describe('a lightning address', () => {
     await expect(pay({ pr: makeInvoice({ metadata: 'other', at: NOW }) })).rejects.toThrow(/lightning address/);
     await expect(pay({ pr: undefined, reason: 'No route' })).rejects.toThrow('didn’t give an invoice'); // in our words: theirs could say anything
     await expect(pay({}, { maxSendable: 500_000 })).rejects.toThrow(/1 to 500 sats/);
-    await expect(pay({}, { metadata: undefined })).rejects.toThrow(/incomplete/);
+    const text = ['text/plain', 'Café'], png = ['image/png;base64', 'AA'];
+    for (const metadata of [undefined, 'junk', '{}', '[]', JSON.stringify([png]), JSON.stringify([text, text]), JSON.stringify([text, png, ['image/jpeg;base64', 'AA']]), JSON.stringify([['text/plain', 5]])]) await expect(pay({}, { metadata }), metadata).rejects.toThrow(/incomplete/);
+    const long = JSON.stringify([['text/plain', 'x'.repeat(300)], png]);
+    expect((await pay({ pr: makeInvoice({ metadata: long, at: NOW }) }, { metadata: long })).description).toBe(`${'x'.repeat(119)}…`);
     // A provider that puts a plain description in its invoices is let through: the LUDs no longer ask for the hash.
     expect((await pay({ pr: makeInvoice({ at: NOW }) })).paymentHash).toHaveLength(64);
   });

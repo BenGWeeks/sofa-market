@@ -1228,6 +1228,26 @@ describe('reading the buyer’s inbox', () => {
     expect(await w.orders.check()).toBe('');
     expect(w.due).not.toBeNull();
   });
+  it('what was in an envelope runs out with the envelope, also once it has been opened', async () => {
+    const w = new World();
+    await w.place();
+    const once = generateSecretKey(), seal = signed(MERCHANT_SK, 13, [], encrypt(JSON.stringify(createRumor(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, content: 'Today only' }), MERCHANT)), getConversationKey(MERCHANT_SK, w.phone.pubkey)), w.now);
+    w.relay(MY_INBOX).events.push(signed(once, 1059, [['p', w.phone.pubkey], ['expiration', String(w.now + 60)]], encrypt(JSON.stringify(seal), getConversationKey(once, w.phone.pubkey)), w.now));
+    await w.orders.check();
+    expect(w.orders.conversation(ORDER_ID)).toMatchObject([{ note: 'Today only', expiresAt: w.now + 60 }]);
+    w.now += 60;
+    expect(w.orders.conversation(ORDER_ID)).toEqual([]);
+  });
+  it('an order too old to be followed is still read when the buyer asks about it', async () => {
+    const w = new World();
+    await w.place();
+    w.now += 100 * 24 * 3600;
+    await w.shopSays(request(w));
+    await w.orders.check();
+    expect(w.record).not.toHaveProperty('answered');
+    await w.orders.check(ORDER_ID);
+    expect(w.due).toMatchObject({ amountSats: TOTAL });
+  });
   it('says so when the buyer’s own relays can’t be reached', async () => {
     const w = new World();
     await w.place();
