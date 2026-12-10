@@ -24,8 +24,8 @@ design. It is not affiliated with any marketplace.
 
 ![Sofa Market home screen](docs/screenshots/home.jpg)
 
-> **It is for browsing. To buy something, you open it on your phone.** The TV never orders, signs,
-> publishes or pays for anything.
+> **It is for browsing. To buy something, you open it on your phone.** The TV never orders or pays for
+> anything, and never signs or publishes with your key (it only sends the encrypted requests that pair your phone).
 
 ## What it does (v1)
 
