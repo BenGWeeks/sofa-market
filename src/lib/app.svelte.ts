@@ -11,7 +11,8 @@ import { Catalog } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
-import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
+import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
+import { OnlyWindow } from './market/lock';
 import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
 import { Orders } from './market/orders';
 import { parseProfile } from './market/parse';
@@ -44,6 +45,7 @@ class AppState {
   cartTick = $state(0);
   history = new OrderHistory(localHistoryStore());
   historyTick = $state(0);
+  #window = new OnlyWindow();
   /** Saved delivery addresses: ciphertext only, locked to the signed-in key (see market/addresses). */
   addresses = new AddressBook(localAddressStore());
   addressTick = $state(0);
@@ -65,7 +67,7 @@ class AppState {
   userPubkey = $state('');
 
   rates = $state<Rates>({});
-  /** When those rates were fetched, in Unix seconds: an order is never priced with old ones. */
+  /** When those rates were made, in Unix seconds: an order is never priced with old ones. */
   ratesAt = 0;
 
   /**
@@ -79,6 +81,7 @@ class AppState {
     relays: this.config.readRelays,
     directories: this.config.profileRelays,
     skipStore: localSkipStore(),
+    alone: () => this.#window.held,
     fetch: (input, init) => fetch(input, init),
     account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
     rates: () => ({ rates: this.rates, at: this.ratesAt }),
@@ -109,9 +112,14 @@ class AppState {
     void this.refreshRates();
     void this.refreshDictation();
     if (!ORDERING) return;
-    // Finish whatever was interrupted: an order on its way out, a receipt still owed.
-    void this.orders.work();
-    setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
+    void this.#window.claim().then((held) => {
+      if (!held) { this.toast('Sofa Market is open in another window, so nothing can be ordered in this one.', 'error'); return; }
+      // The power went after an order was saved and before its cart was emptied? Empty it now.
+      for (const merchant of this.cart.byMerchant().keys()) if (this.history.spent(this.cart.revision(merchant))) { this.cart.clearMerchant(merchant); this.cartChanged(); }
+      // Finish whatever was interrupted: an order on its way out, a receipt still owed.
+      void this.orders.work();
+      setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
+    });
   }
 
   async refreshDictation(): Promise<void> {
@@ -122,8 +130,9 @@ class AppState {
     try { await this.fetchRates(); } catch { /* fiat display just stays off */ }
   }
   private async fetchRates(): Promise<void> {
-    this.rates = await fetchRates();
-    this.ratesAt = Date.now() / 1000;
+    const { rates, at } = await fetchRates();
+    this.rates = rates;
+    this.ratesAt = at;
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -157,6 +166,9 @@ class AppState {
   // --- cart ---------------------------------------------------------------------------------
   cartChanged(): void { this.cartTick++; }
   historyChanged(): void { this.historyTick++; }
+  /** The orders of whoever is signed in, and nobody else's. */
+  myOrders(): OrderRecord[] { void this.historyTick; return ordersOf(this.history.records, this.userPubkey, PREVIEW_BUYER); }
+  myOrder(orderId: string): OrderRecord | undefined { return this.myOrders().find((r) => r.orderId === orderId); }
   addressesChanged(): void { this.addressTick++; }
 
   // --- favourite shops ----------------------------------------------------------------------
@@ -196,17 +208,20 @@ class AppState {
 
   // --- signer -------------------------------------------------------------------------------
   adopt(signer: RemoteSigner, saved: SavedSession, persist = true): void {
+    if (this.userPubkey !== saved.userPubkey) this.orders?.forget();
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
   }
 
   async signOut(): Promise<void> {
-    try { await this.signer?.close?.(); } catch { /* ignore */ }
+    const leaving = this.signer;
     this.signer = null;
     this.userPubkey = '';
+    this.orders?.forget();
     localStorage.removeItem(SESSION_KEY);
     this.setMode('dry-run');
+    try { await leaving?.close?.(); } catch { /* ignore */ }
   }
 
   // --- dry run / live -----------------------------------------------------------------------

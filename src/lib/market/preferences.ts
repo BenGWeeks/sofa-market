@@ -28,10 +28,12 @@ export type PaymentPreference = 'manual' | 'ecash' | 'lud16';
 
 export interface RecommendedApp {
   name: string;
-  /** What the QR code says. */
+  /** What the QR code says: the app's own link, from its kind 31990; '' if it has none to show. */
   link: string;
-  /** Shown beside the code, so the buyer sees where it goes; '' for a nostr: link. */
+  /** Shown beside the code, so the buyer sees where it goes; '' for a phone app's own link. */
   host: string;
+  /** Which phone the link is for, if it isn't a web page. */
+  phone: '' | 'android' | 'ios';
 }
 
 export interface Preferences {
@@ -77,19 +79,30 @@ export function recommendedAddresses(events: NostrEvent[], shop: string): string
 /** NIP-89 says <bech32>; Shopstr writes <bech-32>. */
 const PLACEHOLDER = /<bech-?32>/gi;
 
-/** The app's own link for this shop's listing(s), or '' if it has none that a phone could open. */
-export function handlerLink(handler: NostrEvent, items: string[], shop: string): string {
+/**
+ * A phone app's own link. Its scheme can be anything (`damus:`, `intent:`), so what is refused is
+ * what isn't an app: pages (those go under `web`, checked there), files, calls and scripts, and an
+ * Android link that quietly names a web page to open instead.
+ */
+const NOT_AN_APP = /^(https?|wss?|ftp|file|data|blob|javascript|vbscript|about|view-source|tel|sms|smsto|mailto|geo|wifi|bitcoin|lightning):/i;
+function appLink(link: string): string {
+  const url = link.trim();
+  return /^[a-z][a-z0-9+.-]*:./i.test(url) && url.length <= 800 && !/[\u0000-\u0020\u007f]/.test(url) && !NOT_AN_APP.test(url) && !/browser_fallback_url/i.test(url) ? url : '';
+}
+
+/** The app's own link for this shop's listing(s) on one platform, or '' if it has none that a phone could open. */
+export function handlerLink(handler: NostrEvent, items: string[], shop: string, platform: 'web' | 'android' | 'ios' = 'web'): string {
   const product = parseAddress(items[0] ?? '');
   const codes: Record<string, string> = { nprofile: nprofileEncode({ pubkey: shop }), npub: npubEncode(shop) };
   if (product) codes.naddr = naddrEncode({ kind: product.kind, pubkey: product.pubkey, identifier: product.d, relays: [] });
   // One item: straight to it. Several: to the shop, if the app can show one.
   const order = items.length === 1 ? ['naddr', '', 'npub', 'nprofile'] : ['npub', 'nprofile', 'naddr', ''];
-  const web = handler.tags.filter((t) => t[0] === 'web' && typeof t[1] === 'string');
+  const links = handler.tags.filter((t) => t[0] === platform && typeof t[1] === 'string');
   for (const entity of order) {
     const code = entity ? codes[entity] : codes.naddr;
-    for (const t of web) {
+    for (const t of links) {
       if ((t[2] ?? '') !== entity || !code) continue;
-      const link = publicHttps(t[1]!.replace(PLACEHOLDER, code));
+      const filled = t[1]!.replace(PLACEHOLDER, code), link = publicHttps(filled) || (platform === 'web' ? '' : appLink(filled));
       if (link) return link;
     }
   }
@@ -97,22 +110,23 @@ export function handlerLink(handler: NostrEvent, items: string[], shop: string):
 }
 
 /**
- * The app to direct the buyer to. A recommendation without the app's own kind 31990 event is
- * incomplete (the spec: "the recommended application MUST publish" one), so it doesn't count.
- * An app with no web link (a phone app) gets a nostr: link, which the phone gives to that app.
+ * The app to direct the buyer to. A recommendation counts only with the app's own kind 31990
+ * event (the spec: "the recommended application MUST publish" one) that says it can open product
+ * listings (NIP-89: its `k` tags). The first with a web page wins, as any phone opens that; then
+ * the first with a link of its own; then just its name. Never a plain nostr: link, which could
+ * open some other app than the one the shop chose.
  */
 export function pickApp(addresses: string[], handlers: NostrEvent[], items: string[], shop: string): RecommendedApp | null {
-  let phoneOnly: RecommendedApp | null = null;
-  for (const address of addresses) {
+  const apps = addresses.flatMap((address): RecommendedApp[] => {
     const [, pubkey, ...d] = address.split(':');
     const handler = handlers.filter((e) => e.kind === KIND.APP_HANDLER && e.pubkey === pubkey && e.tags.some((t) => t[0] === 'd' && t[1] === d.join(':'))).sort((a, b) => b.created_at - a.created_at)[0];
-    if (!handler) continue;
-    const link = handlerLink(handler, items, shop);
+    if (!handler?.tags.some((t) => t[0] === 'k' && t[1] === String(KIND.PRODUCT))) return [];
     let name = '';
     try { const j = JSON.parse(handler.content || '{}') as Record<string, unknown>; name = clean(j.display_name, 40) || clean(j.name, 40); } catch { /* unnamed */ }
-    if (link) { const host = new URL(link).host; return { name: name || host, link, host }; }
-    const product = parseAddress(items[0] ?? '');
-    if (!phoneOnly && product) phoneOnly = { name: name || 'its own app', link: `nostr:${naddrEncode({ kind: product.kind, pubkey: product.pubkey, identifier: product.d, relays: [] })}`, host: '' };
-  }
-  return phoneOnly;
+    const found = (['web', 'android', 'ios'] as const).map((p) => [p, handlerLink(handler, items, shop, p)] as const).find(([, link]) => link);
+    if (!found) return [{ name: name || 'its own app', link: '', host: '', phone: '' }];
+    const [platform, link] = found, host = /^https:/.test(link) ? new URL(link).host : '';
+    return [{ name: name || host || 'its own app', link, host, phone: platform === 'web' ? '' : platform }];
+  });
+  return apps.find((a) => a.link && !a.phone) ?? apps.find((a) => a.link) ?? apps[0] ?? null;
 }

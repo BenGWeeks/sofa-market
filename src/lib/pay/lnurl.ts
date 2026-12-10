@@ -43,6 +43,8 @@ export interface Invoice {
   host: string;
   description: string;
   paymentHash: string;
+  /** The node that signed the invoice. */
+  payee: string;
   /** Unix seconds. */
   expiresAt: number;
   verify?: string;
@@ -149,9 +151,9 @@ export async function requestInvoice(address: string, sats: number, deps: FetchD
   if (!j || typeof j.pr !== 'string') throw new LnurlError('The payment provider didn’t give an invoice.');
   const pr = tidyInvoice(j.pr);
   const now = deps.now?.() ?? Date.now() / 1000;
-  const { paymentHash, expiresAt } = checkInvoice(pr, { sats, now, metadataHash: await sha256Hex(params.metadata) });
+  const { paymentHash, expiresAt, payee } = checkInvoice(pr, { sats, now, metadataHash: await sha256Hex(params.metadata) });
   const verify = publicHttps(j.verify);
-  return { pr, paymentHash, expiresAt, host: new URL(lnurlEndpoint(address)).host, description: params.description, ...(verify ? { verify } : {}) };
+  return { pr, paymentHash, expiresAt, payee, host: new URL(lnurlEndpoint(address)).host, description: params.description, ...(verify ? { verify } : {}) };
 }
 
 /** LUD-21: has it been paid? `preimage` is as the provider gave it: still to be checked. */

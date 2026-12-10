@@ -11,7 +11,8 @@
     try { profiles = await app.catalog.profilesFor(groups.map(([m]) => m)); } catch { /* names optional */ }
   });
 
-  const lineSats = (l: CartLine) => { const s = toSats(l.price, app.rates); return s === null ? null : s * l.quantity; };
+  // The whole line is rounded once, as in the order.
+  const lineSats = (l: CartLine) => toSats({ amount: l.price.amount * l.quantity, currency: l.price.currency }, app.rates);
   const total = (lines: CartLine[]) => lines.reduce<number | null>((n, l) => { const s = lineSats(l); return n === null || s === null ? null : n + s; }, 0);
   function qty(l: CartLine, delta: number) {
     app.cart.setQuantity(l.address, l.quantity + delta);

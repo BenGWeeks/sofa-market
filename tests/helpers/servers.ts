@@ -54,6 +54,8 @@ export interface RelayOptions {
   refuse?: string;
   /** Accepts connections and then says nothing. */
   mute?: boolean;
+  /** Never gives more than this many events at a time, newest first, whatever is asked for. */
+  page?: number;
 }
 
 export class LocalRelay {
@@ -85,7 +87,8 @@ export class LocalRelay {
           const [id, ...filters] = rest as [string, ...Filter[]];
           if (this.options.loginToRead && !loggedIn) { send(['CLOSED', id, 'auth-required: log in first']); return; }
           client.subs.set(id, filters);
-          for (const e of this.events) if (matchFilters(filters, e)) send(['EVENT', id, e]);
+          const found = this.events.filter((e) => matchFilters(filters, e)).sort((a, b) => b.created_at - a.created_at);
+          for (const e of found.slice(0, this.options.page)) send(['EVENT', id, e]);
           send(['EOSE', id]);
         } else if (verb === 'CLOSE') client.subs.delete(rest[0] as string);
         else if (verb === 'EVENT') {

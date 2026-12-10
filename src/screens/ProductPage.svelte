@@ -96,11 +96,15 @@
         {#if app.priceSub(product)}<p class="muted">{app.priceSub(product)}</p>{/if}
       </div>
       <div class="row">
-        <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={() => app.openOnPhone(product!)}>{available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {#if ORDERING}
-          <button class="btn" data-focusable disabled={!available} onclick={() => add(true)}>Buy now</button>
-          <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
+          <!-- Straight from the shop. Its marketplace's website is only offered at checkout, if the shop can't be ordered from here. -->
+          {#if available}
+            <button class="btn primary" data-focusable data-autofocus data-key="buy" onclick={() => add(true)}>Buy from the shop</button>
+            <button class="btn" data-focusable onclick={() => add(false)}>Add to cart</button>
+          {/if}
           <button class="btn" data-focusable onclick={share}>Share</button>
+        {:else}
+          <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={() => app.openOnPhone(product!)}>{available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {/if}
         <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
         <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name || app.shopName(product.pubkey)} picture={profile?.picture || app.face(product.pubkey).picture} />

@@ -32,7 +32,8 @@ export interface DraftLine {
   address: string;
   title: string;
   quantity: number;
-  unitSats: number;
+  /** For all of them together: rounded once, so ten cheap things don't gain or lose ten roundings. */
+  sats: number;
   format: 'physical' | 'digital';
   listed: { amount: number; currency: string };
   shippingSats: number;
@@ -49,6 +50,8 @@ export interface OrderDraft {
   subtotalSats: number;
   shippingSats: number;
   totalSats: number;
+  /** Delivery can't be priced or promised here: the total is only what the shop lists, and the shop has the last word. */
+  quote: boolean;
   /** For a digital order only `email` (and `phone`) are filled in. */
   delivery: Delivery;
   note: string;
@@ -100,7 +103,8 @@ export interface DraftInput {
   merchant: string;
   buyer: string;
   lines: CartLine[];
-  shippingOption: ShippingOption | null;
+  /** `unsure`: what may make it dearer, or unavailable, that this TV can't work out (see fresh.ts). */
+  shippingOption: (ShippingOption & { unsure?: string[] }) | null;
   rates: Rates;
   /** When those rates were fetched, in Unix seconds. */
   ratesAt: number;
@@ -109,15 +113,18 @@ export interface DraftInput {
   now: number;
 }
 
-/** Bitcoin's price moves: an older rate than this is never used to price an order. */
-export const MAX_RATE_AGE_S = 5 * 60;
+/**
+ * Bitcoin's price moves: an older rate than this is never used to price an order. It is the rate's
+ * own age, not how long ago we fetched it; the source makes new ones every few minutes.
+ */
+export const MAX_RATE_AGE_S = 10 * 60;
 
 export function buildDraft(input: DraftInput): OrderDraft {
   const { lines, rates, shippingOption } = input;
   if (!lines.length) throw new DraftError('The cart for this shop is empty.');
   if (lines.some((l) => l.merchant !== input.merchant)) throw new DraftError('An order can only go to one shop.');
   const physical = needsDelivery(lines);
-  if (physical && !shippingOption) throw new DraftError('Pick a shipping option.');
+  if (physical && !shippingOption) throw new DraftError('Pick a way to have it delivered.');
   // Something digital in the cart has to be sent to an email address, parcel or not.
   const digital = lines.some((l) => l.format !== 'physical');
   const problems = [...new Set([...(physical ? validateDelivery(input.delivery) : []), ...(digital ? validateContact(input.delivery) : [])])];
@@ -127,14 +134,14 @@ export function buildDraft(input: DraftInput): OrderDraft {
   if (needRate && !(input.now - input.ratesAt <= MAX_RATE_AGE_S)) throw new DraftError('The exchange rate is out of date, so the price in sats isn’t certain. Try again in a moment.');
 
   const draftLines: DraftLine[] = lines.map((l) => {
-    const unitSats = toSats(l.price, rates);
-    if (unitSats === null) throw new DraftError(`No exchange rate for ${l.price.currency}, so the price in sats is unknown.`);
-    if (!unitSats && l.price.amount > 0) throw new DraftError(`“${l.title}” costs less than 1 sat, so it can’t be ordered on its own price.`);
-    // A product's per-option extra cost is charged once per unit, in the product's currency.
-    const extra = physical && shippingOption ? l.shipping.find((s) => s.coord === shippingOption.coord)?.extraCost ?? 0 : 0;
+    const sats = toSats({ amount: l.price.amount * l.quantity, currency: l.price.currency }, rates);
+    if (sats === null) throw new DraftError(`No exchange rate for ${l.price.currency}, so the price in sats is unknown.`);
+    if (!sats && l.price.amount > 0) throw new DraftError(`“${l.title}” costs less than 1 sat altogether, so it can’t be ordered on its own price.`);
+    // A product's per-option extra cost is charged once per unit, in the product's currency, and only for what is shipped.
+    const extra = l.format === 'physical' && shippingOption ? l.shipping.find((s) => s.coord === shippingOption.coord)?.extraCost ?? 0 : 0;
     const extraSats = extra ? toSats({ amount: extra * l.quantity, currency: l.price.currency }, rates) : 0;
     if (extraSats === null) throw new DraftError(`No exchange rate for ${l.price.currency}.`);
-    return { address: l.address, title: l.title, quantity: l.quantity, unitSats, format: l.format, listed: { ...l.price }, shippingSats: extraSats };
+    return { address: l.address, title: l.title, quantity: l.quantity, sats, format: l.format, listed: { ...l.price }, shippingSats: extraSats };
   });
 
   let shipping: OrderDraft['shipping'] = null;
@@ -143,7 +150,7 @@ export function buildDraft(input: DraftInput): OrderDraft {
     if (base === null) throw new DraftError(`No exchange rate for ${shippingOption.price.currency} (shipping).`);
     shipping = { coord: shippingOption.coord, title: shippingOption.title, sats: base };
   }
-  const subtotalSats = draftLines.reduce((n, l) => n + l.unitSats * l.quantity, 0);
+  const subtotalSats = draftLines.reduce((n, l) => n + l.sats, 0);
   const shippingSats = (shipping?.sats ?? 0) + draftLines.reduce((n, l) => n + l.shippingSats, 0);
   const totalSats = subtotalSats + shippingSats;
   if (!Number.isSafeInteger(totalSats) || totalSats <= 0) throw new DraftError('The order total must be more than 0 sats.');
@@ -158,6 +165,7 @@ export function buildDraft(input: DraftInput): OrderDraft {
     subtotalSats,
     shippingSats,
     totalSats,
+    quote: physical && !!shippingOption && (!!shippingOption.unsure?.length || coversCountry(shippingOption.countries, input.delivery.country) === 'unknown'),
     delivery: physical ? tidyDelivery(input.delivery) : { ...emptyDelivery(), email: tidyDelivery(input.delivery).email, phone: tidyDelivery(input.delivery).phone },
     note: (input.note ?? '').trim().slice(0, 500),
     createdAt: Math.floor(input.now),
@@ -166,4 +174,4 @@ export function buildDraft(input: DraftInput): OrderDraft {
 
 /** Everything about a draft that the buyer agrees to by placing it, apart from their own details. */
 export const agreedTerms = (d: OrderDraft): string =>
-  JSON.stringify([d.merchant, d.totalSats, d.shippingSats, d.shipping?.coord ?? '', d.lines.map((l) => [l.address, l.quantity, l.unitSats])]);
+  JSON.stringify([d.merchant, d.totalSats, d.shippingSats, d.shipping?.coord ?? '', d.quote, d.physical, d.lines.map((l) => [l.address, l.quantity, l.sats])]);

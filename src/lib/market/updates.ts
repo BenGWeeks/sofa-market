@@ -4,83 +4,113 @@
  * An inbox holds every private message the buyer gets, and a wrap doesn't say who sent it. So
  * only the outer layer is opened at first. It names the sender; unless that is a shop the buyer
  * has an order with, the message itself is never opened, and it isn't asked about again.
+ *
+ * One reader belongs to one buyer. Nothing in it is ever shown to, or used for, anybody else.
  */
 import type { NostrEvent } from 'nostr-tools/core';
-import { GIFT_WRAP_KIND, openSeal, openWrap } from '../nostr/giftwrap';
-import { believable, type Mailbox } from '../nostr/mailbox';
+import { GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
+import { believable, MAX_EVENTS, type Mailbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
-import { parseMessage, type OrderMessage } from './gamma';
+import { fromShop, parseMessage, type OrderMessage } from './gamma';
 
 /** Wrap times are randomised up to two days into the past (NIP-17), plus some slack. */
 export const WRAP_BACKDATE_S = 2 * 24 * 3600 + 3600;
 /** Phone requests per check are capped; the rest is read next time. */
 export const MAX_OPENED = 60;
-const MAX_REMEMBERED = 3000;
+/** More than one reading of an inbox can hold, or the oldest would be asked about for ever. */
+const MAX_REMEMBERED = 2 * MAX_EVENTS;
+/** Messages kept per shop: one talkative shop can't crowd out another, or fill the memory. */
+export const MAX_PER_SHOP = 200;
+/** A phone that says no to one message may have been a slip. After this many times it is an answer. */
+const MAX_TRIES = 3;
 
 /** Ids of wraps that are none of our business: ids only, so nothing about them is kept. */
-export interface SkipStore { load(): unknown; save(ids: string[]): void }
+export interface SkipStore { load(buyer: string): unknown; save(buyer: string, ids: string[]): void }
 export const localSkipStore = (key = 'sofa-market:inbox-skip'): SkipStore => ({
-  load: () => { try { return JSON.parse(localStorage.getItem(key) ?? '[]'); } catch { return []; } },
-  save: (ids) => { try { localStorage.setItem(key, JSON.stringify(ids)); } catch { /* only costs time */ } },
+  load: (buyer) => { try { return JSON.parse(localStorage.getItem(`${key}:${buyer}`) ?? '[]'); } catch { return []; } },
+  save: (buyer, ids) => { try { localStorage.setItem(`${key}:${buyer}`, JSON.stringify(ids)); } catch { /* only costs time */ } },
 });
 
 export interface ReadResult {
-  messages: OrderMessage[];
   /** Too few of the buyer's inbox relays answered to know whether there is anything new. */
   unreachable: boolean;
-  /** The phone stopped answering part-way. */
+  /** The phone stopped answering part-way, or said no. */
   phoneSilent: boolean;
+  phoneRefused: boolean;
   /** Wraps left for next time. */
   left: number;
+  /** The inbox holds more than this TV will read. */
+  cut: boolean;
 }
 
-export class ReplyReader {
-  /** Opened messages, in memory only: the shop's words are never written to storage. */
-  private opened = new Map<string, OrderMessage>();
-  private skip: Set<string>;
-  /** Damaged or forged ones, for this session. */
-  private bad = new Set<string>();
+/** Forget the oldest entries of a Set or Map beyond `max` (both keep the order things went in). */
+const trim = (c: { size: number; keys(): IterableIterator<string>; delete(k: string): boolean }, max: number): void => {
+  for (const k of c.keys()) { if (c.size <= max) break; c.delete(k); }
+};
 
-  constructor(private readonly mailbox: Mailbox, private readonly store?: SkipStore) {
-    const ids = store?.load();
-    this.skip = new Set(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : []);
+export class ReplyReader {
+  /**
+   * What each opened wrap said, or null if it said nothing usable (damaged, forged, not about
+   * orders). In memory only: the shop's words are never written to storage.
+   */
+  private opened = new Map<string, OrderMessage | null>();
+  private skip: Set<string>;
+  private tries = new Map<string, number>();
+
+  constructor(private readonly mailbox: Mailbox, readonly buyer: string, private readonly store?: SkipStore) {
+    const ids = store?.load(buyer);
+    this.skip = new Set(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string').slice(-MAX_REMEMBERED) : []);
   }
 
   /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. */
-  async read(o: { relays: string[]; buyer: string; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number }): Promise<ReadResult> {
+  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number }): Promise<ReadResult> {
     const answers = await this.mailbox.ask(
       o.relays,
-      [{ kinds: [GIFT_WRAP_KIND], '#p': [o.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 1000 }],
+      [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }],
       (t) => o.signer.signEvent(t),
     );
-    const isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === o.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id) && !this.bad.has(w.id);
+    const isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
     const waiting = answers.events.filter(isNew).sort((a, b) => b.created_at - a.created_at);
-    let phoneSilent = false, done = 0;
+    let phoneSilent = false, phoneRefused = false, done = 0;
     for (const wrap of waiting.slice(0, MAX_OPENED)) {
       try {
         const seal = await openWrap(wrap, o.signer, o.now);
-        if (!o.shops.has(seal.pubkey)) { this.skip.add(wrap.id); done++; continue; }
-        const message = parseMessage(await openSeal(seal, o.signer));
-        if (message && message.to === o.buyer) this.opened.set(wrap.id, message); else this.bad.add(wrap.id);
+        if (!o.shops.has(seal.pubkey)) this.skip.add(wrap.id);
+        else {
+          const message = parseMessage(await openSeal(seal, o.signer));
+          this.opened.set(wrap.id, message?.to === this.buyer ? message : null);
+        }
+        done++;
       } catch (e) {
-        // A silent phone says nothing about the message. Anything else: damaged, forged or refused.
+        // A silent phone says nothing about the message, and nor does one that says no.
         if (isSignerTimeout(e)) { phoneSilent = true; break; }
-        this.bad.add(wrap.id);
+        if (e instanceof UnwrapError) { this.opened.set(wrap.id, null); done++; continue; }
+        const tries = (this.tries.get(wrap.id) ?? 0) + 1;
+        this.tries.set(wrap.id, tries);
+        if (tries >= MAX_TRIES) { this.opened.set(wrap.id, null); this.tries.delete(wrap.id); done++; } else phoneRefused = true;
       }
-      done++;
     }
-    this.store?.save([...this.skip].slice(-MAX_REMEMBERED));
-    return { messages: this.messages(), unreachable: !believable(answers), phoneSilent, left: waiting.length - done };
+    this.tidy();
+    this.store?.save(this.buyer, [...this.skip]);
+    return { unreachable: !believable(answers), phoneSilent, phoneRefused, left: waiting.length - done, cut: answers.cut };
   }
 
-  /** Everything opened this session, oldest first, each message once however many copies arrived. */
-  messages(): OrderMessage[] {
-    const byId = new Map([...this.opened.values()].map((m) => [m.id, m]));
+  private tidy(): void {
+    const count = new Map<string, number>();
+    for (const [id, m] of [...this.opened].sort(([, a], [, b]) => (b?.at ?? 0) - (a?.at ?? 0))) {
+      if (!m) continue;
+      const n = (count.get(m.from) ?? 0) + 1;
+      count.set(m.from, n);
+      if (n > MAX_PER_SHOP) this.opened.set(id, null); // its id stays, so it isn't opened again
+    }
+    trim(this.opened, MAX_REMEMBERED);
+    trim(this.skip, MAX_REMEMBERED);
+    trim(this.tries, MAX_REMEMBERED);
+  }
+
+  /** What the shop has said about one order, oldest first, each message once however many copies arrived. */
+  about(order: { orderId: string; merchant: string; buyer: string; createdAt: number }, now: number): OrderMessage[] {
+    const byId = new Map([...this.opened.values()].filter((m): m is OrderMessage => !!m && fromShop(m, order, now)).map((m) => [m.id, m]));
     return [...byId.values()].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-  }
-
-  /** The shop's side of one order's conversation (with any message of the shop's that names no order). */
-  about(order: { orderId: string; merchant: string; createdAt: number }): OrderMessage[] {
-    return this.messages().filter((m) => m.from === order.merchant && (m.orderId === order.orderId || (m.type === 'message' && !m.orderId && m.at >= order.createdAt)));
   }
 }

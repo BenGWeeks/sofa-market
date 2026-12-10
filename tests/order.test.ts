@@ -16,6 +16,27 @@ describe('buildDraft', () => {
     expect(d.delivery.country).toBe('GB');
   });
 
+  it('rounds a line once, not each item', () => {
+    const lines = linesOf({ price: { amount: 0.00149, currency: 'USD' }, stock: null });
+    const total = (quantity: number) => { lines[0]!.quantity = quantity; return buildDraft({ orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines, shippingOption: ship, rates: { USD: 100_000 }, ratesAt: 1, delivery, now: 1 }).subtotalSats; };
+    expect(total(1)).toBe(1); // 1.49 sats
+    expect(total(10)).toBe(15);
+  });
+
+  it('charges the extra shipping cost only for what is shipped', () => {
+    const lines = linesOf({ shipping: [{ coord: ship.coord, extraCost: 100 }] }, { address: 'ebook', format: 'digital', shipping: [{ coord: ship.coord, extraCost: 7000 }] });
+    expect(buildDraft({ orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines, shippingOption: ship, rates: {}, ratesAt: 1, delivery, now: 1 }).shippingSats).toBe(2100);
+  });
+
+  it('is only "at least" so much where this TV can’t tell the cost, or whether the shop delivers', () => {
+    const quote = (over: object) => buildDraft({ orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines: linesOf({}), shippingOption: { ...ship, countries: ['GB'], ...over }, rates: {}, ratesAt: 1, delivery, now: 1 }).quote;
+    expect(quote({})).toBe(false);
+    expect(quote({ unsure: [] })).toBe(false);
+    expect(quote({ unsure: ['It has a weight limit.'] })).toBe(true);
+    expect(quote({ countries: [] })).toBe(true);
+    expect(quote({ countries: ['UNITED KINGDOM'] })).toBe(true);
+  });
+
   it('converts fiat listings with the rate, and refuses without one', () => {
     const lines = linesOf({ price: { amount: 10, currency: 'USD' } });
     const input = { orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines, shippingOption: ship, ratesAt: 1, delivery, now: 1 };
@@ -25,7 +46,7 @@ describe('buildDraft', () => {
 
   it('needs shipping and a valid address for physical goods, but not for digital', () => {
     const base = { orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), rates: {}, ratesAt: 1, now: 1 };
-    expect(() => buildDraft({ ...base, lines: linesOf({}), shippingOption: null, delivery })).toThrow(/shipping/);
+    expect(() => buildDraft({ ...base, lines: linesOf({}), shippingOption: null, delivery })).toThrow(/have it delivered/);
     expect(() => buildDraft({ ...base, lines: linesOf({}), shippingOption: ship, delivery: { ...delivery, postcode: '' } })).toThrow(/Postcode/);
   });
 
@@ -41,11 +62,11 @@ describe('buildDraft', () => {
     expect(() => buildDraft({ ...base, lines: both, shippingOption: ship, delivery: { ...delivery, email: '' } })).toThrow(/email address is needed/);
   });
 
-  it('refuses a rate more than five minutes old, unless everything is priced in bitcoin', () => {
+  it('refuses a rate more than ten minutes old, unless everything is priced in bitcoin', () => {
     const input = { orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), shippingOption: ship, delivery, rates: { USD: 100_000 }, now: 10_000 };
     const usd = linesOf({ price: { amount: 10, currency: 'USD' } });
-    expect(buildDraft({ ...input, lines: usd, ratesAt: 9_700 }).subtotalSats).toBe(10_000);
-    expect(() => buildDraft({ ...input, lines: usd, ratesAt: 9_699 })).toThrow(/out of date/);
+    expect(buildDraft({ ...input, lines: usd, ratesAt: 9_400 }).subtotalSats).toBe(10_000);
+    expect(() => buildDraft({ ...input, lines: usd, ratesAt: 9_399 })).toThrow(/out of date/);
     expect(() => buildDraft({ ...input, lines: linesOf({}), shippingOption: { ...ship, price: { amount: 2, currency: 'USD' } }, ratesAt: 0 })).toThrow(/out of date/);
     expect(buildDraft({ ...input, lines: linesOf({}), ratesAt: 0 }).totalSats).toBe(3000);
   });

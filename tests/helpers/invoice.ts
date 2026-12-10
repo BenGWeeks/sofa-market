@@ -23,10 +23,11 @@ export interface InvoiceSpec {
   names?: string;
 }
 
+export const DEFAULT_PREIMAGE = '11'.repeat(32);
 export const NODE_KEY = '44'.repeat(32);
 export const nodeId = (key = NODE_KEY): string => Buffer.from(secp256k1.getPublicKey(bytes(key), true)).toString('hex');
 
-export function makeInvoice({ sats = 1000, preimage = '11'.repeat(32), metadata, at = 1_765_000_000, expiry = 3600, network = 'bc', without = [], twice = [], node = NODE_KEY, names }: InvoiceSpec = {}): string {
+export function makeInvoice({ sats = 1000, preimage = DEFAULT_PREIMAGE, metadata, at = 1_765_000_000, expiry = 3600, network = 'bc', without = [], twice = [], node = NODE_KEY, names }: InvoiceSpec = {}): string {
   const number = (n: number, words: number) => Array.from({ length: words }, (_, i) => Math.floor(n / 32 ** (words - 1 - i)) % 32);
   const field = (type: number, data: number[]) => [type, ...number(data.length, 2), ...data];
   const hash = (hex: string) => bech32.toWords(bytes(hex));

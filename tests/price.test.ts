@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approxFiat, formatSats, parseYadioRates, satsToFiat, toSats } from '../src/lib/market/price';
+import { approxFiat, fetchRates, formatSats, parseYadioRates, satsToFiat, toSats } from '../src/lib/market/price';
 
 describe('prices', () => {
   it('converts SATS, BTC and fiat to integer sats', () => {
@@ -17,6 +17,15 @@ describe('prices', () => {
   it('parses yadio rates and ignores junk', () => {
     expect(parseYadioRates({ BTC: { USD: 100000, GBP: 80000, bad: 1, EUR: 'x', JPY: -1 } })).toEqual({ USD: 100000, GBP: 80000 });
     expect(parseYadioRates(null)).toEqual({});
+  });
+
+  it('dates the rates by when they were made, not by when they arrived', async () => {
+    const answer = (over: object) => (async () => new Response(JSON.stringify({ BTC: { USD: 100000 }, ...over }))) as unknown as typeof fetch;
+    const at = async (over: object) => (await fetchRates(answer(over), () => 5000)).at;
+    expect(await at({ timestamp: 4_700_000 })).toBe(4700);
+    expect(await at({ timestamp: 9_900_000 })).toBe(5000); // a clock that runs ahead doesn't make them last longer
+    expect(await at({})).toBe(5000);
+    expect(await at({ timestamp: 'today' })).toBe(5000);
   });
 
   it('formats sats', () => {

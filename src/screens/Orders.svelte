@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { progress, type OrderRecord } from '../lib/market/history';
-  const records = $derived((app.historyTick, app.history.records));
+  const records = $derived(app.myOrders());
   let reordering = $state('');
   async function buyAgain(r: OrderRecord) {
     reordering = r.orderId;
@@ -12,14 +12,14 @@
 
 <section class="screen">
   <h1>Orders</h1>
-  {#if !records.length}<p class="empty">No orders yet. Orders placed from this TV appear here.</p>{/if}
+  {#if !records.length}<p class="empty">{app.userPubkey ? 'No orders yet. Orders you place from this TV appear here.' : 'Sign in with your phone to see your orders.'}</p>{/if}
   <div class="stack">
     {#each records as r (r.orderId)}
       <div class="item">
         <button class="order" data-focusable data-key="o-{r.orderId}" onclick={() => app.router.push({ name: 'order', orderId: r.orderId })}>
           <span class="mode-label" class:live={r.mode === 'live'}>{r.mode === 'live' ? 'LIVE' : 'DRY RUN'}</span>
           <span class="what"><span class="items">{r.lines.map((l) => `${l.quantity} × ${l.title}`).join(', ')}</span><span class="muted small">{when(r.createdAt)}</span></span>
-          <span class="price">{(r.payment?.amountSats ?? r.totalSats).toLocaleString('en')} sats</span>
+          <span class="price">{(r.agreedSats ?? r.totalSats).toLocaleString('en')} sats</span>
           <span class="small">{progress(r)}</span>
         </button>
         <button class="btn" data-focusable data-key="again-{r.orderId}" disabled={!!reordering || !r.lines.length} onclick={() => buyAgain(r)}>{reordering === r.orderId ? 'Checking…' : 'Buy again'}</button>

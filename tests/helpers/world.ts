@@ -8,7 +8,7 @@ import { generateSecretKey } from 'nostr-tools/pure';
 import { Cart, type CartLine } from '../../src/lib/market/cart';
 import { Dispatcher } from '../../src/lib/market/dispatch';
 import type { Checkup } from '../../src/lib/market/fresh';
-import { OrderHistory, type OrderRecord } from '../../src/lib/market/history';
+import { currentOf, OrderHistory, payable, type OrderRecord, type PaymentAttempt, type Saved } from '../../src/lib/market/history';
 import type { OrderDraft, Delivery } from '../../src/lib/market/order';
 import { Orders, type OrderDeps, type OrderForm, type PlaceResult } from '../../src/lib/market/orders';
 import { parseProduct } from '../../src/lib/market/parse';
@@ -45,10 +45,12 @@ export class World {
   /** What the TV's browser storage holds: survives `restart()`. */
   disk = new Map<string, string>();
   requests: string[] = [];
-  provider: { metadata: string; min: number; max: number; preimage: string; settled: boolean; proof?: string; verify: boolean; down: boolean; callback: string; invoice?: string } = {
-    metadata: '[["text/plain","Mug shop"]]', min: 1000, max: 1e12, preimage: '11'.repeat(32), settled: false, verify: true, down: false, callback: 'https://pay.provider.example/cb',
+  provider: { metadata: string; min: number; max: number; /** Every invoice it made, oldest first. `proof`: what it answers once settled ('' = no proof). */ invoices: { preimage: string; settled: boolean; proof?: string }[]; verify: boolean; down: boolean; callback: string; invoice?: string } = {
+    metadata: '[["text/plain","Mug shop"]]', min: 1000, max: 1e12, invoices: [], verify: true, down: false, callback: 'https://pay.provider.example/cb',
   };
   signedIn = true;
+  /** This window has the lock on orders. */
+  alone = true;
   /** Called before each delivery: throw to pull the plug there. */
   beforePut: (relay: string, wrap: NostrEvent) => void = () => {};
   storageFull = false;
@@ -86,7 +88,7 @@ export class World {
         for (const e of r.events) if (filters.some((f) => matchFilter(f, e))) events.set(e.id, e);
         answered.push(url);
       }
-      return { events: [...events.values()], asked: relays.length, answered, failed };
+      return { events: [...events.values()], asked: relays.length, answered, failed, cut: false };
     },
     put: async (relays, wrap) => {
       if (wrap.kind !== 1059) throw new SafetyError('not a wrap');
@@ -111,25 +113,28 @@ export class World {
     const json = (body: unknown) => new Response(JSON.stringify(body));
     if (url.pathname.startsWith('/.well-known/lnurlp/')) return json({ tag: 'payRequest', callback: p.callback, minSendable: p.min, maxSendable: p.max, metadata: p.metadata, commentAllowed: 200 });
     if (url.pathname === '/cb') {
-      const pr = p.invoice ?? makeInvoice({ sats: Number(url.searchParams.get('amount')) / 1000, preimage: p.preimage, metadata: p.metadata, at: this.now, expiry: 600 });
-      return json({ pr, ...(p.verify ? { verify: 'https://pay.provider.example/verify/1' } : {}) });
+      const n = p.invoices.length, preimage = `${n + 21}`.repeat(32);
+      p.invoices.push({ preimage, settled: false });
+      const pr = p.invoice ?? makeInvoice({ sats: Number(url.searchParams.get('amount')) / 1000, preimage, metadata: p.metadata, at: this.now, expiry: 600 });
+      return json({ pr, ...(p.verify ? { verify: `https://pay.provider.example/verify/${n}` } : {}) });
     }
-    if (url.pathname.startsWith('/verify/')) return json({ status: 'OK', settled: p.settled, preimage: p.settled ? p.proof ?? p.preimage : null });
+    if (url.pathname.startsWith('/verify/')) { const i = p.invoices[Number(url.pathname.slice(8))]!; return json({ status: 'OK', settled: i.settled, preimage: i.settled ? i.proof ?? i.preimage : null }); }
     throw new Error(`Nothing at ${input}`);
   }) as unknown as typeof fetch;
 
   /** Turn the TV off and on: only what is on disk comes back, and practice mode is on again. */
   restart(): void {
     const store = {
-      load: () => JSON.parse(this.disk.get('orders') ?? '[]') as unknown,
-      save: (r: OrderRecord[]) => { if (this.storageFull) throw new Error('QuotaExceededError'); this.disk.set('orders', JSON.stringify(r)); },
+      load: () => JSON.parse(this.disk.get('orders') ?? 'null') as unknown,
+      save: (r: Saved) => { if (this.storageFull) throw new Error('QuotaExceededError'); this.disk.set('orders', JSON.stringify(r)); },
     };
-    const skip = { load: () => JSON.parse(this.disk.get('skip') ?? '[]') as unknown, save: (ids: string[]) => { this.disk.set('skip', JSON.stringify(ids)); } };
-    this.history = new OrderHistory(store);
+    const skip = { load: (who: string) => JSON.parse(this.disk.get(`skip:${who}`) ?? '[]') as unknown, save: (who: string, ids: string[]) => { this.disk.set(`skip:${who}`, JSON.stringify(ids)); } };
+    this.history = new OrderHistory(store, () => this.now);
     this.dispatcher = new Dispatcher(true, { now: () => this.now });
     this.orders = new Orders({
       dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, directories: [DIRECTORY], fetch: this.fetch, skipStore: skip,
       account: () => (this.signedIn ? { signer: this.phone, pubkey: this.phone.pubkey } : null),
+      alone: () => this.alone,
       rates: () => this.rates,
       refreshRates: async () => { if (!this.refreshed) throw new Error('offline'); this.rates = { rates: this.refreshed, at: this.now }; return this.rates; },
       now: () => this.now, lud16Payment: this.lud16Payment,
@@ -139,7 +144,7 @@ export class World {
   // --- the buyer ---
   cartLines: CartLine[] = this.linesFor(listing());
   linesFor(...events: NostrEvent[]): CartLine[] { const c = new Cart(); for (const e of events) c.add(parseProduct(e, NOW)!); return c.lines; }
-  form(over: Partial<OrderForm> = {}): OrderForm { return { orderId: ORDER_ID, merchant: MERCHANT, shipping: SHIP, delivery: { ...delivery, country: 'GB' } as Delivery, note: 'Blue if you have it', ...over }; }
+  form(over: Partial<OrderForm> = {}): OrderForm { return { orderId: ORDER_ID, merchant: MERCHANT, shipping: SHIP, delivery: { ...delivery, country: 'GB' } as Delivery, note: 'Blue if you have it', posted: null, ...over }; }
   checkUp(): Promise<Checkup> { return this.orders.checkUp(MERCHANT, this.cartLines); }
   async draft(form = this.form()): Promise<OrderDraft> {
     const c = await this.checkUp();
@@ -147,6 +152,11 @@ export class World {
   }
   async place(form = this.form(), orHere = false): Promise<PlaceResult> { return this.orders.place(form, await this.draft(form), this.cartLines, orHere); }
   get record(): OrderRecord { return this.history.get(ORDER_ID)!; }
+  /** The invoice a buyer would see as a code to scan, and the attempt the order is on, shown or not. */
+  get due(): PaymentAttempt | null { return payable(this.record, this.now); }
+  get current(): PaymentAttempt | undefined { return currentOf(this.record); }
+  /** The buyer's wallet pays: the latest invoice of the provider's, unless another is named. */
+  pay(n = this.provider.invoices.length - 1, proof?: string): void { Object.assign(this.provider.invoices[n]!, { settled: true, proof }); }
 
   // --- the shop ---
   /** Everything in the shop's inbox, opened with the shop's key, oldest first. */

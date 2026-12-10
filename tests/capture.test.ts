@@ -1,7 +1,14 @@
 /**
- * What actually leaves the TV when somebody orders. Two whole orders (one paid, one cancelled) go
+ * What actually leaves the TV when somebody orders. Two whole orders (one the payment provider
+ * reports as settled, with a proof that fits; one cancelled) go
  * over real sockets to relays, a payment provider and a phone's signer on this machine, and every
  * frame, request, storage write and log line is written down and searched.
+ *
+ * What the shop and the buyer got is opened by helpers/independent, which shares no code with the app.
+ *
+ * Not shown here: a wallet paying (the fake provider just says so), and what the operators of two
+ * relays could work out by comparing notes: both see this TV's address, and one sees the shop's
+ * key and the other the buyer's.
  *
  * The shop, the buyer and all their details are made up; the keys are made fresh for each run.
  */
@@ -20,13 +27,15 @@ import { localSkipStore } from '../src/lib/market/updates';
 import { makeMailbox } from '../src/lib/nostr/mailbox';
 import { MERCHANT, MERCHANT_SK, signed } from './helpers/fakes';
 import { LocalNet, LocalPhone, type LocalProvider, type LocalRelay } from './helpers/servers';
-import { chat, shopOpens, statusUpdate, wrapFrom } from './helpers/shop';
+import { openIndependently } from './helpers/independent';
+import { nodeId } from './helpers/invoice';
+import { chat, statusUpdate, wrapFrom } from './helpers/shop';
 
 const READ = ['wss://read-one.example', 'wss://read-two.example'], DIRECTORY = 'wss://directory.example';
 const SHOP_INBOX = ['wss://shop-inbox.example', 'wss://shop-inbox-two.example'], MY_INBOX = 'wss://my-inbox.example', SIGNER = 'wss://signer.example';
 const PAID = '5b0c9a52-1111-4c4c-8c8c-0000000000a1', CANCELLED = '5b0c9a52-2222-4c4c-8c8c-0000000000b2';
 
-const delivery: Delivery = { ...emptyDelivery(), name: 'Zebulon Quillfeather', street: '47 Marmalade Crescent', extra: 'Flat Nineteen-Z', city: 'Upper Wibbleton', state: 'Snorkshire', postcode: 'QX97 7ZZ', country: 'GB', email: 'zebulon.q@post.example', phone: '+44 7700 900999' };
+const delivery: Delivery = { ...emptyDelivery(), name: 'Zebulon Quillfeather', street: '47 Marmalade Crescent', extra: 'Flat Nineteen-Z', city: 'Upper Wibbleton', state: 'Snorkshire', postcode: 'QX97 7ZZ', country: 'GG', email: 'zebulon.q@post.example', phone: '+44 7700 900999' };
 const NOTE = 'Ring the brass bell twice', SHOP_WROTE = 'Lovely choice, posting Tuesday', TRACKING = 'TRK-889-441';
 const PERSONAL = [...Object.entries(delivery).filter(([k]) => k !== 'country').map(([, v]) => v), NOTE, SHOP_WROTE, TRACKING];
 const LAMP = `30402:${MERCHANT}:moonlamp-5531`, SHIP = `30406:${MERCHANT}:parcel-77`;
@@ -37,7 +46,10 @@ const net = new LocalNet();
 const relays: Record<string, LocalRelay> = {};
 let provider: LocalProvider, phone: LocalPhone, orders: Orders, history: OrderHistory;
 const disk: [string, string][] = [], logs: string[] = [];
-const shopGot: Record<string, Awaited<ReturnType<typeof shopOpens>>[]> = {};
+/** Browser storage as it was after every single write, not just at the end. */
+const stored = new Map<string, string>();
+type Opened = ReturnType<typeof openIndependently>;
+const shopGot: Record<string, Opened[]> = {}, buyerGot: Record<string, Opened[]> = {};
 /** Which relay each thing was sent to, as raw text. */
 const framesTo = (...names: string[]) => names.flatMap((n) => relays[n]!.frames);
 const hits = (texts: string[], needle: string | RegExp): string[] => texts.filter((t) => {
@@ -52,14 +64,14 @@ beforeAll(async () => {
   // Like many inbox relays: you must log in to read your mail there.
   relays[MY_INBOX] = await net.relay(MY_INBOX, { loginToRead: true });
   provider = await net.provider('wallet.example', 'pay.provider.example');
-  vi.stubGlobal('localStorage', { getItem: () => null, setItem: (k: string, v: string) => { disk.push([k, v]); }, removeItem: () => {} });
+  vi.stubGlobal('localStorage', { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, v); disk.push([k, v]); }, removeItem: (k: string) => { stored.delete(k); } });
   for (const m of ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { logs.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x) ?? String(x))).join(' ')); });
 
   const now = Math.floor(Date.now() / 1000);
   const listing = signed(MERCHANT_SK, 30402, [['d', 'moonlamp-5531'], ['title', 'Copper moonlamp'], ['price', '21111', 'SATS'], ['type', 'simple', 'physical'], ['stock', '4'], ['shipping_option', SHIP, '146'], ['client', 'Plebeian Market']], '', now - 500);
   const market: NostrEvent[] = [
     listing,
-    signed(MERCHANT_SK, 30406, [['d', 'parcel-77'], ['title', 'Parcel'], ['price', '2500', 'SATS'], ['country', 'GB'], ['service', 'standard']], '', now - 500),
+    signed(MERCHANT_SK, 30406, [['d', 'parcel-77'], ['title', 'Parcel'], ['price', '2500', 'SATS'], ['country', 'GB', 'GG'], ['service', 'standard']], '', now - 500),
     signed(MERCHANT_SK, 0, [['payment_preference', 'lud16']], JSON.stringify({ name: 'Lamp shop', lud16: 'lamps@wallet.example' }), now - 500),
     signed(MERCHANT_SK, 10050, SHOP_INBOX.map((r) => ['relay', r]), '', now - 500),
   ];
@@ -84,12 +96,13 @@ beforeAll(async () => {
     rates: () => ({ rates: {}, at: 0 }), refreshRates: async () => ({ rates: {}, at: 0 }),
   });
   const shopSays = async (t: Parameters<typeof wrapFrom>[0]) => { relays[MY_INBOX]!.events.push(await wrapFrom(t, BUYER)); };
-  const shopReads = async (id: string) => {
-    const opened = await Promise.all(relays[SHOP_INBOX[0]!]!.events.map(shopOpens));
+  // From the bytes the relay received, not from anything the app hands over.
+  const reads = (inbox: string, key: Uint8Array, id: string) => {
+    const opened = relays[inbox]!.published.map((w) => openIndependently(w, key));
     return opened.filter((m) => m.rumor.tags.some((t) => t[1] === id)).sort((a, b) => a.rumor.created_at - b.rumor.created_at || a.rumor.kind - b.rumor.kind);
   };
   const buy = async (orderId: string) => {
-    const form: OrderForm = { orderId, merchant: MERCHANT, shipping: SHIP, delivery, note: NOTE };
+    const form: OrderForm = { orderId, merchant: MERCHANT, shipping: SHIP, delivery, note: NOTE, posted: null };
     const c = await orders.checkUp(MERCHANT, cart.lines);
     expect(c.blockers).toEqual([]);
     expect(await orders.place(form, orders.draft(form, c, { rates: {}, at: 0 }, BUYER), cart.lines)).toEqual({ state: 'placed', waiting: '' });
@@ -104,10 +117,12 @@ beforeAll(async () => {
   await shopSays(chat({ order: PAID, to: BUYER, at: now + 2, content: TRACKING }));
   expect(await orders.check()).toBe('');
 
+  // The app empties the cart after an order; this is a new one with the same thing in it.
+  cart.clearMerchant(MERCHANT);
+  cart.add(parseProduct(listing)!);
   await buy(CANCELLED);
   expect(await orders.cancel(CANCELLED)).toBe('');
-  shopGot[PAID] = await shopReads(PAID);
-  shopGot[CANCELLED] = await shopReads(CANCELLED);
+  for (const id of [PAID, CANCELLED]) { shopGot[id] = reads(SHOP_INBOX[0]!, MERCHANT_SK, id); buyerGot[id] = reads(MY_INBOX, buyerSk, id); }
 }, 30_000);
 afterAll(() => { phone?.close(); net.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -134,18 +149,18 @@ describe('what leaves the TV when you order', () => {
 
   it('the shop’s key opens them, from the buyer, to exactly the spec’s tags', () => {
     for (const m of Object.values(shopGot).flat()) expect(m.from).toBe(BUYER);
-    const { invoice } = history.get(PAID)!.payment!;
+    const { invoice, expiresAt } = history.get(PAID)!.attempts[0]!;
     const order = (id: string) => ({
       kind: 16, content: NOTE, tags: [
         ['p', MERCHANT], ['subject', 'order-info'], ['type', '1'], ['order', id], ['amount', String(TOTAL)], ['item', LAMP, '1'], ['shipping', SHIP],
-        ['address', 'Zebulon Quillfeather\n47 Marmalade Crescent\nFlat Nineteen-Z\nUpper Wibbleton\nSnorkshire\nQX97 7ZZ\nGB'], ['email', 'zebulon.q@post.example'], ['phone', '+44 7700 900999'],
+        ['address', 'Zebulon Quillfeather\n47 Marmalade Crescent\nFlat Nineteen-Z\nUpper Wibbleton\nSnorkshire\nQX97 7ZZ\nGG'], ['email', 'zebulon.q@post.example'], ['phone', '+44 7700 900999'],
       ],
     });
     const inside = (id: string) => shopGot[id]!.map(({ rumor: { kind, content, tags } }) => ({ kind, content, tags }));
     const paid = inside(PAID);
     expect(paid).toHaveLength(4);
     expect(paid).toContainEqual(order(PAID));
-    expect(paid).toContainEqual({ kind: 16, content: '', tags: [['p', MERCHANT], ['subject', 'order-payment'], ['type', '2'], ['order', PAID], ['amount', String(TOTAL)], ['payment', 'lightning', invoice]] });
+    expect(paid).toContainEqual({ kind: 16, content: '', tags: [['p', MERCHANT], ['subject', 'order-payment'], ['type', '2'], ['order', PAID], ['amount', String(TOTAL)], ['payment', 'lightning', invoice], ['expiration', String(expiresAt)]] });
     expect(paid).toContainEqual({ kind: 14, content: NOTE, tags: [['p', MERCHANT], ['subject', PAID]] });
     expect(paid).toContainEqual({ kind: 17, content: '', tags: [['p', MERCHANT], ['subject', 'order-receipt'], ['order', PAID], ['payment', 'lightning', invoice, provider.preimage], ['amount', String(TOTAL)]] });
     expect(inside(CANCELLED)).toHaveLength(2);
@@ -155,11 +170,33 @@ describe('what leaves the TV when you order', () => {
     for (const m of Object.values(shopGot).flat()) expect(m.rumor).not.toHaveProperty('sig');
   });
 
+  it('the buyer’s copies say the very same, locked with another key each', () => {
+    for (const id of [PAID, CANCELLED]) {
+      expect(buyerGot[id]!.map((m) => m.rumor)).toEqual(shopGot[id]!.map((m) => m.rumor));
+      for (const m of buyerGot[id]!) expect(m.from).toBe(BUYER);
+    }
+    const seals = [...Object.values(shopGot), ...Object.values(buyerGot)].flat().map((m) => m.seal);
+    expect(new Set(seals.map((s) => s.content)).size).toBe(12);
+    // The wrong key opens neither.
+    const wrap = relays[SHOP_INBOX[0]!]!.published[0]!;
+    expect(() => openIndependently(wrap, buyerSk)).toThrow(/MAC/);
+  });
+
+  it('seals and wraps are dated at random in the two days before, the message itself truly', () => {
+    const now = Date.now() / 1000;
+    for (const m of Object.values(shopGot).flat()) expect(Math.abs(now - m.rumor.created_at)).toBeLessThan(60);
+    const faked = [...Object.values(shopGot).flat().map((m) => m.seal.created_at), ...relays[SHOP_INBOX[0]!]!.published.map((w) => w.created_at)];
+    for (const at of faked) { expect(at).toBeLessThanOrEqual(now); expect(at).toBeGreaterThan(now - 2 * 24 * 3600 - 60); }
+    expect(new Set(faked).size).toBeGreaterThan(faked.length - 2);
+  });
+
   it('not one personal detail, or anything either side wrote, is in any frame, request, storage write or log line', () => {
     const everything = [...Object.values(relays).flatMap((r) => r.frames), ...provider.requests, ...provider.bodies, ...disk.flat(), ...logs];
     expect(everything.length).toBeGreaterThan(50);
     for (const secret of PERSONAL) expect(hits(everything, secret), secret).toEqual([]);
-    for (const invoice of [history.get(PAID)!.payment!.invoice, provider.preimage]) expect(hits([...Object.values(relays).flatMap((r) => r.frames), ...logs], invoice)).toEqual([]);
+    // Two letters turn up by chance in any ciphertext, so the country is looked for as a word.
+    expect(hits(everything, /(?<![0-9A-Za-z+/=])GG(?![0-9A-Za-z+/=])/)).toEqual([]);
+    for (const invoice of [history.get(PAID)!.attempts[0]!.invoice, provider.preimage]) expect(hits([...Object.values(relays).flatMap((r) => r.frames), ...provider.requests, ...logs], invoice)).toEqual([]);
     // The search itself works: it finds them where they are supposed to be.
     expect(hits([JSON.stringify(shopGot[PAID])], delivery.street)).toHaveLength(1);
   });
@@ -198,9 +235,13 @@ describe('what leaves the TV when you order', () => {
   });
 
   it('the TV keeps the order’s items, total and progress, and only ciphertext of the messages', () => {
-    expect(new Set(disk.map(([k]) => k))).toEqual(new Set(['sofa-market:cart', 'sofa-market:orders', 'sofa-market:inbox-skip']));
-    expect(history.get(PAID)).toMatchObject({ totalSats: TOTAL, paidHow: 'proof', receipt: 'sent', outbox: [] });
-    expect(history.get(PAID)).not.toHaveProperty('preimage');
+    expect(new Set(disk.map(([k]) => k))).toEqual(new Set(['sofa-market:cart', 'sofa-market:orders', `sofa-market:inbox-skip:${BUYER}`]));
+    expect(history.get(PAID)).toMatchObject({ totalSats: TOTAL, outbox: [], attempts: [{ amountSats: TOTAL, payee: nodeId(), provider: { host: 'wallet.example', description: 'A shop' }, receipt: 'sent' }] });
+    // The proof of payment is stored in the clear from when it is known until the receipt is out, and not after.
+    const withProof = disk.map(([, v], i) => (v.includes(provider.preimage) ? i : -1)).filter((i) => i >= 0);
+    expect(withProof.length).toBeGreaterThan(0);
+    for (const i of withProof) expect(disk[i]![1]).toContain('"receipt":"pending"');
+    expect([...stored.values()].join()).not.toContain(provider.preimage);
     expect(logs).toEqual([]);
   });
 });

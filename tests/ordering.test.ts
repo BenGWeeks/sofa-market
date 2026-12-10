@@ -9,6 +9,7 @@ import { publishToRelays } from '../src/lib/nostr/relays';
 import { makeMailbox } from '../src/lib/nostr/mailbox';
 import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
 import { ORDERING, OrderingOffError } from '../src/lib/ordering';
+import { DEFAULT_PREIMAGE, makeInvoice, sha256 } from './helpers/invoice';
 import { MERCHANT, fakeSigner, sampleProduct, signed, MERCHANT_SK } from './helpers/fakes';
 import { DIRECTORY, ORDER_ID, READ, World } from './helpers/world';
 
@@ -44,9 +45,18 @@ describe('ordering is switched off', () => {
       const r = await orders.place(w.form(), await w.draft(), w.cartLines);
       expect(r.state).toBe(forced ? 'refused' : 'practice');
       // Nor does a live order left over from another build get going again.
-      if (!w.history.get(ORDER_ID)) w.history.add(recordFromDraft(await w.draft(), 'live', 'shop-request', [{ what: 'order', to: 'shop', wrap: await giftWrap(createRumor(orderMessage(await w.draft()), w.phone.pubkey), MERCHANT, w.phone) }]));
+      if (!w.history.get(ORDER_ID)) w.history.add(recordFromDraft(await w.draft(), 'live', 'shop-request', 'rev-1', [{ what: 'order', to: 'shop', wrap: await giftWrap(createRumor(orderMessage(await w.draft()), w.phone.pubkey), MERCHANT, w.phone) }]));
       w.phone.calls.length = 0;
       await orders.work();
+      await orders.work(ORDER_ID);
+      // Not even with everything there to follow up: an invoice offered, a shop asking, a receipt owed.
+      if (forced) {
+        const invoice = makeInvoice({ sats: 5, at: w.now, preimage: DEFAULT_PREIMAGE }), hash = sha256(Buffer.from(DEFAULT_PREIMAGE, 'hex'));
+        w.history.update(ORDER_ID, { stage: 'sent', answered: true, current: hash, attempts: [{ hash, source: 'shop-request', invoice, amountSats: 5, offeredAt: w.now, expiresAt: w.now + 600, payee: '' }] });
+      }
+      const follow = [() => orders.say(ORDER_ID, 'Hi'), () => orders.cancel(ORDER_ID), ...(forced ? [() => orders.sayPaid(ORDER_ID, w.current!.hash), () => orders.prove(ORDER_ID, w.current!.hash, DEFAULT_PREIMAGE)] : [])];
+      for (const go of follow.reverse()) await expect(go()).rejects.toThrow();
+      await orders.work(ORDER_ID);
       expect(w.phone.calls).toEqual([]);
       expect(w.requests).toEqual([]);
       for (const relay of w.relays.values()) expect(relay.received).toEqual([]);

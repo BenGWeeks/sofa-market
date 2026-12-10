@@ -1,11 +1,12 @@
 /** Giving messages to relays and reading the buyer's inbox, over real sockets on this machine. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { generateSecretKey } from 'nostr-tools/pure';
-import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { createRumor, giftWrap, unwrap } from '../src/lib/nostr/giftwrap';
 import { believable, makeMailbox } from '../src/lib/nostr/mailbox';
 import { findInbox } from '../src/lib/nostr/inbox';
 import { OrderingOffError } from '../src/lib/ordering';
 import { MERCHANT, MERCHANT_SK, fakeSigner, signed } from './helpers/fakes';
+import { conversationKey, open44, openIndependently, schnorrOk } from './helpers/independent';
 import { LocalNet } from './helpers/servers';
 
 const A = 'wss://a.example', B = 'wss://b.example', C = 'wss://c.example';
@@ -42,6 +43,14 @@ describe('giving a message to relays', () => {
     expect(buyer.calls).toEqual([]);
   });
 
+  it('takes "duplicate" as delivered after a login too', async () => {
+    const a = await net.relay(A, { loginToWrite: true }), w = await wrap();
+    // It took the message, but its answer got lost: the next try has to log in again.
+    a.events.push(w);
+    expect(await box().put([A], w)).toEqual({ accepted: [A], refused: [] });
+    expect(a.logins).toHaveLength(1);
+  });
+
   it('carries gift wraps only, and nothing at all while ordering is off', async () => {
     const a = await net.relay(A);
     for (const kind of [1, 14, 16, 17, 13]) await expect(box().put([A], signed(MERCHANT_SK, kind, []))).rejects.toThrow(/1059/);
@@ -74,6 +83,19 @@ describe('asking relays', () => {
     expect(believable(r)).toBe(true);
   });
 
+  it('reads a long inbox to the end, page by page, and says when it had to stop', async () => {
+    const a = await net.relay(A, { page: 3 });
+    // Ten messages, four of them in the same second: more than fit in one page with their neighbours.
+    const times = [50, 40, 40, 40, 30, 20, 20, 10, 9, 8];
+    a.events.push(...times.map((at, i) => signed(generateSecretKey(), 1059, [['p', buyer.pubkey]], String(i), at)));
+    const filter = [{ kinds: [1059], '#p': [buyer.pubkey] }], login = (t: Parameters<typeof buyer.signEvent>[0]) => buyer.signEvent(t);
+    const r = await box().ask([A], filter, login);
+    expect(r.events.map((e) => e.content).sort()).toEqual(times.map((_, i) => String(i)));
+    expect(r.cut).toBe(false);
+    expect((await box({ maxEvents: 5 }).ask([A], filter, login))).toMatchObject({ cut: true, events: { length: 5 } });
+    expect((await box().ask([A], filter)).events).toHaveLength(3); // only your own inbox is worth that
+  });
+
   it('drops forged events', async () => {
     (await net.relay(A)).events.push({ ...list, content: 'changed' });
     expect((await box().ask([A], [{ kinds: [10050] }])).events).toEqual([]);
@@ -87,5 +109,47 @@ describe('asking relays', () => {
     expect(a.logins).toEqual([]);
     expect((await box().ask([A], filter, (t) => buyer.signEvent(t))).events).toHaveLength(1);
     expect(a.logins).toEqual([buyer.pubkey]);
+  });
+});
+
+describe('opening an envelope', () => {
+  const shop = fakeSigner(MERCHANT_SK);
+  const rumor = createRumor({ kind: 14, created_at: 1, content: 'hi', tags: [['p', MERCHANT]] }, buyer.pubkey);
+  /** An envelope made by hand, so it can be wrong in one way at a time. */
+  async function envelope({ inner = rumor as object, sealTags = [] as string[][], sealer = buyer } = {}) {
+    const seal = await sealer.signEvent({ kind: 13, created_at: 5, tags: sealTags, content: await sealer.nip44Encrypt(MERCHANT, JSON.stringify(inner)) });
+    const once = fakeSigner();
+    return once.signEvent({ kind: 1059, created_at: 5, tags: [['p', MERCHANT]], content: await once.nip44Encrypt(MERCHANT, JSON.stringify(seal)) });
+  }
+  it('takes one that is as NIP-59 says, and nothing looser', async () => {
+    expect(await unwrap(await envelope(), shop)).toEqual(rumor);
+    await expect(unwrap(await envelope({ sealTags: [['p', MERCHANT]] }), shop)).rejects.toThrow('A seal with tags');
+    await expect(unwrap(await envelope({ inner: { ...rumor, sig: 'f'.repeat(128) } }), shop)).rejects.toThrow('A signed message');
+    await expect(unwrap(await envelope({ sealer: fakeSigner() }), shop)).rejects.toThrow('author does not match');
+    await expect(unwrap(await envelope({ inner: { ...rumor, content: 'changed' } }), shop)).rejects.toThrow('id mismatch');
+    const good = await envelope();
+    await expect(unwrap({ ...good, created_at: 6 }, shop)).rejects.toThrow('Bad signature');
+    await expect(unwrap(await (async () => { const s = fakeSigner(); return s.signEvent({ kind: 1059, created_at: 5, tags: [['p', MERCHANT], ['expiration', '9']], content: good.content }); })(), shop)).rejects.toThrow('Expired');
+  });
+});
+
+describe('the independent decoder the capture test relies on', () => {
+  const secret = (n: number) => Buffer.from(n.toString(16).padStart(64, '0'), 'hex');
+  it('agrees with the examples in NIP-44 and BIP-340', () => {
+    // NIP-44's own example (sec1 = 1, sec2 = 2, nonce = 1, plaintext "a").
+    const key = conversationKey(secret(1), getPublicKey(secret(2)));
+    expect(key.toString('hex')).toBe('c41c775356fd92eadc63ff5a0dc1da211b268cbea22316767095b2871ea1412d');
+    const payload = 'AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABee0G5VSK0/9YypIObAtDKfYEAjD35uVkHyB0F4DwrcNaCXlCWZKaArsGrY6M9wnuTMxWfp1RTN9Xga8no+kF5Vsb';
+    expect(open44(payload, key)).toBe('a');
+    expect(() => open44(payload.replace('ee0G', 'ee0H'), key)).toThrow(/MAC/);
+    // BIP-340's test vector 0.
+    const pk = 'F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9', sig = 'E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA821525F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0';
+    expect(schnorrOk(pk, Buffer.alloc(32), sig)).toBe(true);
+    expect(schnorrOk(pk, Buffer.alloc(32, 1), sig)).toBe(false);
+  });
+  it('turns down an envelope with anything wrong in it', async () => {
+    const good = await wrap();
+    expect(openIndependently(good, MERCHANT_SK).rumor.content).toBe('hi');
+    expect(() => openIndependently({ ...good, created_at: good.created_at + 1 }, MERCHANT_SK)).toThrow('bad wrap');
   });
 });

@@ -93,9 +93,12 @@ const expired = (ev: { tags: string[][] }, now: number): boolean => {
 export async function openWrap(wrap: NostrEvent, signer: RemoteSigner, now = Date.now() / 1000): Promise<NostrEvent> {
   if (wrap.kind !== GIFT_WRAP_KIND) throw new UnwrapError('Not a gift wrap');
   if (!looksLikeNip44(wrap.content)) throw new UnwrapError('Not a NIP-44 message');
+  if (!verified(wrap)) throw new UnwrapError('Bad signature');
   if (expired(wrap, now)) throw new UnwrapError('Expired');
   const seal = parseJson(await signer.nip44Decrypt(wrap.pubkey, wrap.content)) as NostrEvent;
   if (seal?.kind !== SEAL_KIND || !Array.isArray(seal.tags) || typeof seal.content !== 'string' || !verifyEvent(seal)) throw new UnwrapError('Bad seal');
+  // NIP-59: "Tags MUST always be empty in a kind:13."
+  if (seal.tags.length) throw new UnwrapError('A seal with tags');
   return seal;
 }
 
@@ -106,6 +109,8 @@ export async function openSeal(seal: NostrEvent, signer: RemoteSigner): Promise<
   const shaped = !!rumor && typeof rumor.kind === 'number' && typeof rumor.created_at === 'number' && typeof rumor.content === 'string'
     && Array.isArray(rumor.tags) && rumor.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === 'string'));
   if (!shaped) throw new UnwrapError('Not an event');
+  // NIP-59: "The inner event MUST always be unsigned."
+  if ((rumor as { sig?: unknown }).sig) throw new UnwrapError('A signed message');
   if (rumor.pubkey !== seal.pubkey) throw new UnwrapError('Rumor author does not match the seal');
   if (getEventHash(rumor) !== rumor.id) throw new UnwrapError('Rumor id mismatch');
   return rumor;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Cart, MAX_QTY, type CartLine } from '../src/lib/market/cart';
-import { sampleProduct } from './helpers/fakes';
+import { MERCHANT, sampleProduct } from './helpers/fakes';
 
 const OTHER = 'b'.repeat(64);
 
@@ -55,6 +55,28 @@ describe('Cart', () => {
     const cart = new Cart(store);
     expect(cart.lines).toEqual([]);
     cart.add(sampleProduct());
-    expect(Object.keys(saved[0]!).sort()).toEqual(['address', 'format', 'image', 'merchant', 'price', 'quantity', 'shipping', 'stock', 'title']);
+    expect(Object.keys(saved[0]!).sort()).toEqual(['address', 'format', 'image', 'merchant', 'price', 'quantity', 'rev', 'shipping', 'stock', 'title']);
+  });
+
+  it('gives each shop’s cart a revision that is new after every change, and survives a reload', () => {
+    let saved: CartLine[] = [];
+    const store = { load: () => saved, save: (l: CartLine[]) => { saved = structuredClone(l); } };
+    const cart = new Cart(store), p = sampleProduct(), q = sampleProduct({ address: 'q' }), other = sampleProduct({ address: 'x', pubkey: OTHER });
+    expect(cart.revision(MERCHANT)).toBe('');
+    const seen: string[] = [];
+    const note = () => { const r = cart.revision(MERCHANT); expect(seen).not.toContain(r); seen.push(r); };
+    cart.add(p); note();
+    cart.add(q); note();
+    expect(new Set(cart.forMerchant(MERCHANT).map((l) => l.rev)).size).toBe(1);
+    cart.setQuantity(p.address, 2); note();
+    cart.remove(q.address); note();
+    cart.add(other);
+    expect(cart.revision(MERCHANT)).toBe(seen.at(-1));
+    expect(new Cart(store).revision(MERCHANT)).toBe(seen.at(-1));
+    // Saved by an older version, without one: it gets one, and keeps it.
+    saved = saved.map(({ rev: _, ...l }) => l as CartLine);
+    const first = new Cart(store).revision(MERCHANT);
+    expect(first).toBeTruthy();
+    expect(new Cart(store).revision(MERCHANT)).toBe(first);
   });
 });

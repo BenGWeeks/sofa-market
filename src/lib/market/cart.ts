@@ -18,6 +18,11 @@ export interface CartLine {
   shipping: ShippingRef[];
   /** null = the listing does not say. */
   stock: number | null;
+  /**
+   * Which version of this shop's cart this is: the same on all its lines, and new after every
+   * change. An order remembers the one it was made from, so the same cart can't be ordered twice.
+   */
+  rev: string;
 }
 
 export const MAX_QTY = 99;
@@ -45,6 +50,18 @@ export class Cart {
   constructor(private readonly store?: CartStore) {
     const loaded = store?.load();
     this.lines = Array.isArray(loaded) ? loaded.filter(isLine).map((l) => ({ ...l, quantity: Math.min(MAX_QTY, l.quantity) })) : [];
+    // Saved by a version that didn't have them.
+    for (const l of this.lines) if (typeof l.rev !== 'string' || !l.rev) this.changed(l.merchant);
+  }
+
+  revision(merchant: string): string {
+    return this.lines.find((l) => l.merchant === merchant)?.rev ?? '';
+  }
+
+  private changed(merchant: string): void {
+    const rev = crypto.randomUUID();
+    for (const l of this.lines) if (l.merchant === merchant) l.rev = rev;
+    this.persist();
   }
 
   /** Most you can buy: the listed stock, if any (pre-orders and unknown stock cap at MAX_QTY). */
@@ -66,10 +83,10 @@ export class Cart {
     } else if (cap > 0) {
       this.lines.push({
         address: p.address, merchant: p.pubkey, title: p.title, image: p.images[0]?.url ?? '', price: p.price,
-        quantity: Math.min(cap, quantity), format: p.format, shipping: p.shipping, stock: p.visibility === 'pre-order' ? null : p.stock,
+        quantity: Math.min(cap, quantity), format: p.format, shipping: p.shipping, stock: p.visibility === 'pre-order' ? null : p.stock, rev: '',
       });
     }
-    this.persist();
+    this.changed(p.pubkey);
     return this.lines.find((l) => l.address === p.address)?.quantity ?? 0;
   }
 
@@ -85,7 +102,7 @@ export class Cart {
     const most = Math.min(Cart.cap(line.stock), Math.floor(quantity));
     if (most <= 0) this.lines = this.lines.filter((l) => l !== line);
     else line.quantity = most;
-    this.persist();
+    this.changed(line.merchant);
   }
 
   remove(address: string): void {

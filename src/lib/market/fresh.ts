@@ -12,13 +12,16 @@ import { believable, type Mailbox } from '../nostr/mailbox';
 import { parseRelays } from '../nostr/relays';
 import { Cart, MAX_QTY, type CartLine } from './cart';
 import { inStock, KIND, parseAddress, type ShippingOption, type ShippingRef } from './model';
-import { isPublicHost, parseProduct, parseProfile, parseShippingOption } from './parse';
+import { clean, isPublicHost, parseProduct, parseProfile, parseShippingOption } from './parse';
 import { lightningOf, paymentPreference, pickApp, recommendedAddresses, routeFor, type Preferences, type Route } from './preferences';
 import { formatListed } from './price';
 
 export interface CheckoutOption extends ShippingOption {
-  /** Ways the final cost or availability may differ that this TV can't work out. */
-  caveats: string[];
+  /**
+   * Limits and charges this TV can't check or add up. With any of them the listed price isn't an
+   * offer to agree to: the order goes out, and payment waits for the shop's own figure.
+   */
+  unsure: string[];
 }
 
 export interface Checkup {
@@ -26,8 +29,12 @@ export interface Checkup {
   lines: CartLine[];
   /** What is different from the cart, in words. */
   changes: string[];
-  /** Why this can't be ordered; empty = it can. */
+  /** Why this can't be ordered from here; empty = it can. Says nothing about the shop's own app (`route`), which always comes first. */
   blockers: string[];
+  /** One of them is about the shop itself: it can't take a direct order, so its marketplace's website may be offered. */
+  shopCant: boolean;
+  /** Lines whose listing doesn't say whether they are posted or digital, though it names a way to ship. The buyer is asked. */
+  unstated: string[];
   /** Shipping options that cover everything in the cart that has to be delivered. */
   options: CheckoutOption[];
   shopName: string;
@@ -59,20 +66,30 @@ function newestByAddress(events: NostrEvent[]): Map<string, NostrEvent> {
 const deleted = (ev: NostrEvent, deletions: NostrEvent[]): boolean => deletions.some((d) => d.kind === KIND.DELETION && d.pubkey === ev.pubkey
   && d.tags.some((t) => (t[0] === 'e' && t[1] === ev.id) || (t[0] === 'a' && t[1] === addressOf(ev) && d.created_at >= ev.created_at)));
 
-/** The spec: missing type = digital. Sellers do leave it out, so anything with a shipping option counts as physical. */
-export function formatOf(ev: NostrEvent): 'physical' | 'digital' {
+/** The spec: no type = digital. 'unstated' if such a listing names a way to ship all the same: then nobody has to guess, the buyer can say. */
+export function formatOf(ev: NostrEvent): 'physical' | 'digital' | 'unstated' {
   const said = (ev.tags.find((t) => t[0] === 'type') ?? []).slice(1).map((v) => String(v).toLowerCase());
   if (said.includes('physical')) return 'physical';
   if (said.includes('digital')) return 'digital';
-  return ev.tags.some((t) => t[0] === 'shipping_option') ? 'physical' : 'digital';
+  return ev.tags.some((t) => t[0] === 'shipping_option') ? 'unstated' : 'digital';
 }
 
-const COSTS_MORE: Record<string, string> = { 'price-weight': 'weight', 'price-volume': 'size', 'price-distance': 'distance' };
-function caveatsOf(ev: NostrEvent): string[] {
-  const by = Object.keys(COSTS_MORE).filter((k) => ev.tags.some((t) => t[0] === k)).map((k) => COSTS_MORE[k]!);
-  const regions = ev.tags.filter((t) => t[0] === 'region').flatMap((t) => t.slice(1)).filter((r) => /^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(r));
+/**
+ * The spec: "Validate package constraints before offering options." Listings hardly ever say what
+ * a parcel weighs or measures, and how far it goes is for the shop to know, so none of these can
+ * be worked out here.
+ */
+const LIMITS: [RegExp, string][] = [
+  [/^weight-(min|max)$/, 'It has a weight limit.'],
+  [/^dim-(min|max)$/, 'It has a size limit.'],
+  [/^price-weight$/, 'The price also depends on the weight.'],
+  [/^price-volume$/, 'The price also depends on the size.'],
+  [/^price-distance$/, 'The price also depends on the distance.'],
+];
+export function unsureOf(ev: NostrEvent): string[] {
+  const regions = ev.tags.filter((t) => t[0] === 'region').flatMap((t) => t.slice(1)).map((r) => clean(r, 12)).filter(Boolean);
   return [
-    ...(by.length ? [`The shop also charges by ${by.join(' and ')}, so it may ask for more.`] : []),
+    ...LIMITS.filter(([name]) => ev.tags.some((t) => name.test(t[0] ?? ''))).map(([, text]) => text),
     ...(regions.length ? [`Only for ${regions.slice(0, 8).join(', ')}${regions.length > 8 ? '…' : ''}.`] : []),
   ];
 }
@@ -92,10 +109,12 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   ]);
 
   const blockers: string[] = [], changes: string[] = [];
+  let shopCant = false;
+  const notFrom = (shop: string) => { blockers.push(shop); shopCant = true; };
   const newest = newestByAddress(listings.events.filter((e) => e.kind === KIND.PRODUCT && e.pubkey === merchant));
 
   // --- what is for sale ---
-  const lines: CartLine[] = [];
+  const lines: CartLine[] = [], unstated: string[] = [];
   const refs = new Map<string, ShippingRef[]>();
   for (const line of cart) {
     const ev = newest.get(line.address);
@@ -104,13 +123,15 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
     if (!ev || !p) { changes.push(`“${line.title}” is no longer listed by the shop.`); continue; }
     if (!inStock(p)) { changes.push(`“${p.title}” is sold out.`); continue; }
     if (p.hasOptions) { blockers.push(`“${p.title}” comes in several options, each listed on its own. Remove it and pick the one you want.`); continue; }
-    if (ev.tags.find((t) => t[0] === 'price')?.[3]) { blockers.push(`“${p.title}” is a subscription, which can’t be ordered from this TV.`); continue; }
+    if (ev.tags.find((t) => t[0] === 'price')?.[3]) { notFrom(`“${p.title}” is a subscription, which can’t be ordered from this TV.`); continue; }
     const stock = p.visibility === 'pre-order' ? null : p.stock;
     const quantity = Math.min(line.quantity, stock === null ? MAX_QTY : Cart.cap(stock));
     if (quantity < line.quantity) changes.push(`“${p.title}”: only ${quantity} left.`);
     if (p.price.amount !== line.price.amount || p.price.currency !== line.price.currency) changes.push(`“${p.title}” now costs ${formatListed(p.price)} (it was ${formatListed(line.price)}).`);
     refs.set(line.address, p.shipping);
-    lines.push({ ...line, title: p.title, image: p.images[0]?.url ?? '', price: p.price, quantity, stock, format: formatOf(ev), shipping: [] });
+    const format = formatOf(ev);
+    if (format === 'unstated') unstated.push(line.address);
+    lines.push({ ...line, title: p.title, image: p.images[0]?.url ?? '', price: p.price, quantity, stock, format: format === 'digital' ? 'digital' : 'physical', shipping: [] });
   }
   if (!lines.length && !blockers.length) blockers.push('Nothing in your cart from this shop can be bought any more.');
 
@@ -133,16 +154,19 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   const options = common.flatMap((c): CheckoutOption[] => {
     const ev = shippingEvents.get(c);
     const o = ev ? parseShippingOption(ev) : null;
-    return ev && o ? [{ ...o, caveats: caveatsOf(ev) }] : [];
+    return ev && o ? [{ ...o, unsure: unsureOf(ev) }] : [];
   });
-  if (physical.length && !options.length && !blockers.length) {
+  // What might be digital after all isn't held up by this: buildDraft asks for an option if it is to be posted.
+  if (physical.some((l) => !unstated.includes(l.address)) && !options.length && !blockers.length) {
     const unread = [collections, shipping].some((a) => a && !believable(a));
-    blockers.push(unread ? 'Couldn’t read the shop’s shipping options just now. Try again in a moment.' : 'This shop lists no shipping option that covers everything in your cart, so it can’t be ordered from here.');
+    if (unread) blockers.push('Couldn’t read the shop’s shipping options just now. Try again in a moment.');
+    else notFrom('This shop lists no shipping option that covers everything in your cart, so it can’t be ordered from here.');
   }
 
   // --- the shop: where it gets messages, how it wants to be paid ---
   const inbox = inboxFrom(shop, merchant);
-  if (inbox.state !== 'ok') blockers.push(SHOP_INBOX_PROBLEM[inbox.state]);
+  if (inbox.state === 'unreadable') blockers.push(SHOP_INBOX_PROBLEM.unreadable);
+  else if (inbox.state !== 'ok') notFrom(SHOP_INBOX_PROBLEM[inbox.state]);
   const profile = shop.events.filter((e) => e.kind === KIND.PROFILE && e.pubkey === merchant).sort((a, b) => b.created_at - a.created_at)[0];
   if (!believable(shop) && inbox.state !== 'unreadable') blockers.push('Couldn’t read how this shop wants to be paid: too few relays answered. Try again in a moment.');
   const recommended = recommendedAddresses(shop.events, merchant);
@@ -156,9 +180,9 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   }
   const preferences: Preferences = { payment: paymentPreference(profile), lightning: lightningOf(profile), app: pickApp(recommended, handlers, lines.map((l) => l.address), merchant) };
   const route = routeFor(preferences);
-  if (route.kind === 'unsupported') blockers.push(route.reason);
+  if (route.kind === 'unsupported') notFrom(route.reason);
 
-  return { lines, changes, blockers, options, shopName: (profile ? parseProfile(profile)?.name : '') || '', preferences, route, inbox: inbox.state === 'ok' ? inbox.relays : [] };
+  return { lines, changes, blockers, shopCant, unstated, options, shopName: (profile ? parseProfile(profile)?.name : '') || '', preferences, route, inbox: inbox.state === 'ok' ? inbox.relays : [] };
 }
 
 /** Just the shop's payment wishes, read again right before paying its lightning address. */
@@ -166,4 +190,10 @@ export async function freshPreferences(merchant: string, deps: FreshDeps): Promi
   const a = await deps.mailbox.ask([...new Set([...deps.relays, ...deps.directories])], [{ kinds: [KIND.PROFILE], authors: [merchant] }]);
   const profile = a.events.filter((e) => e.kind === KIND.PROFILE && e.pubkey === merchant).sort((x, y) => y.created_at - x.created_at)[0];
   return profile ? { payment: paymentPreference(profile), lightning: lightningOf(profile) } : null;
+}
+
+/** The lines with the buyer's answer about the unstated ones filled in. null: not answered yet. */
+export function linesAs(c: Pick<Checkup, 'lines' | 'unstated'>, posted: boolean | null): CartLine[] | null {
+  if (!c.unstated.length) return c.lines;
+  return posted === null ? null : c.lines.map((l) => (c.unstated.includes(l.address) ? { ...l, format: posted ? 'physical' as const : 'digital' as const } : l));
 }

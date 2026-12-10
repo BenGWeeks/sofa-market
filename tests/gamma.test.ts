@@ -1,6 +1,6 @@
 /** Every message of the Gamma spec's section 4, tag by tag: what we send, and what we read. */
 import { describe, expect, it } from 'vitest';
-import { cancelMessage, generalMessage, orderMessage, parseMessage, paymentRequestMessage, receiptMessage, redact, statusLabel } from '../src/lib/market/gamma';
+import { cancelMessage, fromShop, generalMessage, MAX_AHEAD_S, MAX_BEFORE_S, orderMessage, paidMessage, parseMessage, paymentRequestMessage, receiptMessage, redact, statusLabel } from '../src/lib/market/gamma';
 import { emptyDelivery, type OrderDraft } from '../src/lib/market/order';
 import { createRumor } from '../src/lib/nostr/giftwrap';
 import { MERCHANT } from './helpers/fakes';
@@ -9,8 +9,8 @@ import { chat, paymentRequest, shippingUpdate, statusUpdate } from './helpers/sh
 const BUYER = 'a'.repeat(64), ORDER = 'order-1', AT = 1_765_000_000;
 const A = `30402:${MERCHANT}:mug`, B = `30402:${MERCHANT}:a:b`, SHIP = `30406:${MERCHANT}:post`;
 const draft = (over: Partial<OrderDraft> = {}): OrderDraft => ({
-  orderId: ORDER, merchant: MERCHANT, buyer: BUYER, physical: true, createdAt: AT, note: 'Blue, please', subtotalSats: 3000, shippingSats: 500, totalSats: 3500,
-  lines: [{ address: A, title: 'Mug', quantity: 2, unitSats: 1000, format: 'physical', listed: { amount: 1000, currency: 'SATS' }, shippingSats: 0 }, { address: B, title: 'Cup', quantity: 1, unitSats: 1000, format: 'physical', listed: { amount: 1000, currency: 'SATS' }, shippingSats: 0 }],
+  orderId: ORDER, merchant: MERCHANT, buyer: BUYER, physical: true, createdAt: AT, note: 'Blue, please', subtotalSats: 3000, shippingSats: 500, totalSats: 3500, quote: false,
+  lines: [{ address: A, title: 'Mug', quantity: 2, sats: 2000, format: 'physical', listed: { amount: 1000, currency: 'SATS' }, shippingSats: 0 }, { address: B, title: 'Cup', quantity: 1, sats: 1000, format: 'physical', listed: { amount: 1000, currency: 'SATS' }, shippingSats: 0 }],
   shipping: { coord: SHIP, title: 'Post', sats: 500 },
   delivery: { ...emptyDelivery(), name: 'Test Buyer', street: '1 Test Street', city: 'Testville', postcode: 'TE1 1ST', country: 'GB', email: 'buyer@example.com', phone: '+44 20 0000 0000' },
   ...over,
@@ -37,6 +37,7 @@ describe('1. order (kind 16, type 1), buyer to shop', () => {
   });
   it('the preview hides personal details and keeps everything else', () => {
     const shown = JSON.stringify(redact(orderMessage(draft())));
+    expect(shown).not.toContain('Blue, please'); // a note can have a phone number in it
     for (const s of ['Test Buyer', 'Testville', 'buyer@example.com', '+44']) expect(shown).not.toContain(s);
     expect(shown).toContain(A);
   });
@@ -49,9 +50,9 @@ describe('2. payment request (kind 16, type 2)', () => {
     expect(read(t, MERCHANT)).toMatchObject({ type: 'payment-request', from: MERCHANT, to: BUYER, orderId: ORDER, amountSats: 3500, expiresAt: AT + 600, note: 'Thank you!', payments: [{ medium: 'lightning', reference: 'lnbc1' }, { medium: 'bitcoin', reference: 'bc1q' }, { medium: 'ecash', reference: 'creqA' }] });
   });
   it('buyer to shop (“automatic processing”): exactly the spec’s tags', () => {
-    const m = paymentRequestMessage({ shop: MERCHANT, orderId: ORDER, amountSats: 3500, invoice: 'lnbc1', at: AT });
-    expect(m).toEqual({ kind: 16, created_at: AT, content: '', tags: [['p', MERCHANT], ['subject', 'order-payment'], ['type', '2'], ['order', ORDER], ['amount', '3500'], ['payment', 'lightning', 'lnbc1']] });
-    expect(read(m, BUYER)).toMatchObject({ type: 'payment-request', amountSats: 3500, expiresAt: null });
+    const m = paymentRequestMessage({ shop: MERCHANT, orderId: ORDER, amountSats: 3500, invoice: 'lnbc1', expiresAt: AT + 600, at: AT });
+    expect(m).toEqual({ kind: 16, created_at: AT, content: '', tags: [['p', MERCHANT], ['subject', 'order-payment'], ['type', '2'], ['order', ORDER], ['amount', '3500'], ['payment', 'lightning', 'lnbc1'], ['expiration', String(AT + 600)]] });
+    expect(read(m, BUYER)).toMatchObject({ type: 'payment-request', amountSats: 3500, expiresAt: AT + 600 });
   });
 });
 
@@ -64,7 +65,7 @@ describe('3. status (kind 16, type 3)', () => {
       expect(m).toMatchObject({ type: 'status', status, orderId: ORDER });
       expect(statusLabel(status as 'pending')).not.toBe('');
     }
-    expect(read(statusUpdate({ order: ORDER, to: BUYER, at: AT, status: 'paid?' }), MERCHANT)).toMatchObject({ type: 'status', status: null });
+    expect(read(statusUpdate({ order: ORDER, to: BUYER, at: AT, status: 'paid?' }), MERCHANT)).toBeNull();
   });
   it('buyer to shop: cancelling, with exactly the spec’s tags', () => {
     const m = cancelMessage({ shop: MERCHANT, orderId: ORDER, at: AT });
@@ -98,10 +99,10 @@ describe('6. receipt (kind 17), buyer to shop', () => {
     expect(m).toEqual({ kind: 17, created_at: AT, content: '', tags: [['p', MERCHANT], ['subject', 'order-receipt'], ['order', ORDER], ['payment', 'lightning', 'lnbc1', 'f'.repeat(64)], ['amount', '3500']] });
     expect(read(m, BUYER)).toMatchObject({ type: 'receipt', amountSats: 3500, payments: [{ medium: 'lightning', reference: 'lnbc1', proof: 'f'.repeat(64) }] });
   });
-  it('never makes up a proof', () => {
-    const m = receiptMessage({ shop: MERCHANT, orderId: ORDER, amountSats: 3500, invoice: 'lnbc1', preimage: '', at: AT });
-    expect(m.tags).toContainEqual(['payment', 'lightning', 'lnbc1', '']);
-    expect(m.content).toMatch(/has been paid/);
+  it('without a proof it isn’t a receipt, but an ordinary message that says so', () => {
+    const m = paidMessage({ shop: MERCHANT, orderId: ORDER, amountSats: 3500, paymentHash: 'e'.repeat(64), at: AT });
+    expect(m).toMatchObject({ kind: 14, tags: [['p', MERCHANT], ['subject', ORDER]] });
+    expect(m.content).toMatch(/3500 sats, payment hash e{64}\. I have no proof/);
   });
 });
 
@@ -113,7 +114,34 @@ describe('what is not a message of the spec’s', () => {
       { ...order, kind: 1 }, swap('type', 'order'), swap('type', '9'), swap('amount', '1e9'), swap('amount', '-5'), swap('item', A, '0'), swap('item', 'mug', '1'), swap('p', 'shop'),
       { ...order, tags: order.tags.filter((t) => t[0] !== 'order') },
       paymentRequest({ order: ORDER, to: BUYER, at: AT, sats: 0 }),
+      // Required by the spec, or only meaningful once.
+      { ...order, tags: order.tags.filter((t) => t[0] !== 'subject') }, swap('subject', ' '),
+      ...['p', 'order', 'type', 'amount', 'subject'].map((name) => ({ ...order, tags: [...order.tags, order.tags.find((t) => t[0] === name)!] })),
+      ...['soon', '', '0', '-5'].map((at) => { const r = paymentRequest({ order: ORDER, to: BUYER, at: AT, sats: 5 }); return { ...r, tags: [...r.tags, ['expiration', at]] }; }),
       { ...receiptMessage({ shop: MERCHANT, orderId: ORDER, amountSats: 1, invoice: 'x', preimage: '', at: AT }), tags: [['p', MERCHANT], ['order', ORDER], ['amount', '1']] },
     ]) expect(read(bad, BUYER)).toBeNull();
+  });
+});
+
+describe('what a shop may say about an order', () => {
+  const placed = { orderId: ORDER, merchant: MERCHANT, buyer: BUYER, createdAt: AT };
+  const ok = (t: Parameters<typeof createRumor>[0], from = MERCHANT, now = AT + 60) => fromShop(read(t, from)!, placed, now);
+  const status = { order: ORDER, to: BUYER, at: AT + 30, status: 'confirmed' };
+  it('only the shop, to this buyer, about this order by name', () => {
+    expect(ok(statusUpdate(status))).toBe(true);
+    expect(ok(chat({ order: ORDER, to: BUYER, at: AT + 30 }))).toBe(true);
+    expect(ok(statusUpdate(status), BUYER)).toBe(false);
+    expect(ok(statusUpdate({ ...status, to: 'b'.repeat(64) }))).toBe(false);
+    expect(ok(statusUpdate({ ...status, order: 'order-2' }))).toBe(false);
+    expect(ok(chat({ order: '', to: BUYER, at: AT + 30 }))).toBe(false); // names no order
+  });
+  it('nothing that only a buyer sends', () => {
+    expect(ok({ ...orderMessage(draft()), tags: orderMessage(draft()).tags.map((t) => (t[0] === 'p' ? ['p', BUYER] : t)) })).toBe(false);
+    expect(ok(receiptMessage({ shop: BUYER, orderId: ORDER, amountSats: 1, invoice: 'x', preimage: 'f'.repeat(64), at: AT }))).toBe(false);
+  });
+  it('not expired, not from the future, not from long before the order', () => {
+    expect(ok(paymentRequest({ order: ORDER, to: BUYER, at: AT, sats: 5, expiration: AT + 60 }))).toBe(false);
+    expect(ok(paymentRequest({ order: ORDER, to: BUYER, at: AT, sats: 5, expiration: AT + 61 }))).toBe(true);
+    for (const [at, good] of [[AT + 60 + MAX_AHEAD_S, true], [AT + 61 + MAX_AHEAD_S, false], [AT - MAX_BEFORE_S, true], [AT - MAX_BEFORE_S - 1, false]] as const) expect(ok(statusUpdate({ ...status, at })), String(at - AT)).toBe(good);
   });
 });

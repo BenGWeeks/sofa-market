@@ -181,7 +181,7 @@ describe('checkout with a saved address', () => {
     if (r.kind !== 'filled') throw new Error('expected a filled form');
     const history = new OrderHistory();
     const draft = buildDraft({ orderId: 'o2', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, ratesAt: 1, delivery: r.delivery, now: 1 });
-    history.add(recordFromDraft(draft, 'live', 'shop-request'));
+    history.add(recordFromDraft(draft, 'live', 'shop-request', 'rev-1'));
     const stored = JSON.stringify(history.records);
     for (const s of PLAINTEXT) expect(stored).not.toContain(s);
     expect(() => history.add({ ...history.records[0]!, address: r.delivery } as never)).toThrow(/must not store address/);

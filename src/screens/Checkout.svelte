@@ -13,9 +13,11 @@
   import { app, PREVIEW_BUYER } from '../lib/app.svelte';
   import { addressSummary, MAX_NICKNAME, unlockForCheckout, type SavedAddress } from '../lib/market/addresses';
   import { coversCountry, isCountry } from '../lib/market/countries';
-  import type { Checkup, CheckoutOption } from '../lib/market/fresh';
+  import { linesAs, type Checkup, type CheckoutOption } from '../lib/market/fresh';
   import { orderMessage, redact } from '../lib/market/gamma';
-  import { emptyDelivery, needsDelivery, type Delivery, type OrderDraft } from '../lib/market/order';
+  import { emptyDelivery, MAX_RATE_AGE_S, needsDelivery, type Delivery, type OrderDraft } from '../lib/market/order';
+  import { marketplaceOf, MARKETPLACES } from '../lib/market/phone';
+  import type { Product } from '../lib/market/model';
   import type { OrderForm, RatesNow } from '../lib/market/orders';
   import { LUD16_PAYMENT, paysFor } from '../lib/market/preferences';
   import { formatListed } from '../lib/market/price';
@@ -30,7 +32,10 @@
   let checkup = $state.raw<Checkup | null>(null);
   let rates = $state.raw<RatesNow>({ rates: app.rates, at: app.ratesAt });
   let problem = $state('');
-  const lines = $derived(checkup?.lines ?? []);
+  /** For listings that don't say whether they are posted: the buyer's answer. */
+  let posted = $state<boolean | null>(null);
+  const unstated = $derived(checkup?.lines.filter((l) => checkup!.unstated.includes(l.address)) ?? []);
+  const lines = $derived(checkup ? linesAs(checkup, posted) ?? [] : []);
   const physical = $derived(needsDelivery(lines));
   let shipping = $state<string | null>(null);
   const chosen = $derived(checkup?.options.find((o) => o.coord === shipping) ?? null);
@@ -40,7 +45,10 @@
   let note = $state('');
   let step = $state<'details' | 'review'>('details');
   let busy = $state(false);
-  const orderId = crypto.randomUUID();
+  /** The same one if this very cart was being checked out before (a restart, say), so it can't become two orders. */
+  let orderId = $state('');
+  /** Only for a shop that can't take a direct order: its listing, if a marketplace's website has it. */
+  let elsewhere = $state.raw<Product | null>(null);
 
   // Saved addresses: unlocked copies live only here, and only until the screen closes.
   const savedCount = $derived((app.addressTick, app.userPubkey && app.signer ? app.addresses.count(app.userPubkey) : 0));
@@ -59,8 +67,10 @@
   async function load() {
     loading = true;
     problem = '';
+    elsewhere = null;
     try {
       if (!cart.length) return;
+      orderId = app.orders.intend(merchant, cart);
       const [c] = await Promise.all([
         app.orders.checkUp(merchant, cart),
         // Say now, not after all the typing, if the shop could never answer this account.
@@ -68,6 +78,10 @@
       ]);
       if (closed) return;
       take(c);
+      if (c.shopCant && c.route.kind !== 'app') {
+        const p = await app.catalog.product(cart[0]!.address).catch(() => null);
+        if (p && marketplaceOf(p)) elsewhere = p;
+      }
       rates = await app.orders.ratesFor([...c.lines, ...c.options]).catch((e: Error) => { problem ||= e.message; return rates; });
     } catch (e) {
       problem = (e as Error).message;
@@ -76,17 +90,23 @@
     }
   }
   onMount(load);
+  // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
+  const keepFresh = setInterval(() => {
+    if (!checkup || busy) return;
+    const priced = [...checkup.lines, ...checkup.options], old = Date.now() / 1000 - rates.at > MAX_RATE_AGE_S;
+    void app.orders.ratesFor(priced).then((r) => { if (!closed && !busy && (old || r.at !== rates.at)) rates = r; }, () => {});
+  }, 15_000);
   // Forget the delivery details (and any unlocked saved addresses) as soon as checkout closes.
-  onDestroy(() => { closed = true; delivery = emptyDelivery(); note = ''; choices = []; nickname = ''; saveIt = false; });
+  onDestroy(() => { closed = true; clearInterval(keepFresh); delivery = emptyDelivery(); note = ''; choices = []; nickname = ''; saveIt = false; });
 
   const blockers = $derived([...(checkup?.blockers ?? []), ...(problem ? [problem] : [])]);
   const appFirst = $derived(checkup?.route.kind === 'app' && !orHere ? checkup.route : null);
-  const form = $derived<OrderForm>({ orderId, merchant, shipping, delivery, note });
+  const form = $derived<OrderForm>({ orderId, merchant, shipping, delivery, note, posted: unstated.length ? posted : null });
   const draft = $derived.by((): { ok: OrderDraft } | { error: string } => {
     if (!checkup) return { error: '' };
     try { return { ok: app.orders.draft(form, checkup, rates, app.userPubkey || PREVIEW_BUYER) }; } catch (e) { return { error: (e as Error).message }; }
   });
-  const pays = $derived(checkup ? paysFor(checkup.preferences) : 'shop-request');
+  const pays = $derived(checkup && !('ok' in draft && draft.ok.quote) ? paysFor(checkup.preferences) : 'shop-request');
 
   const coverNote = (o: CheckoutOption): string => {
     if (!o.countries.length) return 'The shop doesn’t say which countries this covers.';
@@ -95,6 +115,9 @@
     const to = delivery.country.trim().toUpperCase();
     return covers === 'no' ? `Doesn’t deliver to ${to}` : covers === 'unknown' ? `This TV can’t tell whether the shop delivers to ${to}.` : '';
   };
+
+  /** This TV can't promise this price, or that the shop delivers there. */
+  const isQuote = (o: CheckoutOption): boolean => o.unsure.length > 0 || !o.countries.length || (isCountry(delivery.country) && coversCountry(o.countries, delivery.country) === 'unknown');
 
   type Field = { key: keyof Delivery; label: string; hint?: string; optional?: boolean };
   const parcel: Field[] = [
@@ -190,7 +213,7 @@
   function showMessage(d: OrderDraft) {
     app.router.openDialog({
       kind: 'preview', title: 'The order message',
-      body: 'Your phone locks it so only the shop can open it, then it goes into the shop’s inbox. A second copy, locked to you, goes into your own inbox. Your details are hidden here.',
+      body: 'Your phone locks it so only the shop can open it, then it goes into the shop’s inbox. A second copy, locked to you, goes into your own inbox. Your details and your note are hidden here.',
       json: asJson([redact(orderMessage(d))]),
     });
   }
@@ -230,7 +253,7 @@
       if (!app.signer) { app.router.openDialog({ kind: 'pair' }); return; }
       app.router.openDialog({
         kind: 'confirm', danger: true, title: 'Place a real order?',
-        body: `This sends a real order for ${app.satsWithFiat(d.totalSats)} straight to the shop. Your phone will ask you to approve it, up to four times.\nYou pay later, with your phone wallet. The TV never pays anything itself.`,
+        body: `This sends a real order for ${d.quote ? 'at least ' : ''}${app.satsWithFiat(d.totalSats)} straight to the shop. Your phone will ask you to approve it, up to four times.\nYou pay later, with your phone wallet. The TV never pays anything itself.`,
         confirmLabel: 'Place real order', onConfirm: () => send(d),
       });
     } else void send(d);
@@ -245,6 +268,26 @@
 
   {#if loading}<Loading />
   {:else if !cart.length}<p class="empty">Nothing in the cart for this shop.</p>
+  {:else if appFirst}
+    <!-- Before any of our own checks: the shop wants its orders there, whatever this TV could or couldn't do. -->
+    <div class="cols qr">
+      {#if appFirst.app.link}<QrCode text={appFirst.app.link} size="32rem" />{/if}
+      <div class="stack">
+        <h2>This shop takes orders in {appFirst.app.name}</h2>
+        {#if appFirst.app.host}
+          <p>This leaves Sofa Market: point your phone’s camera at the code to order on that website, {appFirst.app.host}.</p>
+        {:else if appFirst.app.link}
+          <p>This leaves Sofa Market: scan the code with {appFirst.app.phone === 'ios' ? 'an iPhone or iPad' : 'an Android phone'} that has the app.</p>
+        {:else}
+          <p>The app doesn’t give a link this TV can show. Look for the shop in {appFirst.app.name} on your phone or computer.</p>
+        {/if}
+        <p class="muted">The shop chose this app itself. Nothing has been sent from this TV, and your cart is still here.</p>
+        <div class="row">
+          {#if appFirst.orHere && !blockers.length}<button class="btn" data-focusable data-key="or-here" onclick={() => (orHere = true)}>Order from this TV instead</button>{/if}
+          <button class="btn" data-focusable data-autofocus data-key="back-cart" onclick={() => app.router.tabTo({ name: 'cart' })}>Back to the cart</button>
+        </div>
+      </div>
+    </div>
   {:else if blockers.length}
     <div class="panel stack">
       <h2>This can’t be ordered from here right now</h2>
@@ -254,31 +297,32 @@
       <div class="row">
         <button class="btn primary" data-focusable data-autofocus data-key="recheck" onclick={load}>Try again</button>
         <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: merchant })}>Visit the shop</button>
+        {#if elsewhere}<button class="btn" data-focusable data-key="leave" onclick={() => app.openOnPhone(elsewhere!)}>Leave for {MARKETPLACES[marketplaceOf(elsewhere)!].label}’s website</button>{/if}
       </div>
-    </div>
-  {:else if appFirst}
-    <div class="cols qr">
-      <QrCode text={appFirst.app.link} size="32rem" />
-      <div class="stack">
-        <h2>This shop takes orders in {appFirst.app.name}</h2>
-        <p>Point your phone’s camera at the code to order there{appFirst.app.host ? `, at ${appFirst.app.host}` : ', in the app on your phone'}.</p>
-        <p class="muted">The shop chose this app itself. Nothing has been sent from this TV, and your cart is still here.</p>
-        <div class="row">
-          {#if appFirst.orHere}<button class="btn" data-focusable data-key="or-here" onclick={() => (orHere = true)}>Order from this TV instead</button>{/if}
-          <button class="btn" data-focusable data-autofocus data-key="back-cart" onclick={() => app.router.tabTo({ name: 'cart' })}>Back to the cart</button>
-        </div>
-      </div>
+      {#if elsewhere}<p class="small muted">That opens on your phone. An order made there goes through {MARKETPLACES[marketplaceOf(elsewhere)!].label}, not straight from this TV to the shop.</p>{/if}
     </div>
   {:else if step === 'details'}
     <div class="cols">
       <div class="stack">
+        {#if unstated.length}
+          <h2>Is it something to be posted?</h2>
+          <p class="muted">The shop doesn’t say for {unstated.map((l) => `“${l.title}”`).join(', ')}. It only needs your address if it has to post something.</p>
+          <div class="row">
+            <button class="opt" class:on={posted === true} data-focusable data-autofocus data-key="posted" onclick={() => (posted = true)}><span>Yes, post it to me</span></button>
+            <button class="opt" class:on={posted === false} data-focusable data-key="digital" onclick={() => (posted = false)}><span>No, it’s digital</span></button>
+          </div>
+        {/if}
+        {#if unstated.length && posted === null}
+          <p class="small muted">Nothing about you is asked or sent before you choose.</p>
+        {:else}
         {#if physical}
           <h2>Shipping</h2>
           {#each checkup?.options ?? [] as o (o.coord)}
             <button class="opt" class:on={chosen?.coord === o.coord} data-focusable data-key="ship-{o.coord}" onclick={() => (shipping = o.coord)}>
-              <span>{[o.title, o.duration].filter(Boolean).join(' · ')}</span><span class="price">{formatListed(o.price)}</span>
+              <span>{[o.title, o.duration].filter(Boolean).join(' · ')}</span><span class="price">{isQuote(o) ? 'from ' : ''}{formatListed(o.price)}</span>
             </button>
-            {#each [coverNote(o), ...o.caveats].filter(Boolean) as c (c)}<p class="small muted">{c}</p>{/each}
+            {#each [coverNote(o), ...o.unsure].filter(Boolean) as c (c)}<p class="small muted">{c}</p>{/each}
+            {#if isQuote(o)}<p class="small muted">So the shop has to say what delivery costs. You pay nothing until you’ve agreed to its price.</p>{/if}
           {/each}
 
           <h2>Deliver to</h2>
@@ -318,15 +362,16 @@
           {#if saveIt}<p class="small muted">Your phone encrypts it to your own Nostr key; only that locked copy stays on this TV. You’ll be asked to confirm.</p>{/if}
         {/if}
         <button class="field" data-focusable data-key="note" onclick={editNote}><span class="small muted">Note for the shop (optional)</span><span class="val">{note || '—'}</span></button>
+        {/if}
       </div>
       <aside class="panel stack">
         <h2>Summary</h2>
         {#each checkup?.changes ?? [] as c (c)}<p class="warn">{c}</p>{/each}
-        {#each lines as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
+        {#each checkup?.lines ?? [] as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         {#if 'ok' in draft}
           <p>Items <span class="price">{draft.ok.subtotalSats.toLocaleString('en')} sats</span></p>
-          {#if physical}<p>Shipping <span class="price">{draft.ok.shippingSats.toLocaleString('en')} sats</span></p>{/if}
-          <p class="total">Total <span class="price">{app.satsWithFiat(draft.ok.totalSats)}</span></p>
+          {#if physical}<p>Shipping <span class="price">{draft.ok.quote ? 'from ' : ''}{draft.ok.shippingSats.toLocaleString('en')} sats</span></p>{/if}
+          <p class="total">{draft.ok.quote ? 'At least' : 'Total'} <span class="price">{app.satsWithFiat(draft.ok.totalSats)}</span></p>
           <button class="btn primary" data-focusable data-key="review" disabled={saving} onclick={toReview}>{saving ? 'Saving on your phone…' : 'Review order'}</button>
         {:else}<p class="warn">{draft.error}</p>{/if}
       </aside>
@@ -337,18 +382,19 @@
       <div class="panel stack">
         <h2>Review</h2>
         {#each checkup?.changes ?? [] as c (c)}<p class="warn">{c}</p>{/each}
-        {#each d.lines as l (l.address)}<p>{l.quantity} × {l.title} · <span class="price">{(l.unitSats * l.quantity).toLocaleString('en')} sats</span></p>{/each}
-        {#if d.shipping}<p>Shipping: {d.shipping.title} · <span class="price">{d.shippingSats.toLocaleString('en')} sats</span></p>{/if}
-        <p class="total">Total <span class="price">{app.satsWithFiat(d.totalSats)}</span></p>
+        {#each d.lines as l (l.address)}<p>{l.quantity} × {l.title} · <span class="price">{l.sats.toLocaleString('en')} sats</span></p>{/each}
+        {#if d.shipping}<p>Shipping: {d.shipping.title} · <span class="price">{d.quote ? 'from ' : ''}{d.shippingSats.toLocaleString('en')} sats</span></p>{/if}
+        <p class="total">{d.quote ? 'At least' : 'Total'} <span class="price">{app.satsWithFiat(d.totalSats)}</span></p>
+        {#if d.quote}<p>The shop has the last word on the delivery cost. You’ll be asked before you pay a different amount.</p>{/if}
         <p>{d.physical ? `Delivering to ${d.delivery.name}, ${d.delivery.city}, ${d.delivery.country}` : `Sent to ${d.delivery.email}`}</p>
-        <h3>Who gets what</h3>
-        <p class="small muted">The shop gets this order and {d.physical ? 'your delivery details' : 'your email address'}, straight from this TV. Nobody else can read them.</p>
-        <p class="small muted">The relays that carry it see that this shop received a message, and this TV’s internet address. They aren’t told what it says or who sent it.</p>
-        <p class="small muted">{pays === 'lightning-address' ? 'The shop’s payment provider sees the amount. It doesn’t see what you bought or where it goes.' : 'The shop’s payment provider sees the amount when you pay.'}</p>
+        <h3>Who can see what</h3>
+        <p class="small muted">This order and {d.physical ? 'your delivery details' : 'your email address'} are private between you and the shop. They go straight to the shop, and not through a marketplace. Only your own phone also sees them, to lock them.</p>
+        <p class="small muted">Relays still see some facts: that this shop got a message and that you did (it’s your copy), when and how big, and this TV’s internet address. They can also see which listings, shop and account this TV looks up.</p>
+        <p class="small muted">The payment provider sees the amount and when it’s paid{pays === 'lightning-address' ? ', and this TV’s internet address' : ''}. It isn’t told what you bought or where it goes.</p>
         <h3>Paying</h3>
         <p class="small muted">{pays === 'lightning-address'
           ? LUD16_PAYMENT === 'straight-away' ? 'An invoice appears as soon as the order is in the shop’s inbox.' : 'Once the shop answers, an invoice appears here for your phone wallet. Until then there is nothing to pay.'
-          : 'The shop sends its own payment request. Until then there is nothing to pay.'}</p>
+          : 'The shop sends its own payment request. Until then there is nothing to pay.'} The shop picks the payment provider; this TV can’t prove that the provider passes the money on.</p>
       </div>
       <aside class="stack">
         <button class="btn primary" data-focusable data-autofocus data-key="place" disabled={busy} onclick={place}>{busy ? (app.mode === 'live' ? 'Approve it on your phone…' : 'Checking…') : app.mode === 'live' ? 'Place order' : 'Place order (dry run)'}</button>
