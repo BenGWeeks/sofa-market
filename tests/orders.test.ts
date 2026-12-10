@@ -2517,7 +2517,7 @@ describe('one open order at a time', () => {
     if (correction === 'ackLost') expect((await shopGot(w)).filter((x) => x === 'unpaid')).toEqual(['unpaid']); // really stored
     const before = (await w.shopReads()).length;
     expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe(sure ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
-      : 'This order is finished, so the TV won’t send more about this invoice. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
+      : 'Withdrawn here, and nothing was sent: this order is finished. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
     for (let i = 0; i < 2; i++) { w.restart(); await w.orders.work(); }
     expect([(await w.shopReads()).length, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual([before, []]); // nothing more is sent
   });
@@ -2613,6 +2613,23 @@ describe('one open order at a time', () => {
     w.restart();
     await w.orders.work();
     expect([deliveryOf(w.record, what, hash), ownSay(w.record, what, hash)?.text]).toEqual(['unconfirmed', expect.stringMatching(/hasn’t been confirmed\. This TV keeps trying\.$/)]);
+  });
+
+  it('an order stored with its answer lost reads as unconfirmed, and the shop’s first answer settles it as delivered', async () => {
+    const w = new World();
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = true;
+    expect(await w.place()).toEqual({ state: 'placed', waiting: UNCONFIRMED });
+    expect([w.record.stage, deliveryOf(w.record, 'order'), progress(w.record, w.now)]).toEqual(['sending', 'unconfirmed', 'Delivery not confirmed']);
+    expect((await typesSent(w)).filter((t) => t.startsWith('16/1'))).toHaveLength(1); // really stored
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = false;
+    w.now += 60;
+    await w.shopSays(says(w, 'pending'));
+    await w.orders.check();
+    // It answered about the order, so it has it: not sent again, and the buyer's own copy isn't lost with it.
+    expect([w.record.stage, deliveryOf(w.record, 'order'), w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['sent', 'sent', []]);
+    const sent = (await typesSent(w)).length;
+    await w.orders.work();
+    expect((await typesSent(w)).length).toBe(sent);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

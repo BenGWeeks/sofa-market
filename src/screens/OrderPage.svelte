@@ -55,27 +55,34 @@
   const view = $derived.by((): { title: string; lines: string[]; good?: boolean } => {
     const other = invoice ? [`This TV also showed an invoice for ${app.satsWithFiat(invoice.amountSats)}. If you paid that too, say so here.`] : [];
     const r = record!, agreed = app.satsWithFiat(agreedOf(r)), paid = app.satsWithFiat(sumOf(proven));
-    const receipts = proven.map((a) => deliveryOf(r, 'receipt', a.hash));
-    const receipt = receipts.every((d) => d === 'sent') ? 'The shop’s inbox relay accepted your receipt, with the proof.'
-      : receipts.includes('waiting') ? 'The receipt isn’t in the shop’s inbox yet. This TV keeps trying.' : `Your receipt went out, with the proof. ${UNCONFIRMED}`;
+    // Each receipt's own delivery; with more than one, a line each, naming its invoice.
+    const receiptSays = (a: PaymentAttempt): string => {
+      const d = deliveryOf(r, 'receipt', a.hash);
+      return d === 'sent' ? 'The shop’s inbox relay accepted your receipt, with the proof.' : d === 'unconfirmed' ? `Your receipt went out, with the proof. ${UNCONFIRMED}` : 'The receipt isn’t in the shop’s inbox yet. This TV keeps trying.';
+    };
+    const receipts = proven.length > 1 ? proven.map((a) => `Receipt for ${app.satsWithFiat(a.amountSats)}, payment hash ${shortHash(a)}: ${receiptSays(a)}`) : proven.map(receiptSays);
     switch (step) {
       case 'practice': return { title: 'DRY RUN', lines: ['Nothing was sent. With a real order, the shop’s Lightning invoice appears here as a QR code.'] };
       case 'unclear': return { title: 'Needs checking', lines: ['An older version of this app made this order, and didn’t keep enough to go on with it here.', 'Ask the shop whether it has the order, and look in your wallet for a payment.'] };
       case 'cancelled': return { title: 'Cancelled', lines: [r.cancelled === 'shop' ? 'The shop cancelled this order. Don’t pay for it any more.' : r.cancelNotice === 'sent' ? 'The shop’s inbox relay accepted your cancellation.' : r.cancelNotice ? (deliveryOf(r, 'cancel') === 'unconfirmed' ? `Your cancellation went out. ${UNCONFIRMED}` : 'The shop hasn’t been told yet. This TV keeps trying.') : 'The order never reached the shop, so there was nothing to tell it.', ...(invoice ? ['If you paid its invoice all the same, enter the proof of payment here.'] : [])] };
       case 'cancelled-reported': return { title: 'Payment reported after cancellation', lines: [`${app.satsWithFiat(invoice!.amountSats)}. There is no proof of it here. Look in your wallet, and enter the proof of payment if it has one.`] };
-      case 'cancelled-paid': return { title: 'Cancelled, but paid', lines: [`${paid} went through. Only the shop can give it back.`, receipt, ...other] };
-      case 'paid': return { title: 'Paid ✓', lines: [paid, receipt, ...other], good: true };
-      case 'paid-other': return { title: 'Paid, but not the agreed amount', lines: [`Paid: ${paid}`, `Agreed: ${agreed}`, 'That is between you and the shop now: this TV shows no more invoices for this order.', receipt, ...other] };
+      case 'cancelled-paid': return { title: 'Cancelled, but paid', lines: [`${paid} went through. Only the shop can give it back.`, ...receipts, ...other] };
+      case 'paid': return { title: 'Paid ✓', lines: [paid, ...receipts, ...other], good: true };
+      case 'paid-other': return { title: 'Paid, but not the agreed amount', lines: [`Paid: ${paid}`, `Agreed: ${agreed}`, 'That is between you and the shop now: this TV shows no more invoices for this order.', ...receipts, ...other] };
       case 'closed': return { title: 'Closed on this TV', lines: ['You closed this order here. The shop wasn’t told.', 'What it says later still shows here when you check, but there is nothing more to pay on this TV.'] };
       case 'received': return { title: 'Received', lines: ['You said you’ve received it. That is kept on this TV only, and the order is finished.'], good: true };
       case 'completed': return { title: 'Completed', lines: ['The shop says the order is completed. There is nothing more to pay on this TV.'], good: true };
-      case 'sending': return { title: 'Not delivered yet', lines: ['The shop’s inbox hasn’t taken the order so far. This TV keeps trying for a day. There is nothing to pay.'] };
+      case 'sending': return deliveryOf(r, 'order') === 'unconfirmed'
+        ? { title: 'Delivery not confirmed', lines: [`Your order went out. ${UNCONFIRMED} There is nothing to pay until the shop answers.`] }
+        : { title: 'Not delivered yet', lines: ['The shop’s inbox hasn’t taken the order so far. This TV keeps trying for a day. There is nothing to pay.'] };
       case 'moved-on': return r.orderStatus === 'confirmed'
         ? { title: 'The shop says it’s paid', lines: ['That’s the shop’s word: this TV has no proof of a payment.'], good: true }
         : { title: `The shop says: ${statusLabel(r.orderStatus!)}`, lines: ['That’s about the order, and not proof of a payment. If the shop still wants paying, it sends a payment request.'], good: true };
       case 'reported': return { title: invoice!.settledAt ? 'The payment provider says it’s paid' : 'You said you’ve paid', good: true, lines: [app.satsWithFiat(invoice!.amountSats), `There is no proof of it here, so the shop has no receipt. ${invoice!.notice === 'sent' ? 'Its inbox relay accepted your message.' : invoice!.notice === 'tried' ? `Your message went out. ${UNCONFIRMED}` : invoice!.notice ? 'Your message isn’t in its inbox yet. This TV keeps trying.' : 'You can tell it that you’ve paid.'}`] };
       case 'ran-out': return { title: 'Did you pay?', lines: [`The invoice for ${app.satsWithFiat(invoice!.amountSats)} has run out. Don’t pay it any more.`, 'Look in your wallet before you answer. Until you do, this TV shows no other invoice.'] };
-      case 'telling': return { title: 'Telling the shop first', lines: ['The invoice is ready, but the shop doesn’t know about it yet. It appears here once the shop’s inbox relay has the message. Nothing to pay until then.'] };
+      case 'telling': return { title: 'Telling the shop first', lines: [deliveryOf(r, 'payment-request', invoice!.hash) === 'unconfirmed'
+        ? `The invoice is ready, and your message about it went out. ${UNCONFIRMED} It appears here once a relay confirms it. Nothing to pay until then.`
+        : 'The invoice is ready, but the shop doesn’t know about it yet. It appears here once the shop’s inbox relay has the message. Nothing to pay until then.'] };
       case 'superseded': return { title: 'Don’t pay the last code', lines: [request && request.amountSats !== invoice!.amountSats ? `The shop now asks for ${app.satsWithFiat(request.amountSats)} instead of ${app.satsWithFiat(invoice!.amountSats)}.` : (request?.expiresAt ?? Infinity) <= now ? 'The shop’s request has run out.' : 'The shop has sent a newer payment request.', `A wallet that scanned the code can still pay it until ${clock(invoice!.expiresAt)}. After that, this TV asks you whether you did, and shows no other code until you answer. If you have paid it, say so now.`] };
       case 'pay': return { title: 'Ready to pay', lines: [app.satsWithFiat(invoice!.amountSats), 'Press “Show code to pay”. This TV first reads the shop’s latest messages, in case it has changed or cancelled the order, and then shows the code for up to 90 seconds.', ...(trouble ? [trouble] : [])] };
       case 'new-price': return { title: 'The shop has another price', lines: [`You agreed to ${agreed}.`, `It asks for ${app.satsWithFiat(request!.amountSats)}.`] };
@@ -177,11 +184,20 @@
     const untried = new Set(r.outbox.filter((o) => heldWraps.has(o.wrap.id) && !o.tried).map((o) => o.wrap.id));
     const forShop: OrderRecord = { ...r, outbox: r.outbox.filter((o) => o.to === 'shop' && !heldWraps.has(o.wrap.id)), copiesOwed: [], attempts: r.attempts.filter((a) => !heldHash.has(a.hash)) };
     const copies = r.outbox.some((o) => o.to === 'me' && !(o.of && untried.has(o.of))) || !!r.copiesOwed?.some((c) => !untried.has(c.shopWrap));
-    if (!held.length || hasWork(forShop)) return 'Not through yet. This TV keeps trying.';
+    // From each message's own saved evidence: one tried with no answer may well be with the shop already.
+    const left = forShop.outbox, unsure = left.filter((o) => o.tried).length, notYet = left.length - unsure;
+    const status = notYet && unsure ? `Some of your messages aren’t in the shop’s inbox yet. For the rest: ${UNCONFIRMED}`
+      : notYet || (!unsure && hasWork(forShop)) ? 'Not through yet. This TV keeps trying.' : unsure ? UNCONFIRMED : '';
+    if (!held.length) return status || (copies ? 'Your copy is being sent.' : '');
     const answer = `Answer the question about invoice ${shortHash(held[0]!)} (${app.satsWithFiat(held[0]!.amountSats)}) first.`;
-    return copies ? `Your copy is being sent. ${answer}` : answer;
+    return [status, copies && !status ? 'Your copy is being sent.' : '', answer].filter(Boolean).join(' ');
   }, 'Nothing is waiting to be sent any more'); // accepted, or no longer needed
 
+  /** Each "I didn't pay" still on its way to the shop, and where it is; one held for an answer has its own question. */
+  const corrections = $derived(record && live ? record.attempts.filter((a) => !a.reopened && a.correction === 'pending').map((a) => {
+    const about = `Your “I didn’t pay” for ${app.satsWithFiat(a.amountSats)}, payment hash ${shortHash(a)}`;
+    return deliveryOf(record, 'unpaid', a.hash) === 'unconfirmed' ? `${about} went out. ${UNCONFIRMED}` : `${about} isn’t in the shop’s inbox yet. This TV keeps trying.`;
+  }) : []);
   /** Enough of the payment hash to tell two invoices for the same amount apart in a wallet. */
   const shortHash = (a: PaymentAttempt) => `${a.hash.slice(0, 6)}…${a.hash.slice(-6)}`;
   const which = (a: PaymentAttempt) => `${app.satsWithFiat(a.amountSats)}, payment hash ${shortHash(a)} (find this in your wallet)`;
@@ -191,7 +207,7 @@
     // Where nothing new goes to the shop, it says so: no promise of a message.
     const quiet = !!record && quietWithdrawal(record, a);
     const what = !quiet ? 'The shop gets a message from you, not a receipt, and checks its own wallet.'
-      : over ? 'This withdraws your “I didn’t pay” for this invoice here. The TV won’t send the shop anything more about it.'
+      : over ? 'This withdraws your “I didn’t pay” for this invoice here. Pressing this sends the shop nothing. If a payment proof arrives later, its receipt still goes to the shop.'
         : 'This withdraws your “I didn’t pay” for this invoice here. The shop already has your message that you’ve paid, so nothing new is sent.';
     app.router.openDialog({
       kind: 'confirm', title: 'Have you paid?',
@@ -261,7 +277,7 @@
           <p class="small">{invoice.provider ? `Paid to ${invoice.provider.host}, the provider the shop chose. It calls this payment “${invoice.provider.description}”.` : `Invoice sent by the shop, made by the Lightning node ${invoice.payee.slice(0, 8)}…${invoice.payee.slice(-6)}.`} This TV can’t prove that the money reaches the shop.</p>
           <p class="muted">Scan with your phone’s Lightning wallet to pay. {invoice.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'}</p>
         {:else}
-          <div class="placeholder" class:good={view.good}><strong>{view.title}</strong>{#each view.lines as l (l)}<span>{l}</span>{/each}</div>
+          <div class="placeholder" class:good={view.good}><strong>{view.title}</strong>{#each [...view.lines, ...corrections] as l (l)}<span>{l}</span>{/each}</div>
         {/if}
       </div>
       <div class="stack">

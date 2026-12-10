@@ -257,7 +257,9 @@ export function progress(r: OrderRecord, now = Date.now() / 1000): string {
   const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
   const label = step === 'cancelled' && r.cancelled === 'shop' ? 'Cancelled by the shop'
     : when(r.closedAt) ? 'Closed on this TV' : when(r.receivedAt) ? 'Received'
-    : (step === 'paid' || step === 'moved-on') && said ? statusLabel(said) : LABELS[step];
+    : (step === 'paid' || step === 'moved-on') && said ? statusLabel(said)
+      // Tried, with no answer: it may well be with the shop.
+      : step === 'sending' && deliveryOf(r, 'order') === 'unconfirmed' ? 'Delivery not confirmed' : LABELS[step];
   // Finished here, and then the shop cancels: said beside it, and it changes nothing.
   return finished(r) && !r.cancelled && r.orderStatus === 'cancelled' ? `${label} · shop now says: cancelled` : label;
 }
@@ -294,21 +296,27 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 
 /** Something is still to be sent, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || !!r.copiesOwed?.length || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
+/** Each message the buyer sends the shop about an order. */
+export type ToShop = 'order' | 'payment-request' | 'paid' | 'receipt' | 'unpaid' | 'cancel';
 /**
- * Where a notice to the shop is: a relay took it ('sent'); tried at a relay that never answered, so it may well be
- * there ('unconfirmed'); or never tried, or clearly refused, so it isn't ('waiting'). Null: nothing to send.
+ * Where one message to the shop is: a relay took it ('sent'); tried at a relay that never answered, so it may
+ * well be there ('unconfirmed'); or never tried, or clearly refused by every relay, so it isn't ('waiting').
+ * Null: there is no such message to send. Every status the buyer reads about a message to the shop comes from
+ * here: only 'waiting' may be said not to have arrived.
  */
-export function deliveryOf(r: OrderRecord, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): 'sent' | 'unconfirmed' | 'waiting' | null {
+export function deliveryOf(r: OrderRecord, what: ToShop, hash = ''): 'sent' | 'unconfirmed' | 'waiting' | null {
   const a = r.attempts.find((x) => x.hash === hash);
-  const state = what === 'paid' ? a?.notice : what === 'receipt' ? a?.receipt : what === 'unpaid' ? a?.correction : r.cancelNotice;
+  const queued = r.outbox.find((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || what === 'order' || o.hash === hash));
+  const state = what === 'order' ? (r.stage === 'sent' ? 'sent' : 'pending') : what === 'payment-request' ? (queued ? 'pending' : undefined)
+    : what === 'paid' ? a?.notice : what === 'receipt' ? a?.receipt : what === 'unpaid' ? a?.correction : r.cancelNotice;
   if (!state) return null;
-  if (state === 'sent' || state === 'tried') return state === 'sent' ? 'sent' : 'unconfirmed';
-  return r.outbox.some((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || o.hash === hash) && o.tried) ? 'unconfirmed' : 'waiting';
+  if (state === 'sent') return 'sent';
+  return state === 'tried' || queued?.tried ? 'unconfirmed' : 'waiting';
 }
 export const UNCONFIRMED = 'Delivery hasn’t been confirmed. This TV keeps trying.';
 /** What "I've paid" says when it only withdraws a held correction here (see quietWithdrawal). */
 export const WITHDRAWN_SURE = 'The shop already has your message that you’ve paid, so nothing more is sent.';
-export const WITHDRAWN_UNSURE = 'This order is finished, so the TV won’t send more about this invoice. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
+export const WITHDRAWN_UNSURE = 'Withdrawn here, and nothing was sent: this order is finished. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
 
 /**
  * What to say after the buyer's action, from that message's own saved status, read when it is done: never
@@ -335,7 +343,7 @@ export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'u
   }
   const a = r.attempts.find((x) => x.hash === hash), state = what === 'paid' ? a?.notice : a?.correction;
   if (state === 'sent') return { text: took, ok: true };
-  return (what === 'paid' && state) || tried ? { text: later, ok: false } : null;
+  return state ? { text: later, ok: false } : null;
 }
 /**
  * "I've paid" again, about an invoice the provider reopened, changes nothing at the shop: it is only taken back

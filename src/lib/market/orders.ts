@@ -33,7 +33,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, canClose, canReceive, finished, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canClose, canReceive, deliveryOf, finished, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -97,6 +97,7 @@ const FINISHED = 'This order is finished, so this TV sends the shop nothing more
 const AGAIN: Outgoing['what'][] = ['receipt', 'paid', 'unpaid', 'cancel'];
 const FINISH_FIRST = 'Finish your current order first: this TV takes one open order at a time.';
 const CANCEL_FIRST = 'Your cancellation of the last order hasn’t reached the shop yet. Open that order to send it again.';
+const CANCEL_UNCONFIRMED = `Your cancellation of the last order went out. ${UNCONFIRMED} Until it is confirmed, open that order to send it again.`;
 const TRY_AGAIN = 'Something new came in while this TV was reading. Try again.';
 const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
 /** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
@@ -336,7 +337,8 @@ export class Orders {
       if (history.get(form.orderId) || history.spent(cartRev)) return refuse('This order has already been placed. See Orders.');
       // One open order at a time, so nothing read for one order is ever held back for another.
       if (mode === 'live' && this.openOrder(agreed.buyer)) return refuse(FINISH_FIRST);
-      if (mode === 'live' && this.cancelling(agreed.buyer, form.merchant)) return refuse(CANCEL_FIRST);
+      const cancelling = mode === 'live' ? this.cancelling(agreed.buyer, form.merchant) : '';
+      if (cancelling) return refuse(deliveryOf(history.get(cancelling)!, 'cancel') === 'unconfirmed' ? CANCEL_UNCONFIRMED : CANCEL_FIRST);
       const account = this.d.account();
       if (mode === 'live' && !account) return refuse('Sign in with your phone first.');
       if (account?.pubkey === form.merchant) return refuse('This is your own shop.');
@@ -717,6 +719,9 @@ export class Orders {
         ...(request.amountSats === agreedOf(r) ? { answer: 'agreed' as const } : {}),
       };
     }
+    // The shop answered about this order, so it has it: delivered, whatever a relay said. Only the shop's wrap
+    // is done with; the buyer's own copy still goes.
+    if (r.stage === 'sending') Object.assign(patch, { stage: 'sent', outbox: (patch.outbox ?? r.outbox).filter((o) => !(o.to === 'shop' && o.what === 'order')) });
     if (ends) Object.assign(patch, { ...(ends === 'cancelled' ? { cancelled: 'shop' as const } : {}), ...finishing({ ...r, ...patch } as OrderRecord) });
     // Completed once, completed for good: a later status doesn't undo it.
     if (!r.completedAt && (ends === 'completed' || r.orderStatus === 'completed')) patch.completedAt = Math.floor(this.now());

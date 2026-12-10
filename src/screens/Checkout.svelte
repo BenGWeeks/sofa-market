@@ -19,6 +19,7 @@
   import { marketplaceOf, MARKETPLACES } from '../lib/market/phone';
   import type { Product, ShippingOption } from '../lib/market/model';
   import type { OrderForm, RatesNow } from '../lib/market/orders';
+  import { deliveryOf } from '../lib/market/history';
   import { LUD16_PAYMENT, paysFor } from '../lib/market/preferences';
   import { formatListed } from '../lib/market/price';
   import { buyerInboxProblem } from '../lib/nostr/inbox';
@@ -92,6 +93,8 @@
   /** One open order at a time: while there is one, this is where it is. */
   const current = $derived(!busy && app.mode === 'live' ? app.openOrder() : '');
   const unheard = $derived(!busy && app.mode === 'live' && !current ? app.cancellingWith(merchant) : '');
+  /** Tried with no answer: it may well be with the shop, so it isn't said not to have reached it. */
+  const unheardTried = $derived(!!unheard && !!app.history.get(unheard) && deliveryOf(app.history.get(unheard)!, 'cancel') === 'unconfirmed');
   onMount(load);
   // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
   const keepFresh = setInterval(() => {
@@ -313,8 +316,13 @@
     </div>
   {:else if unheard}
     <div class="panel stack" data-key="cancel-first">
-      <h2>Your cancellation hasn’t reached the shop yet</h2>
-      <p>Until it has, the shop may still act on your last order, so this TV doesn’t send it another. Open that order to send the cancellation again.</p>
+      {#if unheardTried}
+        <h2>Your cancellation went out</h2>
+        <p>Delivery hasn’t been confirmed. This TV keeps trying. Until it is, the shop may still act on your last order, so this TV doesn’t send it another. Open that order to send the cancellation again.</p>
+      {:else}
+        <h2>Your cancellation hasn’t reached the shop yet</h2>
+        <p>Until it has, the shop may still act on your last order, so this TV doesn’t send it another. Open that order to send the cancellation again.</p>
+      {/if}
       <p class="muted">Nothing has been sent, and your cart is still here.</p>
       <div class="row">
         <button class="btn primary" data-focusable data-autofocus data-key="open-current" onclick={() => app.router.push({ name: 'order', orderId: unheard })}>Open that order</button>
