@@ -71,9 +71,6 @@ export const sampleProduct = (over: Partial<Product> = {}): Product => ({
   shipping: [{ coord: `30406:${MERCHANT}:ship1`, extraCost: 0 }], client: 'Plebeian Market', market: 'gamma', contentWarning: false, ...over,
 });
 
-/** A BOLT11-looking string whose HRP says `sats` (enough for the amount check; never a real invoice). */
-export const fakeInvoice = (sats: number): string => `lnbc${sats * 10}n1pfaketestinvoiceqqqq`;
-
 import { emptyDelivery, type Delivery } from '../../src/lib/market/order';
 import type { ShippingOption } from '../../src/lib/market/model';
 

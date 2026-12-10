@@ -15,7 +15,7 @@ const listing = (d: string, title: string, sats: number, stock: number, created_
 ], '', created_at);
 
 const record = (lines: OrderRecord['lines']): OrderRecord => ({
-  orderId: 'o1', merchant: MERCHANT, buyer: 'b'.repeat(64), market: 'gamma', createdAt: 1, totalSats: 1, lines, mode: 'live',
+  orderId: 'o1', merchant: MERCHANT, buyer: 'b'.repeat(64), createdAt: 1, totalSats: 1, lines, mode: 'live', stage: 'sent', pays: 'shop-request', outbox: [],
 });
 
 describe('buy again', () => {
@@ -103,8 +103,8 @@ describe('buy again', () => {
   it('order records keep the listed price, and still no delivery details', () => {
     const c = new Cart();
     c.add(sampleProduct());
-    const d = buildDraft({ orderId: 'o9', merchant: MERCHANT, buyer: 'b'.repeat(64), lines: c.lines, shippingOption: ship, rates: {}, delivery, now: 1 });
-    const r = recordFromDraft(d, 'dry-run');
+    const d = buildDraft({ orderId: 'o9', merchant: MERCHANT, buyer: 'b'.repeat(64), lines: c.lines, shippingOption: ship, rates: {}, ratesAt: 0, delivery, now: 1 });
+    const r = recordFromDraft(d, 'dry-run', 'shop-request');
     expect(r.lines).toEqual([{ address: sampleProduct().address, title: 'Mug', quantity: 1, listed: { amount: 1000, currency: 'SATS' } }]);
     const h = new OrderHistory();
     h.add(r);

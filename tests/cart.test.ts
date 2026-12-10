@@ -21,6 +21,23 @@ describe('Cart', () => {
     expect(cart.add(sampleProduct({ address: 'z', stock: null }), 500)).toBe(MAX_QTY);
   });
 
+  it('"Buy now" puts one in, however often it is pressed', () => {
+    const cart = new Cart();
+    expect([cart.ensure(sampleProduct()), cart.ensure(sampleProduct())]).toEqual([1, 1]);
+    cart.setQuantity(sampleProduct().address, 3);
+    expect(cart.ensure(sampleProduct())).toBe(3);
+  });
+
+  it('never lets the quantity past the stock, even when it sells out in the cart', () => {
+    const cart = new Cart();
+    const p = sampleProduct({ stock: 2 });
+    cart.add(p);
+    cart.setQuantity(p.address, 50);
+    expect(cart.count).toBe(2);
+    expect(cart.add({ ...p, stock: 0 })).toBe(0);
+    expect(cart.lines).toEqual([]);
+  });
+
   it('removes a line when quantity hits zero, and clears one merchant only', () => {
     const cart = new Cart();
     const p = sampleProduct();
@@ -38,6 +55,6 @@ describe('Cart', () => {
     const cart = new Cart(store);
     expect(cart.lines).toEqual([]);
     cart.add(sampleProduct());
-    expect(Object.keys(saved[0]!).sort()).toEqual(['address', 'format', 'image', 'market', 'merchant', 'price', 'quantity', 'shipping', 'stock', 'title']);
+    expect(Object.keys(saved[0]!).sort()).toEqual(['address', 'format', 'image', 'merchant', 'price', 'quantity', 'shipping', 'stock', 'title']);
   });
 });
