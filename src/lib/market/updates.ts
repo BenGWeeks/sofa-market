@@ -112,8 +112,6 @@ export class ReplyReader {
   listen(o: { relays: string[]; signer: RemoteSigner }): Promise<Ear> {
     return this.inbox.listen(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], limit: 0 }], (t) => o.signer.signEvent(t));
   }
-  /** Which of these wraps haven't been opened. */
-  unopened(ids: string[]): string[] { return ids.filter((id) => !this.opened.has(id) && !this.skip.has(id)); }
 
   /** Make room, once what was read has been noted down on the orders. Nothing about those in `unnoted` is dropped. */
   tidy(unnoted: ReadonlySet<string>): void {

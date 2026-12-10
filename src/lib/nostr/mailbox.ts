@@ -54,7 +54,10 @@ export interface OwnInbox {
    * for as long as its connection lasts.
    */
   read(relays: string[], filters: Filter[], login: SignLogin): Promise<Answers>;
-  /** Listen on every relay, over the same connections, for what comes in until `close`. */
+  /**
+   * Listen on every relay for what comes in until `close`. Over connections of their own, kept for
+   * the next listener: some relays allow one subscription per connection, and the reading needs its own.
+   */
   listen(relays: string[], filters: Filter[], login: SignLogin): Promise<Ear>;
   /** Not needed for now: closes the connections, once nothing is being read. The next read opens new ones. */
   rest(): void;
@@ -170,14 +173,14 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
 
     ownInbox() {
       /** The relays that have answered before: the connection, if it is still there, and whether that took a login. */
-      const lines = new Map<string, { relay: Relay | null }>();
+      const lines = new Map<string, { relay: Relay | null }>(), ears = new Map<string, { relay: Relay | null }>();
       const open = new Set<Relay>();
       let reading = 0, listening = 0, resting = true, closed = false;
       const hangUp = (relay: Relay) => { open.delete(relay); relay.close(); };
       const tidy = () => {
         if (!closed && (reading || listening || !resting)) return;
         for (const relay of [...open]) hangUp(relay);
-        for (const line of lines.values()) line.relay = null;
+        for (const line of [...lines.values(), ...ears.values()]) line.relay = null;
       };
       return {
         async read(relays, filters, login) {
@@ -214,11 +217,11 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
           listening++;
           resting = false;
           const one = async (url: string) => {
-            let relay = lines.get(url)?.relay;
+            let relay = ears.get(url)?.relay;
             if (!relay?.connected) {
               relay = await connect(url);
               open.add(relay);
-              lines.set(url, { relay });
+              ears.set(url, { relay });
             }
             for (let again = true; ; again = false) {
               const r = await new Promise<{ done: boolean; reason: string }>((resolve) => {

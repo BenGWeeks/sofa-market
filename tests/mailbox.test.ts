@@ -181,12 +181,12 @@ describe('your own inbox, read again and again', () => {
     expect([...a.logins, ...b.logins]).toEqual([]);
   });
 
-  it('listens over the same connection for what comes in, until closed; a hang-up is noticed', async () => {
+  it('listens, over a connection of its own, for what comes in until closed; a hang-up is noticed', async () => {
     const a = await net.relay(A, { loginToRead: true }), inbox = box().ownInbox(), live = [{ kinds: [1059], '#p': [buyer.pubkey], limit: 0 }];
     a.events.push(mail('already there'));
     const ear = await inbox.listen([A], live, login);
     await inbox.read([A], filter, login);
-    expect([a.logins.length, a.open]).toEqual([1, 1]);
+    expect([a.logins.length, a.open]).toEqual([2, 2]);
     const news = mail('new');
     await box().put([A], news);
     await expect.poll(() => ear.heard()).toEqual([news.id]);
@@ -196,6 +196,22 @@ describe('your own inbox, read again and again', () => {
     ear.close();
     inbox.rest();
     await closes(a);
+  });
+
+  it('a relay that allows one subscription per connection: the listener has its own, and both work', async () => {
+    const a = await net.relay(A, { oneSubscription: true, loginToRead: true }), inbox = box().ownInbox();
+    const ear = await inbox.listen([A], [{ kinds: [1059], '#p': [buyer.pubkey], limit: 0 }], login);
+    expect(await inbox.read([A], filter, login)).toMatchObject({ answered: [A] });
+    expect(await inbox.read([A], filter, login)).toMatchObject({ answered: [A] });
+    const news = mail('new');
+    await box().put([A], news);
+    await expect.poll(() => ear.heard()).toEqual([news.id]);
+    expect([ear.broken(), a.open, a.logins.length]).toEqual([false, 2, 2]); // one login per connection
+    ear.close();
+    // The next listener goes over the same connection.
+    const again = await inbox.listen([A], [{ kinds: [1059], '#p': [buyer.pubkey], limit: 0 }], login);
+    expect([again.broken(), a.open, a.logins.length]).toEqual([false, 2, 2]);
+    again.close();
   });
 
   it('a listener keeps the connection open while it listens, and closing it lets it go', async () => {

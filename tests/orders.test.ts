@@ -1894,6 +1894,61 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await y.show()).toMatch(/Try again/);
   });
 
+  it('something that comes in once the listening has begun means no code, even when the reading opens it', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    w.onListen = async () => { w.onListen = undefined; await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, content: 'Hi' })); };
+    expect(await w.show()).toMatch(/Try again/);
+    expect(w.orders.conversation(ORDER_ID).map((m) => m.note)).toContain('Hi'); // it was read
+    expect(await w.show()).toBe('code');
+  });
+
+  it('one list of relays for the whole reveal: if it changes meanwhile, all of it again with the new one, and twice is "Try again"', async () => {
+    const w = await invoiced(), pubkey = w.phone.pubkey;
+    w.now += 5;
+    // While the phone opens a message, the list is looked up again and now has a second relay, with news on it.
+    await w.shopSays(chat({ order: ORDER_ID, to: pubkey, at: w.now }));
+    w.relay(MY_SECOND).events.push(await wrapFrom(request(w, { sats: TOTAL }), pubkey));
+    slowPhone(w, 1, async () => {
+      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND], w.now));
+      (w.orders as unknown as { ownInbox: null }).ownInbox = null;
+      await w.orders.myInbox(pubkey);
+    });
+    expect(await w.show()).toBe('');
+    expect(w.step).toBe('superseded');
+    // And a list that changes every time.
+    const x = await invoiced();
+    let n = 0;
+    x.onListen = async () => {
+      n++;
+      x.publish([DIRECTORY], inboxList(x.buyerSk, n % 2 ? [MY_INBOX, MY_SECOND] : [MY_INBOX], x.now + n));
+      (x.orders as unknown as { ownInbox: null }).ownInbox = null;
+      await x.orders.myInbox(x.phone.pubkey);
+    };
+    expect(await x.show()).toMatch(/Try again/);
+    expect(n).toBe(2);
+  });
+
+  it('a reveal waiting behind a check does nothing once the page has been left', async () => {
+    const w = await invoiced(), close = w.orders.pageOpen();
+    w.now += 5;
+    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now }));
+    const { nip44Decrypt } = w.phone, held: (() => void)[] = [];
+    w.phone.nip44Decrypt = async (peer, text) => { await new Promise<void>((r) => held.push(r)); return nip44Decrypt(peer, text); };
+    const checking = w.orders.check(ORDER_ID);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const showing = w.show();
+    close();
+    w.phone.nip44Decrypt = nip44Decrypt;
+    held.forEach((go) => go());
+    await checking;
+    const asked = w.relay(MY_INBOX).asked.length;
+    let listened = false;
+    w.onListen = async () => { listened = true; };
+    expect(await showing).toBe('');
+    expect([w.relay(MY_INBOX).asked.length, listened]).toEqual([asked, false]);
+  });
+
   it('the buyer’s own copies, sent during the reveal, are no news', async () => {
     const w = new World();
     w.publish(READ, profile([['payment_preference', 'lud16']]));
@@ -1944,6 +1999,33 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await w.show()).toBe('code');
     expect(w.step).toBe('pay');
     expect(await typesSent(w)).not.toContain('14');
+  });
+
+  it('another order that is busy: what the reveal read about it is written down first, and taken in when it is free or after a restart', async () => {
+    for (const restart of [false, true]) {
+      const w = await invoiced(), other = '7c1f2f0e-0000-4000-8000-000000000002';
+      w.cartLines = w.linesFor(listing());
+      await w.place(w.form({ orderId: other }));
+      w.now += 60;
+      await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'cancelled' }));
+      const { signEvent } = w.phone, waiting: (() => void)[] = [];
+      w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
+      const busy = w.orders.say(other, 'Is it blue?');
+      await vi.waitFor(() => expect(waiting).toHaveLength(1));
+      expect(await w.show()).toBe('code');
+      expect(JSON.parse(w.disk.get('journal')!)).toMatchObject([{ orderId: other, messages: [{ type: 'status', status: 'cancelled' }] }]);
+      expect(w.history.get(other)!.cancelled).toBeUndefined();
+      if (restart) {
+        w.restart();
+        await w.orders.work();
+      } else {
+        w.phone.signEvent = signEvent;
+        waiting.forEach((go) => go());
+        await busy;
+      }
+      await vi.waitFor(() => expect(w.history.get(other)!.cancelled).toBe('shop'));
+      expect(JSON.parse(w.disk.get('journal')!)).toEqual([]);
+    }
   });
 
   it('what another order hears during the reveal is noted down on it, though its invoice waits', async () => {
@@ -2195,7 +2277,7 @@ describe('a code to pay shows only right after the shop’s latest word has been
 
   const logins = (w: World) => w.phone.calls.filter((c) => c === 'sign:22242').length;
 
-  it('an inbox that wants a login: the phone is asked once while the page is open, however often the code is shown', async () => {
+  it('an inbox that wants a login: the phone is asked once per connection (the reading’s and the listener’s) while the page is open, however often the code is shown', async () => {
     const w = new World();
     w.relay(MY_INBOX).wantsLogin = true;
     w.publish(READ, profile([['payment_preference', 'lud16']]));
@@ -2205,7 +2287,7 @@ describe('a code to pay shows only right after the shop’s latest word has been
     const close = w.orders.pageOpen();
     expect(await w.orders.check(ORDER_ID)).toBe('');
     for (let i = 0; i < 10; i++) { w.now += 20; expect(await w.show()).toBe('code'); }
-    expect(logins(w)).toBe(1);
+    expect(logins(w)).toBe(2);
     await w.shopSays(says(w, 'cancelled'));
     expect(await w.show()).toBe('');
     expect(w.step).toBe('cancelled');
@@ -2218,6 +2300,10 @@ describe('a code to pay shows only right after the shop’s latest word has been
     const w = await invoiced((x) => { x.relay(MY_INBOX).wantsLogin = true; });
     const close = w.orders.pageOpen();
     await w.orders.check(ORDER_ID);
+    w.lines.clear();
+    w.phone.calls.length = 0;
+    expect(await w.show()).toBe('code');
+    expect(logins(w)).toBe(2); // the reading's connection again, and the listener's first
     w.lines.clear();
     w.phone.calls.length = 0;
     expect(await w.show()).toBe('code');

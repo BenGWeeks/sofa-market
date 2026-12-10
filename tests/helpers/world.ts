@@ -83,8 +83,11 @@ export class World {
 
   /** Connections to the buyer's own inbox: how many are open, and a way to cut them all. */
   lines = new Set<string>();
-  /** Listeners on the buyer's own inbox that are still open. */
+  /** Listeners on the buyer's own inbox that are still open, and the connections they have (by relay). */
   ears = 0;
+  earLines = new Set<string>();
+  /** Runs once a listener has started. */
+  onListen?: () => Promise<void>;
   private async listen(relays: string[], filters: Filter[], login: SignLogin): Promise<Ear> {
     const matching = (url: string) => (this.relays.get(url)?.events ?? []).filter((e) => filters.some((f) => matchFilter(f, e))).map((e) => e.id);
     const before = new Set(relays.flatMap(matching));
@@ -92,12 +95,13 @@ export class World {
     for (const url of relays) {
       const r = this.relays.get(url);
       if (!r || r.down) { broken = true; continue; }
-      if (r.wantsLogin && !this.lines.has(url)) {
+      if (r.wantsLogin && !this.earLines.has(url)) {
         try { await login({ kind: 22242, created_at: this.now, content: '', tags: [['relay', url], ['challenge', 'x']] }); } catch { broken = true; continue; }
       }
-      this.lines.add(url);
+      this.earLines.add(url);
     }
     this.ears++;
+    await this.onListen?.();
     return {
       heard: () => relays.flatMap(matching).filter((id) => !before.has(id)),
       broken: () => broken || relays.some((u) => this.relays.get(u)?.down),
@@ -128,8 +132,8 @@ export class World {
     ownInbox: () => ({
       read: (relays, filters, login) => this.ask(relays, filters, login, this.lines),
       listen: (relays, filters, login) => this.listen(relays, filters, login),
-      rest: () => this.lines.clear(),
-      close: () => this.lines.clear(),
+      rest: () => { if (!this.ears) { this.lines.clear(); this.earLines.clear(); } },
+      close: () => { this.lines.clear(); this.earLines.clear(); },
     }),
     put: async (relays, wrap) => {
       if (wrap.kind !== 1059) throw new SafetyError('not a wrap');
@@ -184,6 +188,7 @@ export class World {
     this.dispatcher = new Dispatcher(true, { now: () => this.now });
     this.deps = {
       dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, marketRelays: [MARKET], directories: [DIRECTORY], fetch: this.fetch, skipStore: skip, listStore,
+      journal: { load: () => JSON.parse(this.disk.get('journal') ?? '[]') as unknown, save: (entries) => { if (this.storageFull) throw new Error('QuotaExceededError'); this.disk.set('journal', JSON.stringify(entries)); } },
       check: this.check,
       account: () => (this.signedIn ? { signer: this.phone, pubkey: this.phone.pubkey } : null),
       rates: () => this.rates,

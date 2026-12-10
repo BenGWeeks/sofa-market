@@ -308,8 +308,10 @@ to be done with before the new one shows.
 **Read, then show, then hide.** There is no code on the order's page until you press "Show code to pay". That
 reads your whole inbox and takes in everything the shop said, while nothing else can change the order. Only if
 the order still waits for that payment then is the code shown. From the moment you press, every relay of your
-inbox is listened to (the phone isn't needed for that): if anything comes in before the code would show, other than
-this TV's own copies, there is no code and the screen says "Try again". If the invoice has a provider that can be
+inbox is listened to, over a connection of its own (the phone isn't needed for that): if anything comes in before the
+code would show, other than this TV's own copies, there is no code and the screen says "Try again", even if it has
+been read meanwhile. The listening and the reading use one and the same list of relays; if the list changes while
+they go on, all of it starts again once with the new list, and a second change is "Try again". If the invoice has a provider that can be
 asked, it is asked last, just before the code shows. Leaving the page stops all of this. The 90 seconds count
 from the start of the reading, so a slow phone leaves less, on a timer that setting the TV's clock can't move; the
 code also goes when the invoice runs out, if that is sooner. The seconds count down, then the code hides and the
@@ -317,8 +319,9 @@ button comes back. "Check for an answer" hides it at once, whatever it finds. No
 showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back. A cancellation,
 or a newer payment request, that was still good when the phone had opened it counts, even if it runs out before it
 is taken in; one that had already run out by then counts for nothing. Messages that have run out leave the
-screen when they do. What the reveal reads about your other orders is noted down on them as well; only their
-invoices wait for the next check.
+screen when they do. What the reveal reads about your other orders is noted down on them as well, or, if one of them
+is busy, written down on the TV first and taken in once it is free (or after a restart); only their invoices wait
+for the next check.
 Reading completely means a full answer from **every** relay on your list, with no message left unopened. An invoice
 is also only fetched after such a reading. A cancellation counts even when the rest couldn't be read. The screen
 says which relay didn't answer. Watching for the payment (asking the provider, entering a proof) goes on as
@@ -344,8 +347,8 @@ TV can't save it, no code shows until it can.
 might be a cancellation, so no code shows for as long as it is there. The screen says that your phone wouldn't open
 some messages.
 
-If your inbox relay wants a login, your phone is asked once, when you open the order: the connection then
-stays open until you leave the page. If it is lost, the next press logs in again.
+If your inbox relay wants a login, your phone is asked once per connection: one for reading and one for listening.
+They stay open until you leave the page. If one is lost, the next press logs in again.
 
 **After a cancellation**, by you or the shop, the order and any unsent invoice message aren't sent any more. An
 invoice that was shown is still watched, a receipt that is owed is still sent, and so are your own copies.

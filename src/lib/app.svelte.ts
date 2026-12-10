@@ -14,7 +14,7 @@ import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
 import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
-import { Orders } from './market/orders';
+import { localJournal, Orders } from './market/orders';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
@@ -89,6 +89,7 @@ export class AppState {
     check: (address) => this.catalog.check(address, Date.now(), 0),
     skipStore: localSkipStore(),
     listStore: localListStore(),
+    journal: localJournal(),
     fetch: (input, init) => fetch(input, init),
     account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
     rates: () => ({ rates: this.rates, at: this.ratesAt }),

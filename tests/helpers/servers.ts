@@ -49,6 +49,8 @@ function textFrames(socket: Duplex, onText: (text: string) => void): (text: stri
 export interface RelayOptions {
   /** Wants a login (NIP-42) before it answers, or before it takes an event. */
   loginToRead?: boolean;
+  /** Refuses a second subscription on a connection while the first is open. */
+  oneSubscription?: boolean;
   loginToWrite?: boolean;
   /** Answers every event with this refusal. */
   refuse?: string;
@@ -88,6 +90,7 @@ export class LocalRelay {
         } else if (verb === 'REQ') {
           const [id, ...filters] = rest as [string, ...Filter[]];
           if (this.options.loginToRead && !loggedIn) { send(['CLOSED', id, 'auth-required: log in first']); return; }
+          if (this.options.oneSubscription && client.subs.size) { send(['CLOSED', id, 'error: one subscription per connection']); return; }
           client.subs.set(id, filters);
           const found = this.events.filter((e) => matchFilters(filters, e)).sort((a, b) => b.created_at - a.created_at);
           for (const e of found.slice(0, this.options.page)) send(['EVENT', id, e]);
