@@ -34,12 +34,23 @@ export interface SavedSession {
 }
 
 /**
- * Asked for at pairing: order messages (16), payment receipts (17), gift-wrap seals (13), a
- * shared note (1), and NIP-44 for the gift wraps and saved addresses. Nothing else: this app never publishes
- * listings, profiles or anything on its own.
+ * Asked for at pairing: gift-wrap seals (13), which every order message travels in; logging in to
+ * the user's own inbox relays (22242, NIP-42); a shared note (1); and NIP-44 for the gift wraps
+ * and saved addresses. Not order messages (16) or receipts (17): those are never signed, so they
+ * can never be published as public events.
  */
-export const PERMISSIONS = ['get_public_key', 'sign_event:16', 'sign_event:17', 'sign_event:13', 'sign_event:1', 'nip44_encrypt', 'nip44_decrypt'];
+export const PERMISSIONS = ['get_public_key', 'sign_event:13', 'sign_event:22242', 'sign_event:1', 'nip44_encrypt', 'nip44_decrypt'];
 export const APP_NAME = 'Sofa Market';
+
+/**
+ * How long one request may wait for the phone. Nothing leaves the TV until the phone has
+ * answered, so a long wait is safe; the library's own 30 s is too short to find a phone,
+ * unlock it and read what it asks.
+ */
+export const SIGNER_TIMEOUT_MS = 180_000;
+
+/** The phone didn't answer, as opposed to saying no. */
+export const isSignerTimeout = (e: unknown): boolean => /timeout|timed out|did not answer|to any relay/i.test(e instanceof Error ? e.message : String(e));
 
 export class SignerInputError extends Error {}
 
@@ -59,8 +70,8 @@ export interface SignerDeps {
 
 export const defaultSignerDeps: SignerDeps = {
   generateSecretKey,
-  fromURI: (sk, uri, signal) => BunkerSigner.fromURI(sk, uri, {}, signal),
-  fromBunker: (sk, bp) => BunkerSigner.fromBunker(sk, bp),
+  fromURI: (sk, uri, signal) => BunkerSigner.fromURI(sk, uri, { timeout: SIGNER_TIMEOUT_MS }, signal),
+  fromBunker: (sk, bp) => BunkerSigner.fromBunker(sk, bp, { timeout: SIGNER_TIMEOUT_MS }),
   parseBunkerInput,
 };
 

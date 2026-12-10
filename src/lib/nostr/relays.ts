@@ -1,7 +1,7 @@
 /**
  * The only place that talks to real relays. Reads are short REQ subscriptions that close at
  * EOSE or after a timeout. Publishing is refused unless this build can order (../ordering), and
- * even then is only reachable from the order/share dispatcher. Tests inject fakes and never import the pool.
+ * even then is only used to share a note: order messages have their own way out (./mailbox). Tests inject fakes and never import the pool.
  */
 import type { Filter } from 'nostr-tools/filter';
 import type { NostrEvent, VerifiedEvent } from 'nostr-tools/core';
@@ -40,13 +40,4 @@ export function parseRelays(value: string | string[], max = 8): string[] {
     if (out.length >= max) break;
   }
   return out;
-}
-
-/** Relay URLs from a kind 10050 (DM inbox, `relay` tags) or 10002 (NIP-65, `r` tags) event. */
-export function relaysFromList(ev: NostrEvent | undefined, max = 3): string[] {
-  if (!ev) return [];
-  const tag = ev.kind === 10050 ? 'relay' : 'r';
-  // In a NIP-65 list, a relay marked "write" only is not where the user reads.
-  const urls = ev.tags.filter((t) => t[0] === tag && typeof t[1] === 'string' && !(ev.kind === 10002 && t[2] === 'write')).map((t) => t[1]!);
-  return parseRelays(urls, max);
 }

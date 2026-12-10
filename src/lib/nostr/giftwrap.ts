@@ -22,8 +22,11 @@ const TWO_DAYS = 2 * 24 * 60 * 60;
 
 export type Rumor = UnsignedEvent & { id: string };
 
+/** Something that must never leave was about to. */
+export class SafetyError extends Error {}
+
 export function createRumor(template: EventTemplate, senderPubkey: string): Rumor {
-  const unsigned: UnsignedEvent = { ...template, pubkey: senderPubkey };
+  const unsigned: UnsignedEvent = { kind: template.kind, created_at: template.created_at, tags: template.tags, content: template.content, pubkey: senderPubkey };
   return { ...unsigned, id: getEventHash(unsigned) };
 }
 
@@ -38,28 +41,81 @@ export interface WrapDeps {
   ephemeralKey?: () => Uint8Array;
 }
 
+/**
+ * Does this look like a NIP-44 v2 payload (base64, version byte 2, at least the spec's minimum
+ * length)? A signer that hands back plaintext can then never get it stored or sent.
+ */
+export function looksLikeNip44(ct: unknown, max = 256_000): ct is string {
+  if (typeof ct !== 'string' || ct.length < 132 || ct.length > max || !/^[A-Za-z0-9+/]+={0,2}$/.test(ct)) return false;
+  try { return atob(ct.slice(0, 4)).charCodeAt(0) === 2; } catch { return false; }
+}
+
+/** nostr-tools marks an event it has checked; a plain copy is always checked again. */
+const verified = (ev: NostrEvent): boolean => verifyEvent(JSON.parse(JSON.stringify(ev)) as NostrEvent);
+
 /** Seal `rumor` for `recipient` (phone encrypts + signs), then wrap it with a one-off key. */
 export async function giftWrap(rumor: Rumor, recipient: string, signer: RemoteSigner, deps: WrapDeps = {}): Promise<NostrEvent> {
   const now = deps.now?.() ?? Date.now() / 1000;
   const random = deps.random ?? Math.random;
   const sealContent = await signer.nip44Encrypt(recipient, JSON.stringify(rumor));
-  const seal = await signer.signEvent({ kind: SEAL_KIND, content: sealContent, tags: [], created_at: fuzzedTime(now, random) });
+  if (!looksLikeNip44(sealContent)) throw new SafetyError('Your signer did not return encrypted data, so nothing was sent.');
+  const template = { kind: SEAL_KIND, content: sealContent, tags: [] as string[][], created_at: fuzzedTime(now, random) };
+  const seal = await signer.signEvent(template);
+  // The phone must have signed this very seal, as the buyer: anything else is not our message.
+  if (seal.kind !== SEAL_KIND || seal.pubkey !== rumor.pubkey || seal.content !== sealContent || seal.tags.length || seal.created_at !== template.created_at || !verified(seal)) {
+    throw new SafetyError('Your signer returned something other than what it was asked to sign. Nothing was sent.');
+  }
+  const { id, pubkey, sig, kind, content, tags, created_at } = seal;
   const sk = (deps.ephemeralKey ?? generateSecretKey)();
-  const wrapContent = encrypt(JSON.stringify(seal), getConversationKey(sk, recipient));
+  const wrapContent = encrypt(JSON.stringify({ id, pubkey, created_at, kind, tags, content, sig }), getConversationKey(sk, recipient));
   return finalizeEvent({ kind: GIFT_WRAP_KIND, content: wrapContent, tags: [['p', recipient]], created_at: fuzzedTime(now, random) }, sk);
+}
+
+/**
+ * The last check before anything about an order goes out: a kind 1059 wrap, addressed with one
+ * `p` tag and nothing else, not signed by either party, with encrypted content.
+ */
+export function assertGiftWrap(ev: NostrEvent, parties: { recipient: string; buyer: string }): void {
+  const [p, ...others] = ev.tags;
+  const ok = ev.kind === GIFT_WRAP_KIND && !others.length && p?.length === 2 && p[0] === 'p' && p[1] === parties.recipient
+    && ev.pubkey !== parties.buyer && ev.pubkey !== parties.recipient && looksLikeNip44(ev.content) && verified(ev);
+  if (!ok) throw new SafetyError('Refusing to send: order messages only ever leave this TV as encrypted gift wraps (kind 1059).');
 }
 
 export class UnwrapError extends Error {}
 
-/** Open a gift wrap addressed to the signed-in user. Throws if any layer is forged. */
-export async function unwrap(wrap: NostrEvent, signer: RemoteSigner): Promise<Rumor> {
+const expired = (ev: { tags: string[][] }, now: number): boolean => {
+  const at = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1] ?? NaN);
+  return at > 0 && at <= now;
+};
+
+/** Open the outer layer: says who sealed it, but not yet what it says. */
+export async function openWrap(wrap: NostrEvent, signer: RemoteSigner, now = Date.now() / 1000): Promise<NostrEvent> {
   if (wrap.kind !== GIFT_WRAP_KIND) throw new UnwrapError('Not a gift wrap');
-  if (wrap.content.length > 256_000) throw new UnwrapError('Gift wrap too large');
-  const seal = JSON.parse(await signer.nip44Decrypt(wrap.pubkey, wrap.content)) as NostrEvent;
-  if (seal.kind !== SEAL_KIND || !verifyEvent(seal)) throw new UnwrapError('Bad seal');
-  const rumor = JSON.parse(await signer.nip44Decrypt(seal.pubkey, seal.content)) as Rumor;
-  // The rumor must claim the same author as the signed seal, or anyone could impersonate.
+  if (!looksLikeNip44(wrap.content)) throw new UnwrapError('Not a NIP-44 message');
+  if (expired(wrap, now)) throw new UnwrapError('Expired');
+  const seal = parseJson(await signer.nip44Decrypt(wrap.pubkey, wrap.content)) as NostrEvent;
+  if (seal?.kind !== SEAL_KIND || !Array.isArray(seal.tags) || typeof seal.content !== 'string' || !verifyEvent(seal)) throw new UnwrapError('Bad seal');
+  return seal;
+}
+
+/** Open the seal. The rumor must claim the same author as the signed seal, or anyone could impersonate. */
+export async function openSeal(seal: NostrEvent, signer: RemoteSigner): Promise<Rumor> {
+  if (!looksLikeNip44(seal.content)) throw new UnwrapError('Not a NIP-44 message');
+  const rumor = parseJson(await signer.nip44Decrypt(seal.pubkey, seal.content)) as Rumor;
+  const shaped = !!rumor && typeof rumor.kind === 'number' && typeof rumor.created_at === 'number' && typeof rumor.content === 'string'
+    && Array.isArray(rumor.tags) && rumor.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === 'string'));
+  if (!shaped) throw new UnwrapError('Not an event');
   if (rumor.pubkey !== seal.pubkey) throw new UnwrapError('Rumor author does not match the seal');
   if (getEventHash(rumor) !== rumor.id) throw new UnwrapError('Rumor id mismatch');
   return rumor;
+}
+
+function parseJson(text: string): unknown {
+  try { return JSON.parse(text) as unknown; } catch { throw new UnwrapError('Not JSON'); }
+}
+
+/** Open a gift wrap addressed to the signed-in user. Throws if any layer is forged. */
+export async function unwrap(wrap: NostrEvent, signer: RemoteSigner): Promise<Rumor> {
+  return openSeal(await openWrap(wrap, signer), signer);
 }
