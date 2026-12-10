@@ -25,6 +25,8 @@ export interface QueryOptions {
   key?: string[];
   /** Called once, when reading has really ended: everything found, and which key relays hadn't finished. */
   onDone?: (all: NostrEvent[], missing: string[]) => void;
+  /** Wait for the `key` relays for as long as there is, not just a little longer than for the others. */
+  patient?: boolean;
   /** Stop waiting for stragglers as soon as this says there is enough. `open`: key relays still to finish. */
   enough?: (open: number) => boolean;
 }
@@ -64,7 +66,7 @@ export function sizeOf(ev: Pick<NostrEvent, 'content' | 'tags'>): number {
   return n > MAX_EVENT_CHARS ? Infinity : n;
 }
 
-export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, key = [], onDone } = {}) =>
+export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone } = {}) =>
   new Promise((resolve, reject) => {
     if (!relays.length) { onDone?.([], []); resolve([]); return; }
     const found = new Map<string, NostrEvent>();
@@ -106,7 +108,7 @@ export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWait
         } else if (enough?.(keysOpen)) grace ??= setTimeout(finish, GRACE_MS);
         else if (answered * 2 > relays.length - (ended - answered)) {
           if (!keysOpen) grace ??= setTimeout(finish, GRACE_MS);
-          else patience ??= setTimeout(finish, KEY_WAIT_MS);
+          else if (!patient) patience ??= setTimeout(finish, KEY_WAIT_MS);
         }
       };
       /** One more event from this relay. False once it has sent more than it was asked for. */

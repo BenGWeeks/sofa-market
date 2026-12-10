@@ -2,7 +2,7 @@
   /** Search by keyboard or by voice; also opened by a ?q= deep link from Sofa. */
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { LiveList } from '../lib/market/live.svelte';
+  import { listOf } from '../lib/market/live.svelte';
   import Keyboard from '../components/Keyboard.svelte';
   import Loading from '../components/Loading.svelte';
   import Mic from '../components/Mic.svelte';
@@ -13,10 +13,11 @@
   let { initial = '' }: { initial?: string } = $props();
   let value = $state('');
   let searched = $state('');
-  const live = new LiveList();
+  const live = listOf(app.router.current);
   let typing = $state(true);
 
-  async function run(q: string) {
+  /** `again`: coming Back to this page, which still has its results. */
+  async function run(q: string, again = false) {
     const query = q.trim().slice(0, 120);
     if (!query) return;
     value = searched = query;
@@ -26,7 +27,8 @@
     typing = false;
     // Let go of the button that started this, so the first result can take focus.
     (document.activeElement as HTMLElement | null)?.blur();
-    await live.read(() => app.catalog.search(query));
+    const ask = () => app.catalog.search(query);
+    await (again ? live.open(ask, (l) => app.catalog.standing(l), query) : live.read(ask, query));
   }
 
   const speak = () => app.router.openDialog({ kind: 'listening', onText: (text) => void run(text) });
@@ -34,7 +36,7 @@
   onMount(() => {
     void app.refreshDictation();
     value = initial;
-    if (initial) void run(initial);
+    if (initial) void run(initial, true);
   });
 </script>
 

@@ -33,6 +33,8 @@ async function start(relays: Record<string, FakeRelay>, screen?: Screen) {
 }
 /** Runs the clock; the app, its relays and its timers all go by it. */
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
+/** The browser's own history takes a real moment, which the pretend clock doesn't cover. */
+const goBack = async () => { const from = app.router.current; app.router.back(); for (let i = 0; i < 200 && app.router.current === from; i++) await new Promise((r) => setImmediate(r)); await pass(500); };
 const texts = (selector: string) => [...document.querySelectorAll(`.content ${selector}`)].map((e) => e.textContent!.trim());
 const page = () => document.querySelector('.content')!.textContent!;
 const nothing = /No listings found|No shops found|No categories yet|Nothing in this category|Nothing matched/;
@@ -92,6 +94,30 @@ describe('listings that arrive late', () => {
     expect(document.activeElement).toBe(before[1]);
   });
 
+  it.each(screens.filter(([n]) => n !== 'Categories'))('%s: Back shows the same cards in the same places, less any taken down', async (_name, screen) => {
+    const pleb: FakeRelay = { after: 2500, events: [item('New mug', 2, NOW + 100)] };
+    await start({ [GENERAL]: { after: 10, events: [item('Old mug', 0), item('Old mug two', 1, NOW - 5)] }, [PLEB]: pleb }, screen);
+    await pass(8000);
+    const keys = () => [...document.querySelectorAll<HTMLElement>('.content [data-key^="p-"], .content .shop')].map((e) => e.dataset.key!);
+    const before = keys();
+    expect(before).toHaveLength(3);
+    document.querySelector<HTMLElement>(`[data-key="${before[2]}"]`)!.focus();
+    app.router.push({ name: 'settings' });
+    await pass(60_000);
+    expect(keys()).toEqual([]);
+    await goBack();
+    expect(keys()).toEqual(before);
+    expect((document.activeElement as HTMLElement).dataset.key).toBe(before[2]);
+
+    app.router.push({ name: 'settings' });
+    await pass(100);
+    pleb.events.push(signed(shops[0]!, 5, [['a', addressOf('Old mug')]], '', NOW + 50));
+    void app.catalog.check(addressOf('Old mug'));
+    await pass(6000);
+    await goBack();
+    expect(keys()).toEqual([before[1], before[2]]);
+  });
+
   it('Categories: new ones go after those on screen', async () => {
     await start({ [GENERAL]: { after: 10, events: [item('Old mug')] }, [PLEB]: { after: 2500, events: [1, 2, 3].map((n) => item(`Tee ${n}`, 1, NOW, [['t', 'clothing']])) } }, { name: 'categories' });
     await pass(1800);
@@ -121,6 +147,13 @@ describe('the phone code', () => {
 
   it('has no warning when every marketplace answered about the listing and about deletions', async () => {
     await start({ [PLEB]: { after: 10, events: [item('Mug')] }, [CONDUIT]: { after: 300, events: [] }, 'nos.lol': { after: 'silent', events: [] } });
+    await open();
+    expect(dialog()).toMatch(/Mug/);
+    expect(dialog()).not.toMatch(/couldn’t check/);
+  });
+
+  it('waits for a slow marketplace as long as it can, rather than warn', async () => {
+    await start({ [PLEB]: { after: 10, events: [item('Mug')] }, [CONDUIT]: { after: (f) => (f.kinds?.includes(0) ? 10 : 3000), events: [] } });
     await open();
     expect(dialog()).toMatch(/Mug/);
     expect(dialog()).not.toMatch(/couldn’t check/);

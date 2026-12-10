@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import type { Market, MerchantProfile } from '../lib/market/model';
-  import { LiveList } from '../lib/market/live.svelte';
+  import { listOf } from '../lib/market/live.svelte';
   import FavouriteButton from '../components/FavouriteButton.svelte';
   import Loading from '../components/Loading.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
@@ -13,13 +13,12 @@
 
   let { pubkey, market: opened }: { pubkey: string; market?: Market } = $props();
   let profile = $state<MerchantProfile | undefined>();
-  const live = new LiveList();
+  const live = listOf(app.router.current);
 
-  function load() {
-    void app.catalog.profile(pubkey).then((p) => { profile = p; }, () => {});
-    return live.read(() => app.catalog.byMerchant(pubkey));
-  }
-  onMount(load);
+  const ask = () => app.catalog.byMerchant(pubkey);
+  const whose = () => void app.catalog.profile(pubkey).then((p) => { profile = p; }, () => {});
+  const load = () => { whose(); void live.read(ask); };
+  onMount(() => { whose(); void live.open(ask, (l) => app.catalog.standing(l)); });
   // What this TV remembers about a favourite stands in until (or unless) the shop answers.
   const favourite = $derived((app.favouriteTick, app.favourites.find(pubkey)));
   const market = $derived(opened ?? favourite?.market ?? live.products[0]?.market ?? (live.loading ? undefined : 'gamma'));

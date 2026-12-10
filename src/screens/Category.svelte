@@ -1,16 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { LiveList } from '../lib/market/live.svelte';
+  import { listOf } from '../lib/market/live.svelte';
   import Loading from '../components/Loading.svelte';
   import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
 
   let { tag }: { tag: string } = $props();
-  const live = new LiveList();
-  const load = () => live.read(() => app.catalog.byTag(tag));
-  onMount(load);
+  const live = listOf(app.router.current);
+  const ask = () => app.catalog.byTag(tag);
+  const load = () => live.read(ask);
+  onMount(() => void live.open(ask, (l) => app.catalog.standing(l)));
 </script>
 
 <section class="screen">

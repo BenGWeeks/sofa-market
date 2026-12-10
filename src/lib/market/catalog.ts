@@ -144,8 +144,13 @@ export class Catalog {
 
   /** A list from a while ago, with the newest versions and without what has been withdrawn since. */
   private still(list: Listings): Listings {
+    return listed(this.standing(list), list.partial, list.later?.then((l) => this.still(l)));
+  }
+
+  /** The same for cards a page has been showing. */
+  standing(list: readonly Product[]): Product[] {
     const now = list.map((p) => ((this.versions.get(p.address)?.id ?? p.id) === p.id ? p : this.current(p.address)));
-    return listed(now.filter((p): p is Product => !!p && this.showable(p)), list.partial, list.later?.then((l) => this.still(l)));
+    return now.filter((p): p is Product => !!p && this.showable(p));
   }
 
   /**
@@ -268,17 +273,19 @@ export class Catalog {
   }
 
   private async look(address: string): Promise<Checked> {
-    const pubkey = parseAddress(address)?.pubkey ?? '', answered: QueryOptions = this.opts.marketRelays?.length ? { enough: (open) => open === 0 } : {};
-    const byAddress = this.learnDeletions([{ authors: [pubkey], '#a': [address] }], answered);
+    const pubkey = parseAddress(address)?.pubkey ?? '', answered: QueryOptions = this.opts.marketRelays?.length ? { enough: (open) => open === 0, patient: true } : {};
+    // A shop may have deleted the listing by its address or by this version's id.
+    const byId = (id: string) => this.learnDeletions([{ authors: [pubkey], '#e': [id] }], answered).all, known = this.versions.get(address)?.id;
+    const deletions = [this.learnDeletions([{ authors: [pubkey], '#a': [address] }], answered).all, ...(known ? [byId(known)] : [])];
     let sure = true;
-    const found = (await this.byAddresses([address], () => { sure = false; }, undefined, answered.enough))[0];
+    const found = (await this.byAddresses([address], () => { sure = false; }, { patient: true }, answered.enough))[0];
     if (!found) {
       if (!sure && !this.withdrawn(address)) throw new RelaysDownError();
       this.products.delete(address);
       return { product: null, sure: true };
     }
-    // A shop may have deleted the listing by its address or by this version's id.
-    const all = await Promise.all([byAddress.all, this.learnDeletions([{ authors: [pubkey], '#e': [found.id] }], answered).all]);
+    if (found.id !== known) deletions.push(byId(found.id));
+    const all = await Promise.all(deletions);
     const product = this.current(address) ?? null;
     return { product, sure: !product || (sure && all.every(Boolean)) };
   }

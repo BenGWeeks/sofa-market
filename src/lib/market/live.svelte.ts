@@ -1,10 +1,14 @@
 /**
  * A list on screen that fills in while slow relays catch up. What is shown keeps its place, and
  * later arrivals go after it. It is only ever "empty" once every relay has answered or run out of
- * time; until then it is loading.
+ * time; until then it is loading. It stays with its page, so Back shows the same cards in the same
+ * places, without any that have been withdrawn since.
  */
 import { extend, type Listings } from './catalog';
 import type { Product } from './model';
+
+/** Come back later than this and the page starts afresh. */
+export const KEEP_MS = 30 * 60_000;
 
 export class LiveList {
   products = $state.raw<Product[]>([]);
@@ -15,11 +19,24 @@ export class LiveList {
   ended = $state(false);
   down = $state(false);
   partial = $state.raw<Promise<boolean>>();
+  /** Anything else the screen shows from the same read, such as Featured. */
+  featured = $state.raw<Product[]>([]);
   #run = 0;
+  #at = 0;
+  #about = '';
+
+  /** For a screen as it opens: the list it had, if it had one about the same thing, or a new read. */
+  async open(ask: () => Promise<Listings>, still: (shown: Product[]) => Product[], about = '', now = Date.now()): Promise<void> {
+    if (!this.#run || this.down || this.#about !== about || now - this.#at > KEEP_MS) return this.read(ask, about, now);
+    this.first = still(this.products.slice(0, this.first)).length;
+    this.products = still(this.products);
+  }
 
   /** Start over with this read. A newer one makes an older one stop counting. */
-  async read(ask: () => Promise<Listings>): Promise<void> {
+  async read(ask: () => Promise<Listings>, about = this.#about, now = Date.now()): Promise<void> {
     const mine = ++this.#run;
+    this.#about = about;
+    this.#at = now;
     this.loading = true;
     this.ended = this.down = false;
     try {
@@ -42,6 +59,14 @@ export class LiveList {
       if (mine === this.#run) { this.loading = false; this.ended = true; }
     }
   }
+}
+
+const kept = new WeakMap<object, LiveList>();
+/** The list of this page in the history. Goes when the page does. */
+export function listOf(page: object): LiveList {
+  let live = kept.get(page);
+  if (!live) kept.set(page, (live = new LiveList()));
+  return live;
 }
 
 /** The same for things worked out from the listings (shops, categories): those on screen first stay first, in their order. */

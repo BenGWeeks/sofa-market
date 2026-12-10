@@ -2,15 +2,16 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { Catalog, type Category } from '../lib/market/catalog';
-  import { inOrder, LiveList } from '../lib/market/live.svelte';
+  import { inOrder, listOf } from '../lib/market/live.svelte';
   import Loading from '../components/Loading.svelte';
   import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
 
-  const live = new LiveList();
-  const load = () => live.read(() => app.catalog.recent(500));
+  const live = listOf(app.router.current);
+  const ask = () => app.catalog.recent(500);
+  const load = () => live.read(ask);
   const categories = $derived(inOrder<Category>(live, (l) => Catalog.categories(l, 1000), (c) => c.tag, 60));
-  onMount(load);
+  onMount(() => void live.open(ask, (l) => app.catalog.standing(l)));
 </script>
 
 <section class="screen">
