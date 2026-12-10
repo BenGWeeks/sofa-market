@@ -577,6 +577,76 @@ describe('suggestions', () => {
       expect(b).toEqual(a);
     });
 
+    it('keeps a suggestion that stops fitting while its "Not interested" has the focus, and the focus with it', { timeout: 60_000 }, async () => {
+      const keys = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(8)], pks = keys.map((k) => getPublicKey(k));
+      const look = (i: number) => signed(keys[i]!, 30402, [['d', `look ${i}`], ['title', `Look ${i}`], ['price', '20', 'GBP'], ['t', 'art'], ['image', `https://look-${i}.example/0.jpg`], ['shipping_option', `30406:${pks[i]}:fr`]], '', NOW + 9000);
+      const options = pks.map((pk) => ({ coord: `30406:${pk}:fr`, pubkey: pk, d: 'fr', title: 'Post', price: { amount: 2, currency: 'GBP' }, from: '', countries: ['FR'], service: 'standard', duration: '', place: '' }));
+      const title = (e: { tags: string[][] }) => e.tags[0]![1]!, small = [...deep.filter((e) => /^(food|art) /.test(title(e))), ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
+      localStorage.clear(); vi.setSystemTime((NOW + 2000) * 1000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
+      localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
+      server(false);
+      await start({ [PLEB]: { after: 10, events: [...small, look(0), look(1)] } });
+      await pass(20_000); for (let i = 0; i < 8; i++) app.visit().more(); await pass(1000);
+      const pool = app.visit().pool(), mine = [pool.find((p) => p.title === 'Look 1')!, pool.find((p) => p.title === 'Look 0')!, ...pool.filter((p) => !p.title.startsWith('Look')).slice(0, 4)];
+      app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: mine }); await pass(300);
+      const key = `no-30402:${pks[0]}:look 0`, no = document.querySelector<HTMLElement>(`[data-key="${key}"]`)!;
+      no.focus(); flush();
+      const cells = row('Suggested for you')!.cards;
+      expect(cells.slice(0, 2)).toEqual(['Look 1', 'Look 0']);
+      // Its options say France only: it no longer fits, but its cell stays, in its place, and so does the focus.
+      app.place.learn(options); await pass(1000);
+      expect(document.activeElement).toBe(no);
+      expect(no.isConnected).toBe(true);
+      expect(row('Suggested for you')!.cards).toEqual(cells.filter((t) => t !== 'Look 1'));
+    });
+
+    it('tells no other row, nor the next visit, what was seen withdrawn in a row about the viewer', { timeout: 90_000 }, async () => {
+      const keys = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(8)], pks = keys.map((k) => getPublicKey(k));
+      const look = (i: number, v: number, more: string[][] = []) => signed(keys[i]!, 30402, [['d', `look ${i}`], ['title', `Look ${i}`], ['price', '20', 'GBP'], ['t', 'art'], ['image', `https://look-${i}.example/${v}.jpg`], ['shipping_option', `30406:${pks[i]}:fr`], ...more], '', NOW + 9000 + v);
+      const options = pks.map((pk) => ({ coord: `30406:${pk}:fr`, pubkey: pk, d: 'fr', title: 'Post', price: { amount: 2, currency: 'GBP' }, from: '', countries: ['FR'], service: 'standard', duration: '', place: '' }));
+      const title = (e: { tags: string[][] }) => e.tags[0]![1]!, small = [...deep.filter((e) => /^(food|art) /.test(title(e))), ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
+      const pictures = () => JSON.stringify(rows().filter((r) => !/^(Recently viewed|Suggested for you)$/.test(r.label)).map((r) => [r.label, [...r.el.querySelectorAll('img')].map((i) => i.getAttribute('src'))]));
+      async function run(first: number) {
+        const by: Record<string, string[]> = {}, sent = [...small, look(0, 0), look(1, 0)];
+        const relays = () => Object.fromEntries([PLEB, CONDUIT, GENERAL, 'nos.lol', 'relay.damus.io', 'relay.primal.net'].map((name) => [name, { after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events: name === PLEB ? sent : [] }]));
+        localStorage.clear(); vi.setSystemTime((NOW + 2000) * 1000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
+        localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
+        localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: looked([look(first, 0), look(1 - first, 0), ...from('food').slice(0, 3)]), refused: [] }));
+        server(false);
+        await start(relays());
+        await pass(20_000); for (let i = 0; i < 8; i++) app.visit().more(); await pass(1000);
+        const read = async () => { const got = app.catalog.byShops(pks); await pass(1500); await got; await pass(1000); };
+        // The first card of Recently viewed has the focus: Look 0 for one, Look 1 for the other.
+        document.querySelector<HTMLElement>('.shelf[aria-label="Recently viewed"] .card')!.focus(); flush();
+        app.place.learn(options); await pass(1000);
+        sent.push(look(0, 1), look(1, 1)); await read();
+        // Both shops close, and open again; then the filters change, and change back, and the pictures too.
+        sent.push(...[0, 1].map((i) => signed(keys[i]!, 30402, [...look(i, 1).tags, ['status', 'closed']], '', NOW + 9002))); await read();
+        sent.push(look(0, 3), look(1, 3)); await read();
+        app.place.learn(options.map((o) => ({ ...o, countries: ['GB'] }))); await pass(200);
+        app.setFilters({ unsaid: false }); await pass(5000);
+        document.querySelector<HTMLElement>('[data-key="filter-to"]')!.focus();
+        app.place.learn(options); await pass(600);
+        sent.push(look(0, 4), look(1, 4)); await read();
+        const now = pictures(), kept = (JSON.parse(localStorage.getItem('sofa-market:last-visit')!) as { products: { title: string }[] }).products.filter((p) => p.title.startsWith('Look')).map((p) => p.title);
+        // The next visit, from the shelf this one kept, with the viewing history gone.
+        const clock = (NOW + 2000) * 1000;
+        localStorage.setItem('sofa-market:last-visit', JSON.stringify({ ...JSON.parse(localStorage.getItem('sofa-market:last-visit')!), at: clock - 60_000 }));
+        localStorage.removeItem('sofa-market:looked-at');
+        vi.setSystemTime(clock);
+        for (const k of Object.keys(by)) delete by[k];
+        // Its relay doesn't send the two first, so whatever the shelf kept of them is asked about by address.
+        sent.splice(0, sent.length, ...small);
+        await start(relays()); await pass(20_000);
+        return { now, next: pictures(), by: JSON.stringify(by), kept };
+      }
+      const a = await run(0), b = await run(1);
+      // The next visit checks, by address, what the shelf kept of the two: the same for both.
+      expect(a.kept).toEqual(['Look 0', 'Look 1']);
+      expect(Object.values(JSON.parse(a.by) as Record<string, string[]>).flat().filter((f) => f.includes('"#a":[') && f.includes(pks[0]!)).length).toBeGreaterThan(0);
+      expect(b).toEqual(a);
+    });
+
     it('with a shop whose one listing says Bristol, looked at or not, this visit and the next', { timeout: 120_000 }, async () => {
       // 85 listings from one shop, all with the same option, which doesn't say where they're sent from; only the oldest says where it is.
       // The shop is the one in the spotlight, whose listings are asked for, unless what was looked at changes that.

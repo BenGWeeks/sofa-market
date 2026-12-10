@@ -444,6 +444,9 @@ Small, and not fixed yet:
   been withdrawn (LOW).
 - "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
   day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
+- A listing without a picture, which Home doesn't show, still counts for where its shop is (LOW).
+- When a listing's new version is unfit for Home, what its earlier version said about where the shop is
+  stays known until the shop's listings are sent again (LOW).
 - Where a shop is follows changes to the first 26 delivery options its listings use. A change to any
   after those counts only once a listing that uses it is sent again (LOW).
 - Where shops are is learnt from every listing relays send, Search and shop pages included. So, with

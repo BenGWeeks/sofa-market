@@ -454,7 +454,8 @@ export class Visit {
     }
     if (rows.length !== this.rows.length || rows.some((r, i) => r !== this.rows[i])) this.rows = rows;
     this.complete = this.#allRead() && this.#ordinary(rows) < this.#wanted;
-    const news = rows.flatMap((r) => r.cards).filter((p) => !this.gone.has(p.address) && this.#d.catalog.withdrawn(p.address)).map((p) => p.address);
+    // Only what the rows everybody gets show: a row about the viewer keeps its own, and tells nothing else.
+    const news = rows.filter((r) => !this.#laid.get(r.id)?.personal).flatMap((r) => r.cards).filter((p) => !this.gone.has(p.address) && this.#d.catalog.withdrawn(p.address)).map((p) => p.address);
     if (news.length) this.gone = new Set([...this.gone, ...news]);
   }
 
@@ -467,10 +468,18 @@ export class Visit {
     let changed = false;
     // A newer version that isn't fit for Home stays as it was here, and its card says only that it isn't shown.
     const cards = r.cards.map((p) => { const now = this.#d.catalog.cached(p.address); if (now && now !== p && !notForHome(now)) { changed = true; return now; } return p; })
-      // Only this row's own card: focus on the same listing in another row, one about the viewer above all, keeps nothing here.
-      .filter((p) => { const stays = this.gone.has(p.address) || this.#d.place.fits(p) || this.#d.focused() === `${r.id}-p-${p.address}`; changed ||= !stays; return stays; });
+      // One that has gone keeps its place and says so: in a row about the viewer, without telling the others (see #lay).
+      .filter((p) => { const stays = (spec.personal ? this.#d.catalog.withdrawn(p.address) : this.gone.has(p.address)) || this.#d.place.fits(p) || this.#holds(r, p); changed ||= !stays; return stays; });
     const extra = r.done || cards.length >= ROW_LENGTH ? [] : spec.personal ? this.#mine(spec, cards, pool) : this.#arranger.add(cards, this.#candidates(spec, pool), spec, r.early);
     return changed || extra.length ? { ...r, cards: [...cards, ...extra] } : r;
+  }
+  /**
+   * Has this row's card of it, or something in its cell, the focus? Only this row's own: focus on the
+   * same listing in another row, one about the viewer above all, keeps nothing here.
+   */
+  #holds(r: Row, p: Product): boolean {
+    const key = this.#d.focused();
+    return key === `${r.id}-p-${p.address}` || (r.id === 'suggested' && key === `no-${p.address}`);
   }
   #ordinary(rows: readonly Row[]): number { return rows.filter((r) => !this.#laid.get(r.id)?.personal).length; }
   /** A row about the viewer: in its own order, counted against no other row, so the others don't depend on it. */
