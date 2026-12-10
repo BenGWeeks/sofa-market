@@ -244,7 +244,7 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
     duration: duration && duration[1] && duration[2] && unit[duration[3] ?? ''] ? `${clean(duration[1], 4)}–${clean(duration[2], 4)} ${unit[duration[3]!]}` : '',
     from: countryCode(tagValue(ev, 'pickup-country') ?? '') || originOf(tagValue(ev, 'conduit_shipping_table')),
     place: town || at,
-    pickupAt: at && town && !at.toLowerCase().includes(town.toLowerCase()) ? `${at}, ${town}` : at || town,
+    pickupAt: at && town && at.split(',').at(-1)!.trim().toLowerCase() !== town.toLowerCase() ? `${at}, ${town}` : at || town,
   };
 }
 

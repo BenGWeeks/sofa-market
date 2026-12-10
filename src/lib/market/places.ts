@@ -74,11 +74,11 @@ export function countryCode(value: string): string {
   return w ? ALL.find((c) => namesOf(c).includes(w)) ?? '' : '';
 }
 
-/** Names that may mean only part of a country (or more than one): never a whole country's name. */
-const PARTS = new Set(['england', 'scotland', 'wales', 'northern ireland', 'inghilterra', 'inglaterra', 'angleterre', 'catalunya', 'catalonia', 'holland', 'america']);
+/** Names that may mean only part of a country (or more than one): never a whole country's name. Great Britain leaves out Northern Ireland. */
+const PARTS = new Set(['england', 'scotland', 'wales', 'northern ireland', 'inghilterra', 'inglaterra', 'angleterre', 'great britain', 'britain', 'grossbritannien', 'gran bretagna', 'gran bretana', 'gra bretanha', 'grande bretagne', 'catalunya', 'catalonia', 'holland', 'america']);
 /**
- * A whole country, and nothing less: its code or its name ("UK", "GBR", "United Kingdom", "Great
- * Britain"), not a part of it ("Scotland"). What a shop delivers to, as proof at checkout.
+ * A whole country, and nothing less: its code or its name ("UK", "GBR", "United Kingdom"), not a
+ * part of it ("Scotland", "Great Britain"). What a shop delivers to, as proof at checkout.
  */
 export function wholeCountry(value: string): string {
   return PARTS.has(words(value)) ? '' : countryCode(value);

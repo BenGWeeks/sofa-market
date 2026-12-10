@@ -88,8 +88,8 @@ describe('parseShippingOption', () => {
   });
 
   it('turns a whole country’s name into its code, but not a part of one', () => {
-    const o = parseShippingOption(signed(MERCHANT_SK, 30406, [['d', 'ship1'], ['price', '5', 'GBP'], ['country', 'United Kingdom', 'uk', 'Scotland', 'Northern Ireland', 'Deutschland']]))!;
-    expect(o.countries).toEqual(['GB', 'SCOTLAND', 'NORTHERN IRELAND', 'DE']);
+    const o = parseShippingOption(signed(MERCHANT_SK, 30406, [['d', 'ship1'], ['price', '5', 'GBP'], ['country', 'United Kingdom', 'uk', 'Scotland', 'Northern Ireland', 'Great Britain', 'Deutschland']]))!;
+    expect(o.countries).toEqual(['GB', 'SCOTLAND', 'NORTHERN IRELAND', 'GREAT BRITAIN', 'DE']);
   });
 
   it('drops a Conduit table policy, which has no price tag', () => {
