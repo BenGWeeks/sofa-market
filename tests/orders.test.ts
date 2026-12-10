@@ -1969,6 +1969,29 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(w.history.get(other)!.attempts).toEqual([]);
   });
 
+  it('another order’s invoice waits for the next check, and the reveal doesn’t wait for that order', async () => {
+    const w = await invoiced(), other = '7c1f2f0e-0000-4000-8000-000000000002';
+    w.cartLines = w.linesFor(listing());
+    await w.place(w.form({ orderId: other }));
+    w.now += 60;
+    await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'pending' }));
+    expect(await w.show()).toBe('code');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(w.history.get(other)!.attempts).toEqual([]);
+    // That order busy with the phone: the reveal goes on all the same.
+    const { signEvent } = w.phone, waiting: (() => void)[] = [];
+    w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
+    const busy = w.orders.say(other, 'Is it blue?');
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    w.now += 5;
+    expect(await Promise.race([w.show(), new Promise((r) => setTimeout(() => r('held up'), 2000))])).toBe('code');
+    w.phone.signEvent = signEvent;
+    waiting.forEach((go) => go());
+    await busy;
+    await w.orders.check();
+    expect(w.history.get(other)!.attempts).toHaveLength(1);
+  });
+
   it('a provider that already knows it was paid: no code', async () => {
     const w = await invoiced();
     w.pay(0, '');
