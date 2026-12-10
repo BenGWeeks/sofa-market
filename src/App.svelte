@@ -38,6 +38,8 @@
   ];
 
   const screen = $derived(app.router.current.screen);
+  /** Orders and checkout, in a window that doesn't have them. */
+  const elsewhere = $derived(app.ordersHere !== 'yes' && ['checkout', 'orders', 'order'].includes(screen.name));
   const top = $derived(app.router.dialogs[app.router.dialogs.length - 1]?.dialog);
   const cartCount = $derived((app.cartTick, app.cart.count));
 
@@ -147,7 +149,7 @@
       {:else if screen.name === 'search'}<Search initial={screen.query ?? ''} />
       {:else if screen.name === 'product'}<ProductPage address={screen.address} />
       {:else if ORDERING && screen.name === 'cart'}<CartScreen />
-      {:else if ORDERING && app.ordersHere !== 'yes' && ['checkout', 'orders', 'order'].includes(screen.name)}<AlreadyOpen />
+      {:else if ORDERING && elsewhere}<AlreadyOpen />
       {:else if ORDERING && screen.name === 'checkout'}<Checkout merchant={screen.merchant} />
       {:else if ORDERING && screen.name === 'orders'}<Orders />
       {:else if ORDERING && screen.name === 'order'}<OrderPage orderId={screen.orderId} />
