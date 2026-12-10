@@ -2,9 +2,13 @@
  * The cart, kept per merchant: an order message goes to exactly one shop, so each shop's lines
  * check out separately.
  *
+ * Only the one window that has the orders has the cart (see ./lock). A second one would write back
+ * what the first has just ordered, or order it again.
+ *
  * Persisted to local storage, but only catalogue facts (what, how many, at what listed price).
  * Shipping addresses are never part of the cart and never stored.
  */
+import { OTHER_WINDOW } from './lock';
 import type { Price, Product, ShippingRef } from './model';
 
 export interface CartLine {
@@ -44,15 +48,24 @@ const isLine = (v: unknown): v is CartLine => {
     && Number.isInteger(l.quantity) && l.quantity > 0 && Array.isArray(l.shipping);
 };
 
+/** With a `store`: empty, and refusing every change, until `open` is called by the window that may have it. Without: just a list. */
 export class Cart {
-  lines: CartLine[];
+  lines: CartLine[] = [];
+  private lock: { readonly held: boolean } | null = null;
 
-  constructor(private readonly store?: CartStore) {
-    const loaded = store?.load();
+  constructor(private readonly store?: CartStore) {}
+
+  open(lock: { readonly held: boolean }): this {
+    this.lock = lock;
+    this.assertOpen();
+    const loaded = this.store?.load();
     this.lines = Array.isArray(loaded) ? loaded.filter(isLine).map((l) => ({ ...l, quantity: Math.min(MAX_QTY, l.quantity) })) : [];
     // Saved by a version that didn't have them.
     for (const l of this.lines) if (typeof l.rev !== 'string' || !l.rev) this.changed(l.merchant);
+    return this;
   }
+
+  private assertOpen(): void { if (this.store && !this.lock?.held) throw new Error(OTHER_WINDOW); }
 
   revision(merchant: string): string {
     return this.lines.find((l) => l.merchant === merchant)?.rev ?? '';
@@ -70,6 +83,7 @@ export class Cart {
   }
 
   add(p: Product, quantity = 1): number {
+    this.assertOpen();
     const cap = p.visibility === 'pre-order' ? MAX_QTY : Cart.cap(p.stock);
     const existing = this.lines.find((l) => l.address === p.address);
     if (existing && cap === 0) {
@@ -97,6 +111,7 @@ export class Cart {
   }
 
   setQuantity(address: string, quantity: number): void {
+    this.assertOpen();
     const line = this.lines.find((l) => l.address === address);
     if (!line) return;
     const most = Math.min(Cart.cap(line.stock), Math.floor(quantity));
@@ -121,6 +136,7 @@ export class Cart {
   }
 
   clearMerchant(merchant: string): void {
+    this.assertOpen();
     this.lines = this.lines.filter((l) => l.merchant !== merchant);
     this.persist();
   }

@@ -1355,7 +1355,7 @@ describe('one cart, one order', () => {
     const lines = cart.forMerchant(MERCHANT), orderId = w.orders.intend(MERCHANT, lines);
     return { orderId, go: async () => { const form = w.form({ orderId }), c = await w.orders.checkUp(MERCHANT, lines); return w.orders.place(form, w.orders.draft(form, c, w.rates, w.phone.pubkey), lines); } };
   };
-  const cartOn = (w: World) => new Cart({ load: () => JSON.parse(w.disk.get('cart') ?? '[]'), save: (l) => { w.disk.set('cart', JSON.stringify(l)); } });
+  const cartOn = (w: World) => new Cart({ load: () => JSON.parse(w.disk.get('cart') ?? '[]'), save: (l) => { w.disk.set('cart', JSON.stringify(l)); } }).open({ held: true });
   const filled = (w: World) => { const cart = cartOn(w); cart.add(parseProduct(listing(), NOW)!); return cart; };
   const orders = async (w: World) => new Set((await w.shopReads()).filter((m) => m.rumor.tags.some((t) => t[0] === 'type' && t[1] === '1')).map((m) => m.rumor.id)).size;
 

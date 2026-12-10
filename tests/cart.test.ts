@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Cart, MAX_QTY, type CartLine } from '../src/lib/market/cart';
+import { OTHER_WINDOW } from '../src/lib/market/lock';
 import { MERCHANT, sampleProduct } from './helpers/fakes';
 
 const OTHER = 'b'.repeat(64);
+/** This window has the lock. */
+const HERE = { held: true };
 
 describe('Cart', () => {
   it('groups lines per merchant', () => {
@@ -52,16 +55,31 @@ describe('Cart', () => {
   it('persists catalogue facts only, and drops corrupt stored lines', () => {
     let saved: CartLine[] = [];
     const store = { load: () => [{ junk: true }, null], save: (l: CartLine[]) => { saved = l; } };
-    const cart = new Cart(store);
+    const cart = new Cart(store).open(HERE);
     expect(cart.lines).toEqual([]);
     cart.add(sampleProduct());
     expect(Object.keys(saved[0]!).sort()).toEqual(['address', 'format', 'image', 'merchant', 'price', 'quantity', 'rev', 'shipping', 'stock', 'title']);
   });
 
+  it('is empty and takes nothing until this window has the lock, and stops if it loses it', () => {
+    let saves = 0;
+    const p = sampleProduct(), first = new Cart(); first.add(p);
+    const cart = new Cart({ load: () => first.lines, save: () => { saves++; } }), lock = { held: false };
+    const refuses = () => { for (const job of [() => cart.add(p), () => cart.ensure(p), () => cart.setQuantity(p.address, 2), () => cart.remove(p.address), () => cart.clearMerchant(MERCHANT)]) expect(job).toThrow(OTHER_WINDOW); };
+    expect(() => cart.open(lock)).toThrow(OTHER_WINDOW);
+    expect(cart.count).toBe(0);
+    refuses();
+    lock.held = true;
+    expect(cart.open(lock).count).toBe(1);
+    lock.held = false;
+    refuses();
+    expect([cart.count, saves]).toEqual([1, 0]);
+  });
+
   it('gives each shop’s cart a revision that is new after every change, and survives a reload', () => {
     let saved: CartLine[] = [];
     const store = { load: () => saved, save: (l: CartLine[]) => { saved = structuredClone(l); } };
-    const cart = new Cart(store), p = sampleProduct(), q = sampleProduct({ address: 'q' }), other = sampleProduct({ address: 'x', pubkey: OTHER });
+    const cart = new Cart(store).open(HERE), p = sampleProduct(), q = sampleProduct({ address: 'q' }), other = sampleProduct({ address: 'x', pubkey: OTHER });
     expect(cart.revision(MERCHANT)).toBe('');
     const seen: string[] = [];
     const note = () => { const r = cart.revision(MERCHANT); expect(seen).not.toContain(r); seen.push(r); };
@@ -72,11 +90,11 @@ describe('Cart', () => {
     cart.remove(q.address); note();
     cart.add(other);
     expect(cart.revision(MERCHANT)).toBe(seen.at(-1));
-    expect(new Cart(store).revision(MERCHANT)).toBe(seen.at(-1));
+    expect(new Cart(store).open(HERE).revision(MERCHANT)).toBe(seen.at(-1));
     // Saved by an older version, without one: it gets one, and keeps it.
     saved = saved.map(({ rev: _, ...l }) => l as CartLine);
-    const first = new Cart(store).revision(MERCHANT);
+    const first = new Cart(store).open(HERE).revision(MERCHANT);
     expect(first).toBeTruthy();
-    expect(new Cart(store).revision(MERCHANT)).toBe(first);
+    expect(new Cart(store).open(HERE).revision(MERCHANT)).toBe(first);
   });
 });

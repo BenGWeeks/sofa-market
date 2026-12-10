@@ -319,7 +319,7 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 - **One order, once.** It is saved as "sending" before anything leaves, so a timeout or a restart
   carries on with the same order instead of making a second one. The same filled cart can't be ordered
   twice.
-- **One window.** Only one window of the app reads, shows or changes orders, payments and the checkout. Any
+- **One window.** Only one window of the app reads, shows or changes the cart, the checkout, orders and payments. Any
   other says "Sofa Market is already open" there.
 - **Each account has its own orders.** Signing out, or in with another key, hides them, stops their messages
   and clears what was read, in every open window. It doesn't delete them (see "What is kept on the TV").

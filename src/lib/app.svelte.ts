@@ -46,7 +46,7 @@ export class AppState {
   history = new OrderHistory(localHistoryStore());
   historyTick = $state(0);
   #window = new OnlyWindow();
-  /** Whether this is the one window that may show and change orders: until it is, they aren't even read. */
+  /** Whether this is the one window that may show and change the cart and orders: until it is, they aren't even read. */
   ordersHere = $state<'asking' | 'yes' | 'no'>('asking');
   /** Saved delivery addresses: ciphertext only, locked to the signed-in key (see market/addresses). */
   addresses = new AddressBook(localAddressStore());
@@ -115,15 +115,17 @@ export class AppState {
     void this.openOrders();
   }
 
-  /** Read the orders, if no other window has them. */
+  /** Read the orders and the cart, if no other window has them. */
   async openOrders(): Promise<void> {
     if (!(await this.#window.claim())) { this.ordersHere = 'no'; return; }
     this.history.open(this.#window);
     this.ordersHere = 'yes';
     this.historyChanged();
     // The power went after an order was saved and before its cart was emptied? Empty it now.
+    this.cart.open(this.#window);
     for (const merchant of this.cart.byMerchant().keys()) if (this.history.spent(this.cart.revision(merchant))) { this.cart.clearMerchant(merchant); this.cartChanged(); }
     // Finish whatever was interrupted: an order on its way out, a receipt still owed.
+    this.cartChanged();
     void this.orders.work();
     setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
   }

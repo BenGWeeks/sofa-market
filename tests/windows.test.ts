@@ -9,11 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import type { OrderRecord } from '../src/lib/market/history';
 import type { Screen } from '../src/lib/nav/router.svelte';
-import { MERCHANT } from './helpers/fakes';
+import { MERCHANT, sampleProduct } from './helpers/fakes';
 
 vi.mock('../src/lib/ordering', async (original) => ({ ...(await original<object>()), ORDERING: true }));
 
-const ORDERS = 'sofa-market:orders', SESSION = 'sofa-market:signer', BUYER = getPublicKey(generateSecretKey()), OTHER = getPublicKey(generateSecretKey());
+const ORDERS = 'sofa-market:orders', CART = 'sofa-market:cart', SESSION = 'sofa-market:signer', BUYER = getPublicKey(generateSecretKey()), OTHER = getPublicKey(generateSecretKey());
 const session = (userPubkey: string) => JSON.stringify({ clientSecret: 'ab'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: null }, userPubkey });
 const record = (over: Partial<OrderRecord>): OrderRecord => ({
   orderId: 'live-1111', merchant: MERCHANT, buyer: BUYER, createdAt: Math.floor(Date.now() / 1000), totalSats: 4321, lines: [{ address: `30402:${MERCHANT}:mug`, title: 'Speckled mug', quantity: 1 }],
@@ -63,7 +63,7 @@ async function open() {
     return { app, act, close, shows: (screen: Screen) => act(() => { app.router.stack = [{ screen }]; return render(App).body.replace(/<!--.*?-->/g, ''); }) };
   });
 }
-const ORDER_SCREENS: Screen[] = [{ name: 'orders' }, { name: 'order', orderId: 'live-1111' }, { name: 'order', orderId: 'prac-2222' }, { name: 'checkout', merchant: MERCHANT }];
+const ORDER_SCREENS: Screen[] = [{ name: 'orders' }, { name: 'order', orderId: 'live-1111' }, { name: 'order', orderId: 'prac-2222' }, { name: 'checkout', merchant: MERCHANT }, { name: 'cart' }];
 const orderIds = () => (JSON.parse(disk.get(ORDERS)!) as { orders: OrderRecord[] }).orders.map((r) => r.orderId);
 
 describe('two windows on one TV', () => {
@@ -99,6 +99,24 @@ describe('two windows on one TV', () => {
     expect(disk.get(ORDERS)).toBe(before);
     a.act(() => a.app.history.remove('prac-2222'));
     expect(orderIds()).toEqual(['live-1111']);
+  });
+
+  it('only the first has the cart: what was ordered there can’t come back from the second', async () => {
+    const onDisk = () => JSON.parse(disk.get(CART)!) as { title: string }[], p = sampleProduct({ title: 'Speckled mug' });
+    const first = await open();
+    first.act(() => { first.app.cart.add(p); first.app.cartChanged(); });
+    const a = first, b = await open(), no = /already open in another window/;
+    expect(onDisk()).toHaveLength(1);
+    expect([a.app.cart.count, b.app.cart.count]).toEqual([1, 0]);
+    expect(a.shows({ name: 'cart' })).toContain('Speckled mug');
+    // The order is placed and its cart emptied, as checkout does.
+    a.act(() => { a.app.cart.clearMerchant(MERCHANT); a.app.cartChanged(); });
+    const before = disk.get(CART);
+    for (const job of [() => b.app.cart.add(sampleProduct({ address: 'other' })), () => b.app.cart.ensure(p), () => b.app.cart.setQuantity(p.address, 2), () => b.app.cart.clearMerchant(MERCHANT)]) expect(() => b.act(job)).toThrow(no);
+    expect(disk.get(CART)).toBe(before);
+    expect(onDisk()).toEqual([]);
+    a.close();
+    await vi.waitFor(async () => { const again = await open(); expect(again.app.ordersHere).toBe('yes'); expect(again.app.cart.count).toBe(0); });
   });
 
   it('the second gets them once the first has closed, as they are by then', async () => {

@@ -85,7 +85,7 @@ beforeAll(async () => {
   const pool = new AbstractSimplePool({ verifyEvent, websocketImplementation: net.WebSocket, maxWaitForConnection: 3000 });
   const signer = BunkerSigner.fromBunker(generateSecretKey(), { pubkey: getPublicKey(bunkerSk), relays: [SIGNER], secret: null }, { pool } as never);
 
-  const cart = new Cart(localCartStore());
+  const cart = new Cart(localCartStore()).open({ held: true });
   cart.add(parseProduct(listing)!);
   const dispatcher = new Dispatcher(true);
   history = new OrderHistory(localHistoryStore()).open({ held: true });
