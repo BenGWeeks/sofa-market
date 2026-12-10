@@ -216,8 +216,25 @@ export class Visit {
     const is = new Map(row.products.map((p, i) => [p.address, i]));
     const spec: Spec = { id: row.id, label: row.label, order: 'given', personal: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
     this.#extra = [...this.#extra.filter((s) => s.id !== row.id), spec];
+    this.#only(spec);
+  }
+
+  /**
+   * What was looked at has been read (after Home began: it never waits for it). "Recently viewed"
+   * fills its place, and nothing else changes.
+   */
+  recall(): void {
+    if (this.has('viewed')) return;
+    const viewed = [...this.#d.viewed()].slice(0, ROW_LENGTH);
+    if (viewed.length < MIN_ROW) return;
+    const at = new Map(viewed.map((a, i) => [a, i]));
+    this.#only({ id: 'viewed', label: 'Recently viewed', order: 'given', personal: true, at, fits: (p) => at.has(p.address), fed: 'yes' });
+  }
+
+  /** A row about the viewer, filled in its own place: the other rows are brought up to date on their own schedule. */
+  #only(spec: Spec): void {
     this.#fill(spec);
-    const at = this.rows.findIndex((r) => r.id === row.id);
+    const at = this.rows.findIndex((r) => r.id === spec.id);
     if (at < 0) return; // its place isn't laid yet: it is filled when it is
     const cards = this.#mine(spec, [], this.#good([], false));
     if (cards.length) this.rows = this.rows.map((r, i) => (i === at ? { ...r, cards, done: cards.length >= ROW_LENGTH } : r));

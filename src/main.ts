@@ -3,8 +3,7 @@ import './app.css';
 import App from './App.svelte';
 import { app } from './lib/app.svelte';
 
-// What was looked at is read first (a moment, from IndexedDB), so Home's first visit has it.
-void app.remember().finally(() => {
-  app.start();
-  mount(App, { target: document.getElementById('app')! });
-});
+app.start();
+mount(App, { target: document.getElementById('app')! });
+// What was looked at comes from IndexedDB, alongside: nothing public waits for it (see AppState.remember).
+void app.remember();

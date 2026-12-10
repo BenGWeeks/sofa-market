@@ -5,11 +5,16 @@
  */
 type Req<T = unknown> = { result: T; error: unknown; onsuccess?: () => void; onerror?: () => void; onupgradeneeded?: () => void };
 const later = (f: () => void) => void Promise.resolve().then(f);
+
 const slot = (db: string, store: string, key: string) => `fake-idb:${db}:${store}:${key}`;
 
 export function installFakeIndexedDB(): void {
   if (globalThis.indexedDB) return;
   const fake = {
+    /** How long opening it takes, for tests of a slow (or stalled) store: `(indexedDB as { delay }).delay`. */
+    delay: 0,
+    /** Every write fails, as a full or broken store's would: nothing is written, and the transaction says so. */
+    fail: false,
     open(name: string) {
       const stores = new Set<string>(JSON.parse(localStorage.getItem(`fake-idb:${name}`) ?? '[]') as string[]);
       const db = {
@@ -19,11 +24,15 @@ export function installFakeIndexedDB(): void {
           const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; error: unknown; objectStore: (s: string) => unknown } = {
             error: null,
             objectStore: () => {
-              const done = <T>(result: T): Req<T> => { const r: Req<T> = { result, error: null }; later(() => tx.oncomplete?.()); return r; };
+              const done = <T>(result: T, write = false): Req<T> => {
+                const r: Req<T> = { result, error: null }, failed = write && fake.fail;
+                later(() => { if (failed) { tx.error = new Error('could not write'); tx.onerror?.(); } else tx.oncomplete?.(); });
+                return r;
+              };
               return {
                 get: (key: string) => done(localStorage.getItem(slot(name, store, key)) ?? undefined),
-                put: (v: string, key: string) => { localStorage.setItem(slot(name, store, key), v); return done(key); },
-                delete: (key: string) => { localStorage.removeItem(slot(name, store, key)); return done(undefined); },
+                put: (v: string, key: string) => { if (!fake.fail) localStorage.setItem(slot(name, store, key), v); return done(key, true); },
+                delete: (key: string) => { if (!fake.fail) localStorage.removeItem(slot(name, store, key)); return done(undefined, true); },
               };
             },
           };
@@ -31,7 +40,8 @@ export function installFakeIndexedDB(): void {
         },
       };
       const req: Req = { result: db, error: null };
-      later(() => { if (!localStorage.getItem(`fake-idb:${name}`)) req.onupgradeneeded?.(); req.onsuccess?.(); });
+      const opened = () => { if (!localStorage.getItem(`fake-idb:${name}`)) req.onupgradeneeded?.(); req.onsuccess?.(); };
+      if (fake.delay) setTimeout(opened, fake.delay); else later(opened);
       return req;
     },
   };

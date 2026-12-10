@@ -17,7 +17,7 @@ import { sampleProduct } from './helpers/fakes';
 const NOW = 1_765_000_000_000, DAY = 86_400_000;
 const hex = (n: number) => String(n).padStart(64, '0');
 const item = (n: number, title: string, over: Partial<Product> = {}): Product => sampleProduct({ address: `30402:${hex(over.pubkey ? Number(over.pubkey) : n)}:${n}`, pubkey: hex(n), id: hex(n), d: String(n), title, images: [{ url: 'https://a.example/1', order: 0 }], createdAt: n, ...over });
-const memory = (v: unknown = null): HistoryStore & { v: unknown } => ({ v, load() { return this.v; }, save(x) { this.v = JSON.parse(JSON.stringify(x)); }, clear() { this.v = null; } });
+const memory = (v: unknown = null): HistoryStore & { v: unknown } => ({ v, load() { return this.v; }, save(x) { this.v = JSON.parse(JSON.stringify(x)); }, clear() { this.v = null; }, flush: async () => true });
 
 /** Topics are directions; `off` turns a little away from them, each in its own way. */
 const TOPICS = ['coffee', 'lamp', 'bike', 'scarf', 'radio', 'map'];

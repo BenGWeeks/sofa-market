@@ -28,11 +28,14 @@ export function describe(p: Product): string {
 }
 export const learnable = (p: Product): boolean => !p.test && !p.contentWarning && !sensitive(p);
 
-export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void }
+/** `flush`: once what was written so far is safely kept, whether all of it was. */
+export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void; flush(): Promise<boolean> }
 /** Kept for this run only. */
-export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; } });
+export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; }, flush: async () => true });
 
 const DB = 'sofa-market', STORE = 'kv', KEY = 'looked-at', LEGACY = 'sofa-market:looked-at';
+/** Waited for at most this long: a stalled database is treated as none, for this run. */
+export const OPEN_MS = 1500;
 function openDb(): Promise<IDBDatabase> {
   return new Promise((ok, no) => {
     const r = indexedDB.open(DB, 1);
@@ -41,37 +44,57 @@ function openDb(): Promise<IDBDatabase> {
     r.onerror = () => no(r.error);
   });
 }
+/** Settles once the transaction has committed (or failed), not merely once the request is answered. */
 function run<T>(db: IDBDatabase, mode: IDBTransactionMode, act: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   return new Promise((ok, no) => {
     const t = db.transaction(STORE, mode), r = act(t.objectStore(STORE));
     t.oncomplete = () => ok(r.result);
-    t.onerror = t.onabort = () => no(t.error);
+    t.onerror = t.onabort = () => no(t.error ?? new Error('not kept'));
   });
 }
 const parse = (v: unknown): unknown => { try { return typeof v === 'string' ? JSON.parse(v) : null; } catch { return null; } };
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((ok, no) => {
+    const timer = setTimeout(() => no(new Error('timed out')), ms);
+    p.then((v) => { clearTimeout(timer); ok(v); }, (e: unknown) => { clearTimeout(timer); no(e); });
+  });
+}
 
 /**
  * What was looked at, in IndexedDB: in localStorage it would share room with last time's shelf, the
  * filters, saved shops and shop names, so how much was looked at could decide which of those are kept.
- * What an earlier version left in localStorage is moved here. If IndexedDB can't be had, it is kept
- * for this run only.
+ * What an earlier version left in localStorage is moved here, and deleted there only once it is kept
+ * here. If IndexedDB can't be had within `OPEN_MS`, it is kept for this run only, and an earlier
+ * version's copy stays where it is. Nothing public waits for any of this (see `AppState.remember`).
  */
-export async function openHistory(): Promise<HistoryStore> {
+export async function openHistory(ms = OPEN_MS): Promise<HistoryStore> {
   let legacy: unknown = null;
-  try { legacy = parse(localStorage.getItem(LEGACY)); localStorage.removeItem(LEGACY); } catch { /* none */ }
+  try { legacy = parse(localStorage.getItem(LEGACY)); } catch { /* none */ }
+  let db: IDBDatabase, value: unknown;
   try {
-    const db = await openDb();
-    let value = legacy ?? parse(await run(db, 'readonly', (s) => s.get(KEY)));
-    if (legacy !== null) await run(db, 'readwrite', (s) => s.put(JSON.stringify(legacy), KEY));
-    // One at a time, in order: the last word written is the one kept.
-    let queue = Promise.resolve();
-    const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => {}, () => {}); };
+    db = await within(openDb(), ms);
+    value = legacy ?? parse(await within(run(db, 'readonly', (s) => s.get(KEY)), ms));
+    if (legacy !== null) {
+      await within(run(db, 'readwrite', (s) => s.put(JSON.stringify(legacy), KEY)), ms);
+      try { localStorage.removeItem(LEGACY); } catch { /* moved all the same */ }
+    }
+  } catch {
+    // For this run only. An earlier version's copy stays, and goes only when cleared.
     return {
-      load: () => value,
-      save: (v) => { value = v; const json = JSON.stringify(v); write((s) => s.put(json, KEY)); },
-      clear: () => { value = null; write((s) => s.delete(KEY)); },
-    };
-  } catch { return memoryHistory(legacy); }
+      ...memoryHistory(legacy),
+      clear() { try { localStorage.removeItem(LEGACY); } catch { /* checked in flush */ } },
+      flush: async () => { try { return localStorage.getItem(LEGACY) === null; } catch { return false; } },
+    } satisfies HistoryStore as HistoryStore;
+  }
+  // One at a time, in order: the last word written is the one kept.
+  let queue = Promise.resolve(), failed = false;
+  const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => {}, () => { failed = true; }); };
+  return {
+    load: () => value,
+    save: (v) => { value = v; const json = JSON.stringify(v); write((s) => s.put(json, KEY)); },
+    clear: () => { value = null; write((s) => s.delete(KEY)); },
+    flush: async () => { await queue; const ok = !failed; failed = false; return ok; },
+  };
 }
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -125,5 +148,6 @@ export class Looks {
 
   set(on: boolean, now = Date.now()): void { this.on = on; this.#save(now); }
   /** Everything that was remembered is gone; only whether suggestions are on is kept. */
-  clear(now = Date.now()): void { this.looks = []; this.refused = []; this.store.clear(); if (!this.on) this.#save(now); }
+  /** True once that is kept, false if it couldn't be. */
+  clear(now = Date.now()): Promise<boolean> { this.looks = []; this.refused = []; this.store.clear(); if (!this.on) this.#save(now); return this.store.flush(); }
 }

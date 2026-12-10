@@ -81,7 +81,10 @@ alike, the row stays empty, in its place.
 - **It stays on this TV**, in the browser's IndexedDB (database `sofa-market`, key `looked-at`), with
   "Not interested": at most 200 of each, for 90 days. Not in localStorage, so however much was looked at,
   it never takes the room last time's shelf, the filters, saved shops or shop names need. A copy an
-  earlier version left in localStorage is moved there and deleted. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
+  earlier version left in localStorage is moved there, and deleted from localStorage only once IndexedDB
+  has it. Home never waits for it: it is read alongside, and "Recently viewed" fills its place when it
+  comes. If IndexedDB doesn't answer within 1.5 s, what you look at is kept for that run only. "Clear
+  viewing history" says it is done only once IndexedDB and the model's helper both have it so. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
   and shops this TV opens, as they must to answer, but nothing is asked of them because of what you looked
   at earlier. So "Recently viewed" has only what is among the listings Home reads for everybody: something
   older shows again once you open it.

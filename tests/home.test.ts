@@ -24,9 +24,9 @@ async function start(relays: Record<string, FakeRelay>) {
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
   const { default: App } = await import('../src/App.svelte');
-  await app.remember();
   app.start();
   const running = mount(App, { target: document.getElementById('app')! });
+  void app.remember(); // alongside, as main.ts does
   stop = () => void unmount(running);
   (flush = () => flushSync())();
 }
@@ -453,7 +453,8 @@ describe('suggestions', () => {
     const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
 
     /** `extra`: more for the main relay to have; `held`: of those, what it doesn't have this time. */
-    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, held = [] as typeof events, filter = 'filter-to' } = {}) {
+    /** `delay`: how long reading what was looked at takes; `age`: how old last time's shelf is. */
+    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, held = [] as typeof events, filter = 'filter-to', delay = 0, age = 60_000, stored = false } = {}) {
       // What each relay is asked, in the order it is asked.
       const by: Record<string, string[]> = {}, relay = (name: string, events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events });
       const clock = NOW * 1000 + 2_000_000;
@@ -461,8 +462,11 @@ describe('suggestions', () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.4);
       localStorage.clear();
       // Every visit starts at the same time: last time's shelf was put away a minute before, or it would be from the future, and not read.
-      localStorage.setItem('sofa-market:last-visit', shelf && JSON.stringify({ ...JSON.parse(shelf), at: clock - 60_000 }));
-      if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
+      localStorage.setItem('sofa-market:last-visit', shelf && JSON.stringify({ ...JSON.parse(shelf), at: clock - age }));
+      // `stored`: already in IndexedDB; otherwise where an earlier version left it, to be moved.
+      if (looks.length && stored) { localStorage.setItem('fake-idb:sofa-market', '["kv"]'); localStorage.setItem('fake-idb:sofa-market:kv:looked-at', JSON.stringify({ on: true, looks, refused: [] })); }
+      else if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
+      (indexedDB as unknown as { delay: number }).delay = delay;
       server();
       await start({ [PLEB]: relay(PLEB, [...events, ...extra.filter((e) => !held.includes(e))]), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
       await pass(2000);
@@ -475,6 +479,7 @@ describe('suggestions', () => {
       const seen = { pictures, personal, layout, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
       // Then "Delivers to UK" on, which asks for the shops that deliver here, and off again.
       click(filter); await pass(9000); click(filter); await pass(3000);
+      (indexedDB as unknown as { delay: number }).delay = 0;
       return { ...seen, by, asked: Object.values(by).flat(), after: localStorage.getItem('sofa-market:last-visit')! };
     }
 
@@ -510,6 +515,19 @@ describe('suggestions', () => {
       expect([a.shelf, b.shelf, c.shelf].map((x) => JSON.parse(x).products)).toEqual([0, 1, 2].map(() => JSON.parse(none.shelf).products));
       const kept = (JSON.parse(a.shelf) as { products: { address: string }[] }).products.map((p) => p.address);
       expect(kept).toEqual([...kept].sort());
+    });
+
+    it('starts the same however long what was looked at takes to read, with a shelf about to expire too', { timeout: 120_000 }, async () => {
+      const { after: shelf } = await visit([], '', 0), looks = looked([...fresh.slice(0, 4), ...from('food')]), DAYS = 14 * 86_400_000;
+      const out = async (delay: number, age: number) => { const r = await visit(looks, shelf, 8, { delay, age, stored: true }); return { by: r.by, pictures: r.pictures, viewed: r.rows.find((x) => x.label === 'Recently viewed')!.cards.length }; };
+      for (const age of [60_000, DAYS - 5]) {
+        // At once, in 8 ms, or not at all (2 s: given up on after 1.5 s, and kept for this run only).
+        const now = await out(0, age), soon = await out(8, age), stalled = await out(2000, age);
+        expect([now.viewed > 0, soon.viewed > 0, stalled.viewed]).toEqual([true, true, 0]);
+        for (const other of [soon, stalled]) expect({ by: other.by, pictures: other.pictures }).toEqual({ by: now.by, pictures: now.pictures });
+      }
+      // The shelf 5 ms from its end was still read: one 5 ms past it isn't, and Home asks otherwise.
+      expect((await out(0, DAYS + 5)).by).not.toEqual((await out(0, DAYS - 5)).by);
     });
 
     it('when suggestions are ready changes only their own row, not when the others change', { timeout: 60_000 }, async () => {
@@ -634,11 +652,13 @@ describe('suggestions', () => {
         const clock = (NOW + 2000) * 1000;
         localStorage.setItem('sofa-market:last-visit', JSON.stringify({ ...JSON.parse(localStorage.getItem('sofa-market:last-visit')!), at: clock - 60_000 }));
         localStorage.removeItem('sofa-market:looked-at');
+        localStorage.removeItem('fake-idb:sofa-market:kv:looked-at'); // where it was moved to, too: none at all
         vi.setSystemTime(clock);
         for (const k of Object.keys(by)) delete by[k];
         // Its relay doesn't send the two first, so whatever the shelf kept of them is asked about by address.
         sent.splice(0, sent.length, ...small);
         await start(relays()); await pass(20_000);
+        expect(app.looks.looks).toEqual([]);
         return { now, next: pictures(), by: JSON.stringify(by), kept };
       }
       const a = await run(0), b = await run(1);
@@ -803,9 +823,27 @@ describe('suggestions', () => {
     expect(app.looks.looks).toHaveLength(0);
     expect(localStorage.getItem('sofa-market:looked-at')).toBeNull();
     expect(localStorage.getItem('fake-idb:sofa-market:kv:looked-at') ?? '').not.toMatch(/food/);
+    expect(app.toasts.map((t) => t.text)).toContain('Viewing history cleared.');
     expect(localStorage.getItem('sofa-market:last-visit')).toBeNull(); // until the next read makes a new one
     expect(forgotten).toBe(1);
     app.router.tabTo({ name: 'home' }); await pass(9000);
     expect(suggested()).toBeUndefined();
+  });
+
+  it('says so when what was looked at couldn’t be cleared from this TV’s storage', async () => {
+    server();
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    for (const i of [1, 2, 3]) await look(`food ${i}`, i, 5000);
+    (indexedDB as unknown as { fail: boolean }).fail = true;
+    try {
+      app.router.tabTo({ name: 'settings' }); await pass(300);
+      click('clear-looks'); await pass(300);
+      [...document.querySelector('[role="dialog"]')!.querySelectorAll('button')].find((b) => b.textContent === 'Clear it')!.click();
+      for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+      await pass(300);
+      expect(app.toasts.map((t) => t.text)).toEqual(['Viewing history couldn’t be cleared from this TV’s storage. Try again.']);
+      expect(localStorage.getItem('fake-idb:sofa-market:kv:looked-at')).toMatch(/food 3/); // still there
+    } finally { (indexedDB as unknown as { fail: boolean }).fail = false; }
   });
 });

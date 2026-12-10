@@ -191,8 +191,17 @@ export class AppState {
   /** What was looked at, on this TV only. */
   /** Until `remember` has read what is kept, nothing. */
   looks = new Looks(memoryHistory());
-  /** What was looked at, as kept on this TV (in IndexedDB). Done before Home is first worked out. */
-  async remember(): Promise<void> { this.looks = new Looks(await openHistory()); this.looksTick++; }
+  /**
+   * What was looked at, as kept on this TV (in IndexedDB). Read alongside everything else, never
+   * before it: Home's first requests, its seed and its shelf are the same however long this takes.
+   * When it comes, the rows about the viewer fill their places, and nothing else changes.
+   */
+  async remember(): Promise<void> {
+    this.looks = new Looks(await openHistory());
+    this.looksTick++;
+    const visit = this.#visit;
+    if (visit) { visit.recall(); void this.suggest(visit); }
+  }
   /** Bumped when that, or the setting, changes. */
   looksTick = $state(0);
   get remembering(): boolean { void this.looksTick; return this.looks.on; }
@@ -227,9 +236,12 @@ export class AppState {
   setSuggestions(on: boolean): void { this.looks.set(on); this.looksTick++; this.#forgetSuggested(); }
   /** Also what was worked out from it, and last time's shelf, which is made anew from what is read next. */
   async clearLooks(): Promise<void> {
-    this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
-    if (await this.#suggester.forget()) this.toast('Viewing history cleared.');
-    else this.toast('Viewing history cleared, but what was worked out from it couldn’t be deleted. Try again.', 'error');
+    const kept = this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
+    // Said only once both are done: the history's own store, and what the model worked out from it.
+    const [gone, forgotten] = await Promise.all([kept, this.#suggester.forget()]);
+    if (!gone) this.toast('Viewing history couldn’t be cleared from this TV’s storage. Try again.', 'error');
+    else if (!forgotten) this.toast('Viewing history cleared, but what was worked out from it couldn’t be deleted. Try again.', 'error');
+    else this.toast('Viewing history cleared.');
   }
   /** Rows made from what was looked at go at once, not at the next visit. */
   #forgetSuggested(): void {
