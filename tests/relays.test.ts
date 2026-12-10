@@ -1,6 +1,7 @@
 import type { NostrEvent } from 'nostr-tools/core';
+import type { Filter } from 'nostr-tools/filter';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GRACE_MS, MAX_WAIT_MS, RelaysDownError, makeQuery, type Connect } from '../src/lib/nostr/query';
+import { GRACE_MS, KEY_WAIT_MS, MAX_EVENT_CHARS, MAX_PER_RELAY, MAX_WAIT_MS, RelaysDownError, makeQuery, sizeOf, type Connect } from '../src/lib/nostr/query';
 
 const ev = (id: string): NostrEvent => ({ id, kind: 1, pubkey: 'p', created_at: 1, tags: [], content: '', sig: '' });
 /** Each relay: [delay before it answers, what it has], 'down' (refuses) or 'silent' (never answers). */
@@ -59,6 +60,46 @@ describe('reading from several relays', () => {
   it('stops soon after there is enough', async () => {
     let n = 0;
     expect((await run({ a: [50, ['1']], b: 'silent', c: 'silent' }, { onEvent: () => n++, enough: () => n >= 1 })).took).toBe(50 + GRACE_MS);
+  });
+
+  it('gives the relays that matter most longer, and says which didn’t answer', async () => {
+    const missing: string[][] = [];
+    const options = { key: ['m1', 'm2'], onDone: (_all: NostrEvent[], r: string[]) => missing.push(r) };
+    expect(await run({ m1: [300, ['1']], m2: [1500, ['2']], g: [100, ['3']], h: [200, []], i: 'silent' }, options)).toEqual({ ids: ['1', '2', '3'], took: 1500 + GRACE_MS });
+    expect(await run({ m1: [300, ['1']], m2: 'silent', g: [100, ['3']] }, options)).toEqual({ ids: ['1', '3'], took: 300 + KEY_WAIT_MS });
+    expect(await run({ m1: 'down', m2: 'down', g: [100, ['3']] }, options)).toEqual({ ids: ['3'], took: 100 });
+    expect(missing).toEqual([[], ['m2'], ['m1', 'm2']]);
+  });
+
+  it('a quick read answers at once, then goes on to get the rest from the key relays', async () => {
+    const done: [string[], string[]][] = [];
+    const options = { quick: true, key: ['m1', 'm2'], onDone: (all: NostrEvent[], r: string[]) => done.push([all.map((e) => e.id).sort(), r]) };
+    expect(await run({ m1: [300, ['1']], m2: [1500, ['2']], g: [100, ['3']] }, options)).toEqual({ ids: ['1', '3'], took: 100 + GRACE_MS });
+    expect(await run({ m1: [300, ['1']], m2: 'silent', g: [100, ['3']] }, options)).toEqual({ ids: ['1', '3'], took: 100 + GRACE_MS });
+    expect(done).toEqual([[['1', '2', '3'], []], [['1', '3'], ['m2']]]);
+    expect(closed).toBe(6);
+    // Others having nothing says nothing about the marketplaces: wait for those.
+    expect(await run({ m1: [1500, ['1']], m2: [1600, ['2']], g: [100, []], h: [100, []], i: [100, []] }, options)).toEqual({ ids: ['1', '2'], took: 1600 });
+  });
+
+  it('general relays having nothing proves nothing while the marketplaces’ own are down', async () => {
+    const general: Record<string, Plan> = { a: [10, []], b: [20, []], c: [30, []], d: [40, []] };
+    expect((await run({ m1: 'down', m2: 'down', ...general }, { key: ['m1', 'm2'] }) as { error: unknown }).error).toBeInstanceOf(RelaysDownError);
+    expect(await run({ m1: [10, []], m2: 'down', ...general }, { key: ['m1', 'm2'] })).toMatchObject({ ids: [] });
+  });
+
+  it('takes no more from a relay than it asked for, and nothing absurdly big', async () => {
+    const ids = (n: number, p = '') => Array.from({ length: n }, (_, i) => `${p}${i}`);
+    const ask = async (filter: Filter, plan: Record<string, Plan>) => { const r = makeQuery(net(plan))(Object.keys(plan), filter); await vi.advanceTimersByTimeAsync(MAX_WAIT_MS + 1); return (await r).length; };
+    expect(await ask({ kinds: [1], limit: 20 }, { flood: [10, ids(5000, 'x')], ok: [20, ids(20)] })).toBe(40);
+    expect(await ask({ kinds: [1] }, { flood: [10, ids(5000)] })).toBe(MAX_PER_RELAY);
+    expect(sizeOf({ content: 'abc', tags: [['t', 'ab']] })).toBe(8);
+    expect(sizeOf({ content: 'x'.repeat(MAX_EVENT_CHARS + 1), tags: [] })).toBe(Infinity);
+    expect(sizeOf({ content: '', tags: Array.from({ length: 6000 }, () => ['t']) })).toBe(Infinity);
+    const huge: Connect = async () => ({ subscribe: (_f, on) => { setTimeout(() => { on.onevent({ ...ev('big'), content: 'x'.repeat(MAX_EVENT_CHARS + 1) }); on.onevent(ev('ok')); on.oneose(); }, 5); return { close() {} }; } });
+    const r = makeQuery(huge)(['a'], { kinds: [1] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await r).map((e) => e.id)).toEqual(['ok']);
   });
 
   it('tells "nobody answered" from "there is nothing"', async () => {

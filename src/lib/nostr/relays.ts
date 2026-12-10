@@ -5,14 +5,22 @@
  */
 import type { NostrEvent, VerifiedEvent } from 'nostr-tools/core';
 import { SimplePool } from 'nostr-tools/pool';
+import { verifyEvent } from 'nostr-tools/pure';
 import { ORDERING, OrderingOffError } from '../ordering';
-import { makeQuery } from './query';
+import { makeQuery, sizeOf } from './query';
 
 export type { Query } from './query';
 export type Publish = (relays: string[], event: VerifiedEvent | NostrEvent) => Promise<{ ok: number; failed: number }>;
 
 let pool: SimplePool | undefined;
-const getPool = (): SimplePool => (pool ??= new SimplePool());
+const getPool = (): SimplePool => {
+  if (!pool) {
+    pool = new SimplePool();
+    // An absurdly big event is dropped before the slow part, checking its signature.
+    pool.verifyEvent = ((ev) => sizeOf(ev) !== Infinity && verifyEvent(ev)) as typeof verifyEvent;
+  }
+  return pool;
+};
 
 export const queryRelays = makeQuery((url, connectionTimeout) => getPool().ensureRelay(url, { connectionTimeout }));
 
