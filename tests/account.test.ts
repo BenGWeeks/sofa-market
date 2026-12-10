@@ -47,9 +47,12 @@ describe('the profile of whoever is signed in', () => {
 
 describe('the menu’s account item and the Account page', () => {
   let stop: (() => void) | undefined, app: AppState, flush: () => void, asked: Filter[];
-  async function start(relays: Record<string, FakeRelay>) {
+  async function start(relays: Record<string, FakeRelay>, mocks: { signer?: Record<string, unknown>; ordering?: boolean } = {}) {
     stop?.();
     vi.resetModules();
+    vi.doUnmock('../src/lib/nostr/signer'); vi.doUnmock('../src/lib/ordering');
+    if (mocks.signer) vi.doMock('../src/lib/nostr/signer', async (real) => ({ ...(await real<object>()), ...mocks.signer }));
+    if (mocks.ordering !== undefined) vi.doMock('../src/lib/ordering', async (real) => ({ ...(await real<object>()), ORDERING: mocks.ordering }));
     globalThis.WebSocket = FakeSocket;
     setRelays(relays);
     history.replaceState(null, '', '/');
@@ -80,7 +83,93 @@ describe('the menu’s account item and the Account page', () => {
     globalThis.IntersectionObserver = class { observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
     Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
   });
-  afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.doUnmock('../src/lib/nostr/signer'); vi.doUnmock('../src/lib/ordering'); });
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); await pass(300); };
+  /** Pairing that answers only when the test says. */
+  function slowPairing() {
+    let answer!: (pubkey: string) => void;
+    const cancel = vi.fn();
+    const pairIdentity = vi.fn(() => ({ uri: 'nostrconnect://' + 'd'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', pubkey: new Promise<string>((r) => { answer = r; }), cancel }));
+    return { pairIdentity, cancel, answer: (k: string) => answer(k) };
+  }
+
+  it('shows the sign-in dialog with identity-only wording when ordering is off', async () => {
+    await start({ [PLEB]: mine() });
+    item().click(); await pass(300);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Sign in with your phone to show your name and picture. The TV never signs or posts anything.');
+    expect(dialog.textContent).not.toMatch(/order|receipt|encrypt|deliver/i);
+    expect(dialog.querySelector('svg[aria-label="QR code"]')).not.toBeNull();
+  });
+
+  it('throws away a sign-in that answers after Cancel, and closes no other dialog', async () => {
+    const p = slowPairing();
+    await start({ [PLEB]: mine() }, { signer: { pairIdentity: p.pairIdentity } });
+    item().click(); await pass(300);
+    expect(p.pairIdentity).toHaveBeenCalledOnce();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === 'Cancel')!.click();
+    await settle();
+    expect(p.cancel).toHaveBeenCalled();
+    expect(app.router.dialogs).toHaveLength(0);
+    // Something else opens; then the phone answers, late.
+    app.router.openDialog({ kind: 'confirm', title: 'Another', body: 'B', confirmLabel: 'OK', onConfirm: () => {} }); await pass(100);
+    p.answer(ME); await settle();
+    expect(app.userPubkey).toBe('');
+    expect(localStorage.getItem('sofa-market:identity')).toBeNull();
+    expect(app.router.dialogs.map((d) => d.dialog.kind)).toEqual(['confirm']);
+    expect(item().textContent!.trim()).toBe('Sign in');
+  });
+
+  it('keeps only the key when a sign-in counts', async () => {
+    const p = slowPairing();
+    await start({ [PLEB]: mine() }, { signer: { pairIdentity: p.pairIdentity } });
+    item().click(); await pass(300);
+    p.answer(ME); await settle();
+    expect(app.userPubkey).toBe(ME);
+    expect(app.signer).toBeNull();
+    expect(localStorage.getItem('sofa-market:identity')).toBe(ME);
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull(); // no client secret
+    expect(app.router.dialogs).toHaveLength(0);
+  });
+
+  it('with ordering on, lets go of a signer whose answer came after Cancel', async () => {
+    let answer!: (v: unknown) => void;
+    const close = vi.fn(async () => {});
+    const startPairing = vi.fn(() => ({ uri: 'nostrconnect://' + 'd'.repeat(64) + '?relay=wss%3A%2F%2Fr.invalid&secret=x', session: new Promise((r) => { answer = r; }), cancel: vi.fn() }));
+    await start({ [PLEB]: mine() }, { ordering: true, signer: { startPairing } });
+    item().click(); await pass(300);
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === 'Cancel')!.click();
+    await settle();
+    answer({ signer: { close, getPublicKey: async () => ME }, saved: session }); await settle();
+    expect(close).toHaveBeenCalledOnce();
+    expect(app.userPubkey).toBe('');
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull();
+  });
+
+  it('Back from the Account page opened in Settings returns to Settings, on its button', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    await start({ [PLEB]: mine() });
+    app.router.tabTo({ name: 'settings' }); await pass(300);
+    const button = document.querySelector<HTMLElement>('[data-key="settings-account"]')!;
+    button.focus(); button.click(); await pass(300);
+    expect(app.router.current.screen.name).toBe('account');
+    document.querySelector<HTMLElement>('[data-key="account-back"]')!.click();
+    await settle();
+    expect(app.router.current.screen.name).toBe('settings');
+    expect(at()).toBe('settings-account');
+  });
+
+  it('asks again for a profile that has dropped out of what is kept', async () => {
+    const others = Array.from({ length: MAX_ACCOUNTS }, () => generateSecretKey());
+    const all = [profile({ name: 'me' }), ...others.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `other ${i}` }), 1_765_000_000))];
+    localStorage.setItem('sofa-market:identity', ME);
+    await start({ [PLEB]: mine(all) });
+    expect(asked).toHaveLength(1);
+    for (const k of others) { app.adoptIdentity(getPublicKey(k)); await pass(3000); }
+    app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(2);
+    expect(item().querySelector('.who')!.textContent).toBe('me');
+  });
 
   it('signed out, says Sign in at the foot of the menu, is never focused by itself, and opens pairing', async () => {
     await start({ [PLEB]: mine() });

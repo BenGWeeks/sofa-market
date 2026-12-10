@@ -11,7 +11,7 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
-import { localAccountStore, parseAccount, type Account } from './market/account';
+import { localAccountStore, MAX_ACCOUNTS, parseAccount, type Account } from './market/account';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
@@ -37,6 +37,9 @@ import { checkSettled, requestInvoice } from './pay/lnurl';
 export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
 
 const SESSION_KEY = 'sofa-market:signer';
+/** With ordering off: who signed in, and nothing else (no signer, no client secret). */
+const IDENTITY_KEY = 'sofa-market:identity';
+const isKey = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
@@ -90,11 +93,12 @@ export class AppState {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
     try {
       const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
-      if (!isSavedSession(saved)) return;
+      if (ORDERING) { if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false); return; }
       // With ordering off there is nothing to sign, so the phone's signer isn't even contacted:
-      // signing in only says who you are (the menu's account item).
-      if (ORDERING) this.adopt(resumeSession(saved), saved, false);
-      else { this.userPubkey = saved.userPubkey; this.#knowAccount(saved.userPubkey); }
+      // signing in only says who you are (the menu's account item). An older build's whole session
+      // counts for its key alone.
+      const who = localStorage.getItem(IDENTITY_KEY) ?? (isSavedSession(saved) ? saved.userPubkey : '');
+      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); }
     } catch { /* no saved session */ }
   }
 
@@ -318,15 +322,24 @@ export class AppState {
     this.#knowAccount(saved.userPubkey);
   }
 
+  /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
+  adoptIdentity(pubkey: string): void {
+    if (!isKey(pubkey)) return;
+    this.signer = null;
+    this.userPubkey = pubkey;
+    try { localStorage.setItem(IDENTITY_KEY, pubkey); } catch { /* for this session only */ }
+    this.#knowAccount(pubkey);
+  }
+
   /** The signed-in key's own profile (kind 0): name and picture for the menu and the Account screen. */
   account = $state.raw<Account | null>(null);
   #accounts = localAccountStore();
-  /** Keys whose profile was asked for this session: once each. */
-  #accountAsked = new Set<string>();
+  /** Keys whose profile was asked for this session: once each, while it is still kept (as many as are kept). */
+  #accountAsked: string[] = [];
   #knowAccount(pubkey: string): void {
     this.account = this.#accounts.load(pubkey);
-    if (this.#accountAsked.has(pubkey)) return;
-    this.#accountAsked.add(pubkey);
+    if (this.#accountAsked.includes(pubkey) && this.account) return;
+    this.#accountAsked = [pubkey, ...this.#accountAsked.filter((k) => k !== pubkey)].slice(0, MAX_ACCOUNTS);
     void this.#askAccount(pubkey);
   }
   async #askAccount(pubkey: string): Promise<void> {
@@ -347,6 +360,7 @@ export class AppState {
     this.userPubkey = '';
     this.account = null;
     localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(IDENTITY_KEY);
     this.setMode('dry-run');
   }
 

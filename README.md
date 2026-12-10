@@ -213,7 +213,8 @@ Settings links to the same page. Only your own profile (kind 0) is asked for, fr
 app already reads, at most once a session. It is kept on this TV (`sofa-market:accounts`, up to 4
 keys), so it shows at once next time. The picture follows the same rules as every other picture:
 public https addresses only. Your phone's signer is never asked to sign anything here. With ordering
-switched off, it isn't even contacted after a restart: the TV only remembers who you are.
+switched off, signing in asks only for your public key, the connection to the phone is closed once
+it arrives, and the TV keeps nothing but that key.
 
 ## Voice search: Sofa listens, not this page
 
@@ -306,8 +307,11 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
 ## Safety
 
 - **Ordering is switched off.** The code that sends events refuses to run (`Dispatcher` and
-  `publishToRelays` both check), no phone signer is connected, and the cart, checkout, orders and
-  account screens aren't in the built app. `tests/ordering.test.ts` covers this.
+  `publishToRelays` both check), and the cart, checkout and orders screens aren't in the built app.
+  `tests/ordering.test.ts` covers this. You can sign in with your phone, but only so the menu can show
+  your name and picture. The phone is asked for your public key and nothing else: no signing, no
+  encryption. The connection is closed as soon as the key arrives, and only the key is kept (no
+  client secret). A sign-in that answers after you cancel is ignored.
 - **No keys and no wallet on the TV.**
 - **Strangers' addresses.** Pictures are loaded only over https from public names, never from an IP
   address or a home-network name. A Content-Security-Policy lets only the app's own scripts run.
