@@ -5,6 +5,8 @@
  * counts as not said.
  */
 
+import type { Product, ShippingOption } from './model';
+
 /** alpha-2 alpha-3 pairs: every country seen on real listings, and their neighbours. */
 const CODES = 'AD AND AE ARE AL ALB AM ARM AR ARG AT AUT AU AUS BA BIH BE BEL BG BGR BR BRA CA CAN CH CHE CL CHL CN CHN CO COL CR CRI CY CYP CZ CZE DE DEU DK DNK EC ECU EE EST EG EGY ES ESP FI FIN FR FRA GB GBR GE GEO GH GHA GR GRC GT GTM HK HKG HN HND HR HRV HU HUN ID IDN IE IRL IL ISR IN IND IS ISL IT ITA JP JPN KE KEN KR KOR LI LIE LT LTU LU LUX LV LVA MA MAR MC MCO MD MDA ME MNE MK MKD MT MLT MW MWI MX MEX MY MYS NA NAM NG NGA NI NIC NL NLD NO NOR NZ NZL PA PAN PE PER PH PHL PK PAK PL POL PT PRT PY PRY RO ROU RS SRB RU RUS SE SWE SG SGP SI SVN SK SVK SV SLV TH THA TR TUR TW TWN UA UKR US USA UY URY VE VEN VN VNM ZA ZAF'.split(' ');
 const ALPHA2 = new Map<string, string>();
@@ -20,9 +22,12 @@ const ALIASES: Record<string, string[]> = {
 };
 /** Places that settle which country is meant when only a town is given. */
 const TOWNS: Record<string, string[]> = {
-  GB: ('london manchester birmingham leeds glasgow edinburgh bristol liverpool sheffield cardiff belfast brighton newcastle nottingham leicester southampton portsmouth plymouth norwich '
-    + 'aberdeen dundee inverness stirling swansea newport exeter cambridge oxford york bath reading derby coventry hull sunderland wolverhampton stoke ipswich peterborough luton bournemouth '
-    + 'middlesbrough blackpool preston lancaster carlisle durham lincoln gloucester cheltenham worcester hereford shrewsbury chester canterbury guildford colchester chelmsford hitchin').split(' ').concat(['milton keynes', 'stoke on trent', 'newcastle upon tyne']),
+  GB: ('london manchester leeds glasgow edinburgh bristol liverpool sheffield cardiff belfast brighton nottingham leicester southampton norwich aberdeen dundee inverness swansea exeter coventry sunderland '
+    + 'wolverhampton ipswich bournemouth middlesbrough blackpool cheltenham shrewsbury guildford colchester chelmsford hitchin').split(' ').concat(['milton keynes', 'stoke on trent', 'newcastle upon tyne']),
+};
+/** Towns with a bigger or equal namesake elsewhere: only with their county or a postcode. */
+const SHARED: Record<string, string[]> = {
+  GB: 'birmingham newcastle portsmouth plymouth stirling newport cambridge oxford york bath reading derby hull stoke peterborough luton preston lancaster carlisle durham lincoln gloucester worcester hereford chester canterbury'.split(' '),
 };
 /** Parts of a country that may follow a town: "Bristol, Somerset". */
 const REGIONS: Record<string, string[]> = {
@@ -86,8 +91,9 @@ export function namesCountry(text: string, country: string): boolean {
   // A town on its own, or with its county or postcode. Any other company and it isn't clear.
   const towns = TOWNS[country] ?? [], regions = REGIONS[country] ?? [];
   const parts = plain(text).split(/[,·|/()\n;–—]| - /).map((p) => words(p).replace(/^((city|town) of|greater|central|inner|north|south|west|near|in|ships from|from) /, '')).filter(Boolean);
-  return parts.some((p) => towns.includes(p))
-    && parts.every((p) => towns.includes(p) || regions.includes(p) || (country === 'GB' && /^[a-z]{1,2}\d[a-z\d]?( \d[a-z]{2})?$/.test(p)));
+  const shared = SHARED[country] ?? [], narrower = (p: string) => regions.includes(p) || (country === 'GB' && /^[a-z]{1,2}\d[a-z\d]?( \d[a-z]{2})?$/.test(p));
+  return (parts.some((p) => towns.includes(p)) || (parts.some((p) => shared.includes(p)) && parts.some(narrower)))
+    && parts.every((p) => towns.includes(p) || shared.includes(p) || narrower(p));
 }
 
 const FAR = /\b(world ?wide|anywhere in the world|todo el mundo|tutto il mondo|monde entier|weltweit)\b/;
@@ -106,3 +112,45 @@ export const shipsWorldwide = (text: string): boolean => {
   }
   return false;
 };
+
+/** Does it name some other place we know? ("Danville, IN", "Trieste, Italia".) */
+const namesElsewhere = (text: string, country: string): boolean => {
+  const w = words(text.slice(0, 200)), whole = countryCode(text);
+  if (!w || whole) return !!whole && whole !== country;
+  return (country !== 'US' && (US_STATES.some((s) => has(w, s)) || /,\s*[A-Z]{2}(\s+\d{5})?\s*(,|$)/.test(text)))
+    || ELSEWHERE.some((s) => has(w, s)) || ALL.some((c) => c !== country && namesOf(c).some((n) => n.length > 2 && has(w, n)));
+};
+
+export interface Reach {
+  /** Can it be delivered there? 'digital' = nothing to deliver. 'unknown' is never counted as yes. */
+  to: 'yes' | 'digital' | 'no' | 'unknown';
+  /** Is the shop (or the item) there? */
+  from: 'yes' | 'no' | 'unknown';
+  /** The shop's own option that covers it, cheapest first: what delivery costs. */
+  by: ShippingOption[];
+  /** Where it can be collected in person in that country, in the shop's words. */
+  collect: string[];
+}
+
+/** What a listing says about delivery to, and being in, a country. `options`: its shipping options that we know. */
+export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 'where' | 'handover' | 'summary' | 'description'>, options: readonly ShippingOption[], country: string): Reach {
+  const codes = (o: ShippingOption) => o.countries.map((c) => countryCode(c));
+  const pickup = (o: ShippingOption) => o.service === 'pickup' || /\bpick ?up\b|\bcollect(ion)? in person\b/i.test(o.title);
+  const posted = options.filter((o) => !pickup(o)), collected = options.filter(pickup);
+  const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital' || saysWorldwide(o.title) || namesCountry(o.title, country));
+  const by = posted.filter(covers).sort((a, b) => a.price.amount - b.price.amount);
+  const told = `${p.handover ?? ''}`;
+  const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(told) ? 'digital'
+    : by.length ? 'yes'
+      // Every option lists its countries, and this isn't one of them. That beats any "worldwide" in the text.
+      : posted.length && posted.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
+        : saysWorldwide(told) || shipsWorldwide(`${p.summary}\n${p.description}`) ? 'yes'
+          : 'unknown';
+
+  const places = [p.where ?? '', ...collected.map((o) => o.place ?? '')].filter(Boolean);
+  const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);
+  const from = sentFrom.includes(country) || places.some((t) => namesCountry(t, country)) ? 'yes'
+    : sentFrom.length || places.some((t) => namesElsewhere(t, country)) ? 'no' : 'unknown';
+  const here = (o: ShippingOption) => o.from === country || (!o.from && (namesCountry(o.place ?? '', country) || (codes(o).length === 1 && codes(o)[0] === country)));
+  return { to, from, by, collect: [...new Set(collected.filter(here).map((o) => o.place ?? ''))] };
+}

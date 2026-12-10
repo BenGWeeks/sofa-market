@@ -13,6 +13,7 @@
 import type { NostrEvent } from 'nostr-tools/core';
 import { Bounded } from '../bounded';
 import { KIND, type Collection, type Market, type MerchantProfile, type Price, type Product, type ProductImage, type ShippingOption } from './model';
+import { countryCode } from './places';
 import { isTestListing } from './testing';
 
 const MAX_TEXT = 200;
@@ -98,6 +99,15 @@ export function parsePrice(tag: string[] | undefined): Price | null {
   const currency = normaliseCurrency(tag[2]);
   if (!Number.isFinite(amount) || amount < 0 || amount > 1e12 || !currency) return null;
   return { amount, currency };
+}
+
+const words = (t: string[]): [string, string] | null => { const v = clean(t[1], 80).toLowerCase(); return v ? [v, v] : null; };
+
+/** Its `location` tag. On a photo that says where it was taken, not where the shop is; a geohash says nothing readable. */
+function whereIs(ev: NostrEvent, tags: string[]): string {
+  if (tags.some((t) => /^(photos?|photography|stock photos?|landscape)$/.test(t))) return '';
+  const v = clean(tagValue(ev, 'location'), 120);
+  return /^[0-9b-hjkmnp-z]{6,12}$/.test(v) && /\d/.test(v) ? '' : v;
 }
 
 /** Which order dialect a merchant expects, from the app that published the listing. */
@@ -204,7 +214,14 @@ export function parseProduct(ev: NostrEvent, now = Date.now() / 1000): Product |
     market: detectMarket(client),
     contentWarning: ev.tags.some((t) => t[0] === 'content-warning'),
     test: isTestListing({ title, summary, description, tags, marked }),
+    where: whereIs(ev, tags),
+    handover: [...collect(ev, 'delivery', 4, words), ...collect(ev, 'shipping', 4, words)].map(([, v]) => v).join(' / '),
   };
+}
+
+/** Conduit's price table says which country it ships from. */
+function originOf(table: string | undefined): string {
+  return table && table.length < 20_000 ? countryCode(/"originCountry"\s*:\s*"([A-Za-z]{2,3})"/.exec(table)?.[1] ?? '') : '';
 }
 
 export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
@@ -212,8 +229,9 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
   const d = tagValue(ev, 'd');
   const price = parsePrice(ev.tags.find((t) => t[0] === 'price'));
   if (!d || !price) return null;
-  const countries = tagsNamed(ev, 'country').flatMap((t) => t.slice(1)).map((c) => clean(c, 3).toUpperCase()).filter((c) => /^[A-Z]{2,3}$/.test(c));
+  const countries = tagsNamed(ev, 'country').flatMap((t) => t.slice(1)).map((c) => clean(c, 60)).map((c) => (/^[A-Za-z]{2,3}$/.test(c) ? c.toUpperCase() : countryCode(c))).filter(Boolean);
   const duration = ev.tags.find((t) => t[0] === 'duration');
+  const town = clean(tagValue(ev, 'pickup-city'), 60), at = clean(tagValue(ev, 'pickup-address'), 120) || clean(tagValue(ev, 'location'), 120);
   const unit: Record<string, string> = { H: 'hours', D: 'days', W: 'weeks', M: 'months', Y: 'years' };
   return {
     coord: `${KIND.SHIPPING}:${ev.pubkey}:${d}`,
@@ -224,6 +242,8 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
     countries: [...new Set(countries)],
     service: clean(tagValue(ev, 'service'), 20).toLowerCase(),
     duration: duration && duration[1] && duration[2] && unit[duration[3] ?? ''] ? `${clean(duration[1], 4)}–${clean(duration[2], 4)} ${unit[duration[3]!]}` : '',
+    from: countryCode(tagValue(ev, 'pickup-country') ?? '') || originOf(tagValue(ev, 'conduit_shipping_table')),
+    place: town || at,
   };
 }
 
