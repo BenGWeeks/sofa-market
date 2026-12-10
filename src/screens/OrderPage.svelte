@@ -183,7 +183,8 @@
     app.router.openDialog({
       kind: 'keyboard', title: 'Proof of payment', submitLabel: 'Check it',
       hint: `${about}. Your wallet shows it with the payment, as “preimage” or “proof”: 64 letters and numbers.`,
-      onSubmit: (v) => act(() => app.orders.prove(orderId, v), () => ownSay(app.history.get(orderId), 'receipt')),
+      // The toast is about the invoice this proof turned out to be for, and nothing else.
+      onSubmit: (v) => { let hash = ''; return act(async () => { const p = await app.orders.prove(orderId, v); hash = p.hash; return p.waiting; }, () => ownSay(app.history.get(orderId), 'receipt', hash)); },
     });
   }
   function notPaid(a: PaymentAttempt) {

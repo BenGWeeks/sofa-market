@@ -31,8 +31,23 @@ export interface Outgoing {
   hash?: string;
   /** Saved right before its first try at a relay: from then on the shop may have it, answer or not. */
   tried?: true;
-  /** The shop's message is signed and saved, the buyer's copy not yet: it is asked for next, not this one again. */
-  copyOwed?: true;
+}
+
+/**
+ * The buyer's copy of a notice whose shop wrap is signed and saved, still to be signed itself. Only the
+ * ids are kept, never the message: it is made again from the order's own saved facts (see orders.ts),
+ * and `rumor` says it is the very message the shop got. It goes once the buyer's wrap is saved in its
+ * place, and only then; or with a shop wrap that is let go before it was ever tried.
+ */
+export interface CopyOwed {
+  what: 'receipt' | 'paid' | 'unpaid' | 'cancel';
+  hash?: string;
+  /** When the message was written: the buyer's copy carries the same time, so the two are one message. */
+  at: number;
+  /** The inner (unsigned) message's id, the same in both copies. */
+  rumor: string;
+  /** The shop's wrap it goes with. */
+  shopWrap: string;
 }
 
 /** When a message was written, and its id to break a tie: tells newer from older for good. */
@@ -74,7 +89,7 @@ export interface PaymentAttempt {
   /** The provider says it was paid, without a proof. */
   settledAt?: number;
   provenAt?: number;
-  /** Kept only until the receipt has gone out. */
+  /** Kept only until the receipt has gone out, to the shop and the buyer's own copy. */
   preimage?: string;
   /** The proof-bearing receipt (kind 17), only ever after `provenAt`. */
   receipt?: 'pending' | 'sent';
@@ -125,6 +140,8 @@ export interface OrderRecord {
   closedAt?: number;
   /** When this TV first read the shop's "completed". It stays completed, whatever the shop says after. */
   completedAt?: number;
+  /** Buyer's copies still to be signed (see CopyOwed). */
+  copiesOwed?: CopyOwed[];
 }
 
 /** A checkout under way: the order id it will have, so starting again doesn't make another order. */
@@ -262,7 +279,7 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 };
 
 /** Something is still to be sent, without the buyer doing anything. */
-export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
+export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || !!r.copiesOwed?.length || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
 /**
  * What to say after the buyer's action, from that message's own saved status, read when it is done: never
  * from the rest of the queue. `ok`: the shop's inbox relay took it. null: nothing of its own to say.
@@ -277,7 +294,7 @@ export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'u
     return r.cancelNotice === 'sent' ? { text: `Cancelled. ${took}`, ok: true } : { text: `Cancelled. ${later}`, ok: false };
   }
   if (what === 'receipt') {
-    const a = r.attempts.filter((x) => x.provenAt).sort((x, y) => y.provenAt! - x.provenAt!)[0];
+    const a = r.attempts.find((x) => x.hash === hash);
     if (!a?.receipt) return null;
     return a.receipt === 'sent' ? { text: `That’s right. ${took}`, ok: true } : { text: `That’s right. The receipt isn’t in the shop’s inbox yet. This TV keeps trying.`, ok: false };
   }
@@ -296,7 +313,7 @@ export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string
 
 const FIELDS = new Set<string>([
   'orderId', 'merchant', 'buyer', 'createdAt', 'totalSats', 'agreedSats', 'lines', 'mode', 'cartRev', 'stage', 'pays', 'outbox', 'answered', 'heard',
-  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt', 'closedAt', 'completedAt',
+  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt', 'closedAt', 'completedAt', 'copiesOwed',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
   'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying',
@@ -309,7 +326,16 @@ function assertSafe(r: OrderRecord): void {
     if (a.receipt && !a.provenAt) throw new Error('There is no receipt without proof of payment');
   }
   for (const o of r.outbox) if (o.wrap.kind !== GIFT_WRAP_KIND || !looksLikeNip44(o.wrap.content)) throw new Error('Order records must not store a message that isn’t encrypted');
+  for (const c of r.copiesOwed ?? []) if (!isCopyOwed(c)) throw new Error('Order records must not store a message that isn’t encrypted');
 }
+
+const ID = /^[0-9a-f]{64}$/;
+/** Ids and nothing else. */
+const isCopyOwed = (c: unknown): c is CopyOwed => {
+  const x = c as CopyOwed;
+  return !!x && typeof x === 'object' && Object.keys(x).every((k) => ['what', 'hash', 'at', 'rumor', 'shopWrap'].includes(k)) && ['receipt', 'paid', 'unpaid', 'cancel'].includes(x.what)
+    && Number.isInteger(x.at) && (x.hash === undefined || ID.test(x.hash)) && ID.test(x.rumor) && ID.test(x.shopWrap);
+};
 
 export function recordFromDraft(d: OrderDraft, mode: 'dry-run' | 'live', pays: OrderRecord['pays'], cartRev: string, outbox: Outgoing[] = []): OrderRecord {
   return {
@@ -332,7 +358,7 @@ function revive(v: unknown, version: number): OrderRecord | null {
   const r = v as OrderRecord;
   if (!r || typeof r !== 'object' || typeof r.orderId !== 'string' || typeof r.merchant !== 'string' || typeof r.buyer !== 'string' || !Array.isArray(r.lines) || typeof r.totalSats !== 'number') return null;
   // Anything damaged in it, and it is kept the same way: there is nothing safe to go on with.
-  if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts) || !r.attempts.every(isAttempt) || !r.outbox.every((o) => !!o?.wrap)) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
+  if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts) || !r.attempts.every(isAttempt) || !r.outbox.every((o) => !!o?.wrap) || (r.copiesOwed !== undefined && (!Array.isArray(r.copiesOwed) || !r.copiesOwed.every(isCopyOwed)))) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
   // A test version of this one also kept a request's deadline on its invoices: without it, they are just older invoices.
   return withValidEnds({ ...Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))), attempts: r.attempts.map((a) => Object.fromEntries(Object.entries(a).filter(([k]) => ATTEMPT_FIELDS.has(k)))) } as unknown as OrderRecord);
 }

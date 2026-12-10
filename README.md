@@ -389,8 +389,11 @@ shops to read all the relays they list.
 
 Your own copy of each message goes to your own inbox relays on its own, not held up by a message for the shop that is
 stuck. A receipt, an "I've paid", a correction or a cancellation is signed one wrap at a time and each is saved as soon
-as it is signed: if the phone stops before your copy, only your copy is asked for next time. If the shop's wrap has
-already gone out by then, that one notice has no copy for you.
+as it is signed: if the phone stops before your copy, only your copy is asked for next time. The shop's wrap still
+goes meanwhile, and your copy stays owed until it is signed, whatever happens to the shop's. It is made again from
+what the order already keeps, with the time the message was first written, so it is the very same message the shop
+got (the same inner event id). Only ids are kept for it, never the message itself; a receipt's proof of payment is
+kept until your copy of the receipt is made.
 
 **Who can see what.** The order and your delivery details are private between you and the shop. Relays
 and the payment provider still see some facts:
