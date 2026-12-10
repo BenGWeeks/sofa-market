@@ -300,7 +300,9 @@ code off this screen. It can't stop a wallet from paying a code it has already s
 **The shop's latest word.** A code shows only if your inbox was read to the end in the last 75 seconds, so never
 straight after a restart. While it is on screen the inbox is read again every 30 seconds, and the code goes away
 if the shop cancelled, asks for another amount, or the inbox can't be read. The screen says when it was last
-read. If your inbox relay wants a login each time, your phone may ask you to approve it each time.
+read. If your inbox relay wants a login, your phone is asked once, when you open the order: the connection then
+stays open until you leave the page. If it is lost, or the phone doesn't open a message, the code goes away and
+nothing is read by itself any more until you press "Check for an answer".
 
 **After a cancellation**, by you or the shop, the order and any unsent invoice message aren't sent any more. An
 invoice that was shown is still watched, a receipt that is owed is still sent, and so are your own copies.

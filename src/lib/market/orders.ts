@@ -100,6 +100,9 @@ export class Orders {
   private phoneRest = new Map<string, number>();
   /** When the shops' messages were last read, all of them (Unix seconds). In memory only, so a restart always reads before it shows a code. */
   readAt = 0;
+  /** Why the inbox isn't read by itself any more, or '': reading on would keep asking the phone for something. */
+  private paused = '';
+  private pagesOpen = 0;
   private ownInbox: { pubkey: string; at: number; inbox: Inbox } | null = null;
 
   constructor(private readonly d: OrderDeps) {
@@ -142,15 +145,26 @@ export class Orders {
 
   /** Forget what was read for the last account. Called when somebody signs out, or another signs in. */
   forget(): void {
+    this.reader?.inbox.close();
     this.reader = null;
+    this.paused = '';
     this.readAt = 0;
     this.ownInbox = null;
     this.phoneRest.clear();
   }
   private readerFor(pubkey: string): ReplyReader {
-    if (this.reader?.buyer !== pubkey) this.reader = new ReplyReader(this.d.mailbox, pubkey, this.d.skipStore);
+    if (this.reader?.buyer !== pubkey) {
+      this.reader?.inbox.close();
+      this.reader = new ReplyReader(this.d.mailbox, pubkey, this.d.skipStore);
+    }
     return this.reader;
   }
+  /** While an order's page is open, so are the connections to the buyer's inbox: one login is enough. Returns what to call when it closes. */
+  pageOpen(): () => void {
+    this.pagesOpen++;
+    return () => { this.pagesOpen--; this.rest(); };
+  }
+  private rest(): void { if (!this.pagesOpen) this.reader?.inbox.rest(); }
   /** What the shop has said about one of the signed-in buyer's orders, as far as it has been read. */
   conversation(orderId: string): OrderMessage[] {
     const r = this.own(orderId);
@@ -349,10 +363,13 @@ export class Orders {
   /**
    * Read the buyer's inbox, act on what the shops said, and fetch an invoice where one is due.
    * Returns a problem to show, or ''. `about`: an order to include however old it is.
-   * `quick`: only what can be new since the last time.
+   * `itself`: nobody pressed anything. Then only what can be new is read, the phone isn't asked to
+   * log in, and once the phone has to be asked again for what it didn't do, it waits for the buyer.
    */
-  check(about = '', quick = false): Promise<string> {
+  check(about = '', itself = false): Promise<string> {
     return this.locked('', async () => {
+      if (itself && this.paused) return this.paused;
+      this.paused = '';
       const account = this.d.account(), at = this.now();
       if (!account) return 'Sign in with your phone to read the shop’s answer.';
       const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
@@ -360,11 +377,15 @@ export class Orders {
       const inbox = await this.myInbox(account.pubkey);
       if (inbox.state !== 'ok') return BUYER_INBOX_PROBLEM[inbox.state];
       const reader = this.readerFor(account.pubkey), oldest = Math.min(...mine.map((r) => r.createdAt));
-      const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: quick ? Math.max(oldest, this.readAt) : oldest });
+      const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: itself ? Math.max(oldest, this.readAt) : oldest, login: !itself });
+      this.rest();
       // Somebody else's turn by now? Then this is none of their business.
       if (this.d.account()?.pubkey !== account.pubkey) return '';
-      let problem = result.phoneSilent ? 'Your phone did not answer, so there may be more to read.'
-        : result.phoneRefused ? 'Your phone wouldn’t open some messages, so there may be more to read.'
+      const phone = result.loginNeeded ? 'Your phone would have to approve reading your inbox again.'
+        : result.phoneSilent ? 'Your phone did not answer, so there may be more to read.'
+        : result.phoneRefused ? 'Your phone wouldn’t open some messages, so there may be more to read.' : '';
+      if (phone) this.paused = `${phone} Press “Check for an answer” to go on.`;
+      let problem = this.paused ? this.paused
         : result.unreachable ? 'Couldn’t reach your own inbox relays. Try again in a moment.'
         : result.left ? `There are ${result.left} more messages in your inbox to look through. Check again to go on.` : '';
       const all = !problem;
@@ -377,7 +398,7 @@ export class Orders {
         }).catch((e) => { problem ||= messageOf(e); });
       }
       // What couldn't be noted down might have been a cancellation.
-      if (!noted) this.readAt = 0;
+      if (!noted || this.paused) this.readAt = 0;
       else if (all && this.d.account()?.pubkey === account.pubkey) this.readAt = at;
       this.d.onChange?.();
       return problem;

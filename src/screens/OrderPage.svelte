@@ -91,11 +91,12 @@
   }
   const ACCEPTED = 'The shop’s inbox relay accepted it';
 
-  async function check(quiet = false, quick = false) {
+  /** `itself`: not because of a button. */
+  async function check(quiet = false, itself = false) {
     if (!live || checking) return;
     checking = true;
     try {
-      trouble = await app.orders.check(orderId, quick);
+      trouble = await app.orders.check(orderId, itself);
       const r = app.myOrder(orderId);
       messages = r ? app.orders.conversation(orderId) : [];
       if (!quiet && trouble) app.toast(trouble, 'error');
@@ -119,8 +120,9 @@
     // While there is a code to pay, keep asking whether the shop still wants it paid.
     setInterval(() => { if (onScreen) void check(true, true); }, 30_000),
   ];
+  const closed = app.orders.pageOpen();
   onMount(() => { if (live && app.signer) void check(true); });
-  onDestroy(() => timers.forEach(clearInterval));
+  onDestroy(() => { timers.forEach(clearInterval); closed(); });
 
   const resend = () => act(async () => {
     await app.orders.work(orderId);

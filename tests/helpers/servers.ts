@@ -63,9 +63,11 @@ export class LocalRelay {
   /** Everything clients sent, as it arrived. */
   frames: string[] = [];
   logins: string[] = [];
+  /** For every event it was given: who was logged in on that connection, or ''. */
+  writers: string[] = [];
   private server: Server;
   private sockets = new Set<Socket>();
-  private clients = new Set<{ subs: Map<string, Filter[]>; send: (m: unknown[]) => void }>();
+  private clients = new Set<{ deaf?: boolean; subs: Map<string, Filter[]>; send: (m: unknown[]) => void }>();
 
   constructor(readonly name: string, readonly options: RelayOptions = {}) {
     this.server = createServer((_req, res) => { res.writeHead(426).end(); });
@@ -73,16 +75,16 @@ export class LocalRelay {
     this.server.on('upgrade', (req, socket) => {
       const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
       socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-      let loggedIn = false;
+      let loggedIn = '';
       const write = textFrames(socket, (text) => {
         this.frames.push(text);
-        if (this.options.mute) return;
+        if (this.options.mute || client.deaf) return;
         const [verb, ...rest] = JSON.parse(text) as [string, ...unknown[]];
         if (verb === 'AUTH') {
           const ev = rest[0] as NostrEvent;
-          loggedIn = ev.kind === 22242 && verifyEvent(ev) && ev.tags.some((t) => t[0] === 'challenge' && t[1] === 'hello');
+          loggedIn = ev.kind === 22242 && verifyEvent(ev) && ev.tags.some((t) => t[0] === 'challenge' && t[1] === 'hello') ? ev.pubkey : '';
           if (loggedIn) this.logins.push(ev.pubkey);
-          send(['OK', ev.id, loggedIn, '']);
+          send(['OK', ev.id, !!loggedIn, '']);
         } else if (verb === 'REQ') {
           const [id, ...filters] = rest as [string, ...Filter[]];
           if (this.options.loginToRead && !loggedIn) { send(['CLOSED', id, 'auth-required: log in first']); return; }
@@ -93,6 +95,7 @@ export class LocalRelay {
         } else if (verb === 'CLOSE') client.subs.delete(rest[0] as string);
         else if (verb === 'EVENT') {
           const ev = rest[0] as NostrEvent;
+          this.writers.push(loggedIn);
           if (this.options.loginToWrite && !loggedIn) { send(['OK', ev.id, false, 'auth-required: log in first']); return; }
           if (this.options.refuse) { send(['OK', ev.id, false, this.options.refuse]); return; }
           if (!verifyEvent(JSON.parse(JSON.stringify(ev)) as NostrEvent)) { send(['OK', ev.id, false, 'invalid: bad signature']); return; }
@@ -103,7 +106,7 @@ export class LocalRelay {
         }
       });
       const send = (m: unknown[]) => write(JSON.stringify(m));
-      const client = { subs: new Map<string, Filter[]>(), send };
+      const client: { deaf?: boolean; subs: Map<string, Filter[]>; send: (m: unknown[]) => void } = { subs: new Map<string, Filter[]>(), send };
       this.clients.add(client);
       socket.on('close', () => this.clients.delete(client));
       socket.on('error', () => {});
@@ -111,6 +114,11 @@ export class LocalRelay {
     });
   }
   listen = () => listen(this.server);
+  /** How many connections there are to it. */
+  get open(): number { return this.clients.size; }
+  /** Cuts them all, or stops hearing them without saying so. New ones are fine. */
+  hangUp(): void { for (const s of this.sockets) s.destroy(); }
+  deafen(): void { for (const c of this.clients) c.deaf = true; }
   /** Events clients published (not logins). */
   get published(): NostrEvent[] { return this.frames.map((f) => JSON.parse(f) as unknown[]).filter((m) => m[0] === 'EVENT').map((m) => m[1] as NostrEvent); }
   get asked(): string[] { return this.frames.filter((f) => f.startsWith('["REQ"')); }

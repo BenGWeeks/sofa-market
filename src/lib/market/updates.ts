@@ -9,7 +9,7 @@
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { expiryOf, GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
-import { believable, MAX_EVENTS, type Mailbox } from '../nostr/mailbox';
+import { believable, MAX_EVENTS, type Mailbox, type OwnInbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { fromShop, parseMessage, type OrderMessage } from './gamma';
 
@@ -37,6 +37,8 @@ export interface ReadResult {
   /** The phone stopped answering part-way, or said no. */
   phoneSilent: boolean;
   phoneRefused: boolean;
+  /** The connection that was logged in is gone, and nobody was asked to log in again. */
+  loginNeeded: boolean;
   /** Wraps left for next time. */
   left: number;
   /** The inbox holds more than this TV will read. */
@@ -57,17 +59,20 @@ export class ReplyReader {
   private skip: Set<string>;
   private tries = new Map<string, number>();
 
-  constructor(private readonly mailbox: Mailbox, readonly buyer: string, private readonly store?: SkipStore) {
+  readonly inbox: OwnInbox;
+
+  constructor(mailbox: Mailbox, readonly buyer: string, private readonly store?: SkipStore) {
+    this.inbox = mailbox.ownInbox();
     const ids = store?.load(buyer);
     this.skip = new Set(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string').slice(-MAX_REMEMBERED) : []);
   }
 
-  /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. */
-  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number }): Promise<ReadResult> {
-    const answers = await this.mailbox.ask(
+  /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. `login`: may the phone be asked to log in? */
+  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number; login: boolean }): Promise<ReadResult> {
+    const answers = await this.inbox.read(
       o.relays,
       [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }],
-      (t) => o.signer.signEvent(t),
+      o.login ? (t) => o.signer.signEvent(t) : null,
     );
     const isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
     const waiting = answers.events.filter(isNew).sort((a, b) => b.created_at - a.created_at);
@@ -94,7 +99,7 @@ export class ReplyReader {
     }
     this.tidy();
     this.store?.save(this.buyer, [...this.skip]);
-    return { unreachable: !believable(answers), phoneSilent, phoneRefused, left: waiting.length - done, cut: answers.cut };
+    return { unreachable: !believable(answers), phoneSilent, phoneRefused, loginNeeded: answers.loginNeeded, left: waiting.length - done, cut: answers.cut };
   }
 
   private tidy(): void {

@@ -89,10 +89,10 @@ describe('asking relays', () => {
     const times = [50, 40, 40, 40, 30, 20, 20, 10, 9, 8];
     a.events.push(...times.map((at, i) => signed(generateSecretKey(), 1059, [['p', buyer.pubkey]], String(i), at)));
     const filter = [{ kinds: [1059], '#p': [buyer.pubkey] }], login = (t: Parameters<typeof buyer.signEvent>[0]) => buyer.signEvent(t);
-    const r = await box().ask([A], filter, login);
+    const r = await box().ownInbox().read([A], filter, login);
     expect(r.events.map((e) => e.content).sort()).toEqual(times.map((_, i) => String(i)));
     expect(r.cut).toBe(false);
-    expect((await box({ maxEvents: 5 }).ask([A], filter, login))).toMatchObject({ cut: true, events: { length: 5 } });
+    expect((await box({ maxEvents: 5 }).ownInbox().read([A], filter, login))).toMatchObject({ cut: true, events: { length: 5 } });
     expect((await box().ask([A], filter)).events).toHaveLength(3); // only your own inbox is worth that
   });
 
@@ -107,8 +107,99 @@ describe('asking relays', () => {
     const filter = [{ kinds: [1059], '#p': [buyer.pubkey] }];
     expect((await box().ask([A], filter)).failed).toMatchObject([{ url: A, reason: expect.stringMatching(/^auth-required/) }]);
     expect(a.logins).toEqual([]);
-    expect((await box().ask([A], filter, (t) => buyer.signEvent(t))).events).toHaveLength(1);
+    expect((await box().ownInbox().read([A], filter, (t) => buyer.signEvent(t))).events).toHaveLength(1);
     expect(a.logins).toEqual([buyer.pubkey]);
+  });
+
+  it('waits for the relays that matter, however many others have answered', async () => {
+    await net.relay(A); await net.relay(B);
+    await net.relay(C, { mute: true });
+    const none = [{ kinds: [10050] }], m = box({ waitMs: 400, graceMs: 20 });
+    const timed = async (must: string[]) => { const t = Date.now(); const r = await m.ask([A, B, C], none, must); return { ms: Date.now() - t, failed: r.failed.length }; };
+    expect((await timed([A])).ms).toBeLessThan(300);
+    expect(await timed([C])).toMatchObject({ ms: expect.toSatisfy((ms: number) => ms >= 390), failed: 1 });
+  });
+});
+
+describe('your own inbox, read again and again', () => {
+  const filter = [{ kinds: [1059], '#p': [buyer.pubkey] }], login = (t: Parameters<typeof buyer.signEvent>[0]) => buyer.signEvent(t);
+  const mail = (text: string) => signed(generateSecretKey(), 1059, [['p', buyer.pubkey]], text);
+  const closes = (r: { open: number }) => expect.poll(() => r.open).toBe(0);
+
+  it('one login per connection: further reads go over the same one, and bring what is new', async () => {
+    const a = await net.relay(A, { loginToRead: true }), b = await net.relay(B, { loginToRead: true });
+    const inbox = box().ownInbox();
+    await inbox.read([A, B], filter, login);
+    for (let i = 1; i <= 5; i++) {
+      a.events.push(mail(`message ${i}`));
+      expect(await inbox.read([A, B], filter, i % 2 ? null : login)).toMatchObject({ events: { length: i }, answered: { length: 2 }, loginNeeded: false });
+    }
+    expect([a.logins, b.logins]).toEqual([[buyer.pubkey], [buyer.pubkey]]);
+    expect([a.open, b.open]).toEqual([1, 1]);
+  });
+
+  it('a lost connection: by itself it says that a login is needed, and asks for none; asked to, it logs in once', async () => {
+    const a = await net.relay(A, { loginToRead: true }), b = await net.relay(B);
+    const inbox = box().ownInbox();
+    await inbox.read([A, B], filter, login);
+    a.hangUp(); b.hangUp();
+    await closes(a);
+    const asked = a.asked.length;
+    for (let i = 0; i < 3; i++) expect(await inbox.read([A, B], filter, null)).toMatchObject({ answered: [B], failed: [{ url: A }], loginNeeded: true });
+    expect(a.logins).toHaveLength(1);
+    expect(a.asked).toHaveLength(asked); // not even asked: some relays would just say that there is nothing
+    expect(await inbox.read([A, B], filter, login)).toMatchObject({ answered: { length: 2 }, loginNeeded: false });
+    expect(a.logins).toHaveLength(2);
+  });
+
+  it('a relay that never was read isn’t waited for; one that starts to want a login is', async () => {
+    const a = await net.relay(A, { loginToRead: true }), b = await net.relay(B);
+    const inbox = box().ownInbox(), refuses = async () => { throw new Error('no'); };
+    expect(await inbox.read([A, B], filter, refuses)).toMatchObject({ answered: [B], loginNeeded: false });
+    expect(await inbox.read([A, B], filter, null)).toMatchObject({ answered: [B], loginNeeded: false });
+    b.options.loginToRead = true;
+    expect(await inbox.read([A, B], filter, null)).toMatchObject({ answered: [], loginNeeded: true });
+    expect([...a.logins, ...b.logins]).toEqual([]);
+  });
+
+  it('a connection that has gone quiet is given up, and replaced', async () => {
+    const a = await net.relay(A, { loginToRead: true }), inbox = box({ waitMs: 200 }).ownInbox();
+    await inbox.read([A], filter, login);
+    a.deafen();
+    expect(await inbox.read([A], filter, login)).toMatchObject({ answered: [A] });
+    expect(a.logins).toHaveLength(2);
+    await expect.poll(() => a.open).toBe(1);
+  });
+
+  it('closes them when they aren’t needed for now, after what is being read, and at once when somebody signs out', async () => {
+    const a = await net.relay(A, { loginToRead: true }), inbox = box().ownInbox();
+    await inbox.read([A], filter, login);
+    inbox.rest();
+    await closes(a);
+    const reading = inbox.read([A], filter, login);
+    inbox.rest();
+    expect(await reading).toMatchObject({ answered: [A] });
+    await closes(a);
+    await inbox.read([A], filter, login);
+    expect(a.open).toBe(1);
+    const late = inbox.read([A], filter, login);
+    inbox.close();
+    expect((await late).answered).toEqual([]);
+    await closes(a);
+    // Nor does a closed one log in to anything, or stay open, however it is used.
+    const n = a.logins.length;
+    await inbox.read([A], filter, login);
+    expect(a.logins).toHaveLength(n);
+    await closes(a);
+  });
+
+  it('a shop’s message on the same relay never goes over the buyer’s connection', async () => {
+    const a = await net.relay(A, { loginToRead: true, loginToWrite: true }), m = box(), inbox = m.ownInbox();
+    await inbox.read([A], filter, login);
+    expect(a.logins).toEqual([buyer.pubkey]);
+    const w = await wrap();
+    expect((await m.put([A], w)).accepted).toEqual([A]);
+    expect(a.writers).toEqual(['', expect.not.stringMatching(buyer.pubkey)]); // refused, then with a throwaway key
   });
 });
 
