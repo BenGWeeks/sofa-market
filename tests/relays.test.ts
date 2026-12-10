@@ -92,6 +92,12 @@ describe('reading from several relays', () => {
     expect(await run({ a: [10, ['hidden']], b: [20, []], m: [30, []], c: 'silent' }, { first, key: ['m'] })).toEqual({ ids: ['hidden'], took: MAX_WAIT_MS });
   });
 
+  it('finishes, with nothing, when there are no relays to ask', async () => {
+    const onDone = vi.fn();
+    expect(await run({}, { first: () => false, onDone })).toEqual({ ids: [], took: 0 });
+    expect(onDone).toHaveBeenCalledWith([], []);
+  });
+
   it('general relays having nothing proves nothing while the marketplaces’ own are down', async () => {
     const general: Record<string, Plan> = { a: [10, []], b: [20, []], c: [30, []], d: [40, []] };
     expect((await run({ m1: 'down', m2: 'down', ...general }, { key: ['m1', 'm2'] }) as { error: unknown }).error).toBeInstanceOf(RelaysDownError);

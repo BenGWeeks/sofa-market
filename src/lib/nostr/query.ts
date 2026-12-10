@@ -66,7 +66,7 @@ export function sizeOf(ev: Pick<NostrEvent, 'content' | 'tags'>): number {
 
 export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, key = [], onDone } = {}) =>
   new Promise((resolve, reject) => {
-    if (!relays.length) { resolve([]); return; }
+    if (!relays.length) { onDone?.([], []); resolve([]); return; }
     const found = new Map<string, NostrEvent>();
     const subs: { close(): void }[] = [];
     // Key relays that haven't sent everything (yet).

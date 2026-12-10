@@ -330,5 +330,3 @@ Small, and not fixed yet:
   reading the sizes fails, there is no "Try again" for them.
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.
-- With a custom relay list in which no address is usable, the "may be incomplete" notice never
-  settles.

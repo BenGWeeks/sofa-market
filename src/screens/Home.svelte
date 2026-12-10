@@ -49,6 +49,7 @@
     {/if}
     <div class="headline"><h2>Just listed</h2>{#if live.ended}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
     {#if latest.length}<ProductGrid products={latest} />{:else if !live.ended}<Loading />{:else}<p class="empty">No listings found yet.</p>{/if}
+    {#if latest.length && !live.ended}<Loading text="Looking for more…" />{/if}
 
     {#if shops.length}
       <h2>Busy shops</h2>

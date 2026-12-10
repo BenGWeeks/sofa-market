@@ -104,6 +104,7 @@ describe('listings that arrive late', () => {
     await start({ [GENERAL]: { after: 10, events: [item('Old mug')] }, [PLEB]: { after: 2500, events: [item('New mug', 1)] } });
     await pass(1800);
     expect(texts('h2')).toEqual(['Just listed']);
+    expect(page()).toMatch(/Looking for more/);
     await pass(6000);
     expect(texts('h2')).toEqual(['Just listed', 'Busy shops', 'Browse by category']);
   });
