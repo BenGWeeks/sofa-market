@@ -32,7 +32,7 @@ const SESSION_KEY = 'sofa-market:signer';
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
-class AppState {
+export class AppState {
   config = readConfig(import.meta.env);
   router = new Router();
   catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
@@ -221,17 +221,19 @@ class AppState {
    */
   async openOnPhone(p: Product): Promise<void> {
     const here = this.router.current;
-    let now: Product | null = p, unchecked = false;
+    let now: Product | null, unchecked = true;
     try {
-      now = await Promise.race([this.catalog.check(p.address), new Promise<never>((_, no) => setTimeout(no, 4000))]);
+      const c = await Promise.race([this.catalog.check(p.address), new Promise<never>((_, no) => setTimeout(no, 4000))]);
+      now = c.product;
+      unchecked = !c.sure;
     } catch {
-      unchecked = true;
-      now = this.catalog.cached(p.address) ?? null;
+      // Not answered in time, or not by everyone: say so, unless we have since heard that it's gone.
+      now = this.catalog.cached(p.address) ?? (this.catalog.withdrawn(p.address) ? null : p);
     }
     // They went elsewhere while it was being checked.
     if (this.router.current !== here || this.router.dialogs.length) return;
     if (!now) { this.toast('The shop has taken this listing down.', 'error'); return; }
-    this.router.openDialog({ kind: 'phone', product: now.title, pubkey: now.pubkey, unchecked, ...phoneLink(now, this.config.readRelays) });
+    this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, ...phoneLink(now, this.config.readRelays) });
   }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
