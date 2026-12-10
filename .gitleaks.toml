@@ -1,0 +1,14 @@
+# gitleaks config: the default rules, plus one narrow allowlist.
+[extend]
+useDefault = true
+
+# Unit tests for the NIP-46 signer give a pretend bunker connection a made-up "secret" (16 hex
+# digits). It is a fake fixture value, not a credential, so it is let through only for these exact
+# values, in these two test files, for the generic-api-key rule.
+[[allowlists]]
+description = "Fake NIP-46 bunker secrets in signer unit tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^tests/(signer|windows)\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(a1b2c3d4e5f60718|f0e1d2c3b4a59687)$''']
