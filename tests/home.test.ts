@@ -311,6 +311,20 @@ describe('suggestions', () => {
     expect(rows().length).toBeGreaterThan(4);
   });
 
+  it('"Recently viewed" shows the latest first, without asking relays for just those', async () => {
+    server(false);
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    for (const i of [1, 2, 3, 4, 5]) await look(`food ${i}`, i, 4000);
+    await pass(6000);
+    const seen: string[] = [];
+    await start({ [PLEB]: { after: (f: { '#d'?: string[] }) => { if (f['#d']) seen.push(f['#d'].join()); return 10; }, events } } as never);
+    await pass(9000);
+    for (let i = 0; i < 4; i++) { app.visit().more(); await pass(2000); }
+    expect(row('Recently viewed')!.cards).toEqual(['food 5', 'food 4', 'food 3', 'food 2', 'food 1']);
+    expect(seen.filter((d) => d.split(',').every((x) => /^food [1-5]$/.test(x)))).toEqual([]);
+  });
+
   it('can be switched off and cleared in Settings, at once', async () => {
     server();
     await start({ [PLEB]: { after: 10, events } });

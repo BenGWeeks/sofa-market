@@ -57,6 +57,33 @@ for each kind of thing that has at least five to show. "See all" at a row's end 
   Home leaves out things without a picture or a believable price, and adult, drug and weapon listings.
   Those are only left off Home. Search and the shop's own page still have them.
 
+## Suggested for you
+
+Once you have shown interest in three things, Home gets a row of others like them, each saying why
+("Because you looked at …"), with one or two that are simply different. If fewer than five are really
+alike, there is no row.
+
+- **What counts:** looking at something for three seconds or more (longer counts for more), opening its
+  phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
+- **It stays on this TV**, in the browser's storage (`sofa-market:looked-at`): at most 200 things, for 90
+  days. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
+  and shops this TV opens, as they must to answer, but nothing extra is asked of them because of what you
+  looked at. Health, adult, drug, weapon and
+  content-warning listings are never remembered or suggested.
+- **You decide:** "Not interested" under each card, and in Settings "Suggestions: on/off" (off means nothing
+  is recorded, and "Recently viewed" goes too) and "Clear viewing history".
+- **How:** a small language model turns each listing's text into numbers, and alike numbers mean alike
+  things, across languages. It is
+  [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)
+  (Apache-2.0, 118 MB). `scripts/serve.mjs` runs it on this computer's processor, never the graphics
+  card, in a helper process at the lowest priority with two threads. The helper uses about 520 MB while it
+  works and stops a minute later. Each listing is worked out once and kept in `~/.cache/sofa-market` (at
+  most 12,000, about 5 MB). That file says what was for sale, not what you looked at.
+- **To get the model:** `npm run model`, once. It fetches that exact version and checks each file's SHA-256.
+  Nothing is downloaded later. Without it, or if it fails, there is no such row and the rest works as before.
+
+The numbers that say how alike is alike enough (`SCALE` in `src/lib/suggest/rank.ts`) belong to this model.
+
 ## Delivers to UK
 
 Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** (a
@@ -162,9 +189,10 @@ can reach a relay, a wallet server or a price API.
 1. Copy the repo to the TV PC (for example `~/GitHub/sofa-market`), then build it:
    ```sh
    npm install && npm run build
+   npm run model   # optional, once (127 MB): for "Suggested for you"
    ```
 2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
-   server with no dependencies (Node 18+), which also passes voice searches to Sofa. It sends `index.html` with `no-cache`, so a
+   server (Node 18+), which also passes voice searches to Sofa and compares listings for suggestions. It sends `index.html` with `no-cache`, so a
    rebuild shows on the next load instead of a stale page pointing at deleted files:
    ```sh
    mkdir -p ~/.config/systemd/user

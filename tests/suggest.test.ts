@@ -228,7 +228,7 @@ describe('the server’s side', () => {
   it('takes only a short list of ids and texts', () => {
     const ok = { id: hex(1), text: 'a' };
     expect(readItems(JSON.stringify({ items: [{ ...ok, more: 1 }] }))).toEqual([ok]);
-    for (const bad of ['', 'x', '[]', '{}', { items: [] }, { items: Array(MAX_ITEMS + 1).fill(ok) }, { items: [{ ...ok, id: '../x' }] }, { items: [{ ...ok, text: 'x'.repeat(481) }] }, { items: [{ ...ok, text: 5 }] }, { items: [null] }]) expect(readItems(typeof bad === 'string' ? bad : JSON.stringify(bad)), JSON.stringify(bad).slice(0, 60)).toBeNull();
+    for (const bad of ['', 'x', '[]', '{}', { items: [] }, { items: Array(MAX_ITEMS + 1).fill(ok) }, { items: [{ ...ok, id: '../x' }] }, { items: [{ ...ok, text: 'x'.repeat(321) }] }, { items: [{ ...ok, text: 5 }] }, { items: [null] }]) expect(readItems(typeof bad === 'string' ? bad : JSON.stringify(bad)), JSON.stringify(bad).slice(0, 60)).toBeNull();
   });
 
   it('keeps a downloaded file only if it is exactly the one expected', async () => {

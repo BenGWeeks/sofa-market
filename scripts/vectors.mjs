@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DIMENSIONS, MODEL, MODEL_DIR, modelPresent } from './model.mjs';
 
-export const MAX_ITEMS = 32, MAX_TEXT = 480;
+export const MAX_ITEMS = 32, MAX_TEXT = 320;
 /** Remembered vectors: about 5 MB. The oldest go first. */
 const MAX_KEPT = 12_000;
 const ID_BYTES = 32, RECORD = ID_BYTES + DIMENSIONS;

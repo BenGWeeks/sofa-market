@@ -13,12 +13,12 @@ export interface Suggested { address: string; because: string; wildcard: boolean
 
 export const MIN_SIGNALS = 3, MIN_SUGGESTED = 5, MAX_SUGGESTED = 12;
 const KIND = 0.04;
-const PER_SHOP = 2, PER_KIND = 5, WILDCARDS = 2, MAX_INTERESTS = 6, AGAIN = 0.02;
+const PER_SHOP = 2, PER_KIND = 5, WILDCARDS = 2, MAX_INTERESTS = 6, AGAIN = 0.02, MAX_FAIR = 3;
 /** A signal counts half as much after this long. */
 const HALF_LIFE_MS = 21 * 86_400_000;
 /** How alike two listings are, 0 to 1, as this model measures it (see README). */
-export interface Scale { related: number; same: number; copy: number }
-export const SCALE: Scale = { related: 0.62, same: 0.65, copy: 0.93 };
+export interface Scale { related: number; /** Less sure: only a few of these. */ fair: number; same: number; copy: number }
+export const SCALE: Scale = { related: 0.62, fair: 0.55, same: 0.65, copy: 0.93 };
 
 export function alike(a: Vector, b: Vector): number {
   let dot = 0, x = 0, y = 0;
@@ -64,13 +64,14 @@ export function suggest(signals: readonly Signal[], candidates: readonly Candida
     && !out.some((o) => key(o.c.title) === key(x.c.title) || alike(o.c.vector, x.c.vector) >= scale.copy);
   const take = (x: typeof scored[number], wildcard: boolean) => { out.push({ ...x, wildcard }); bump(shops, x.c.shop); bump(kinds, x.c.kind); if (!wildcard) { bump(reasons, x.why.address); bump(of, x.group); } };
 
-  const good = scored.filter((x) => x.like >= scale.related);
+  const good = scored.filter((x) => x.like >= scale.fair);
   while (out.length < MAX_SUGGESTED - WILDCARDS) {
     // The best left, less what its interest has had already, so a second one gets its share, and less
     // if it is much like something already chosen.
     let best: typeof scored[number] | undefined, value = -Infinity;
     for (const x of good) {
       const v = x.score - AGAIN * (reasons.get(x.why.address) ?? 0) - 0.035 * (of.get(x.group) ?? 0) / Math.sqrt(groups[x.group]!.weight / strongest) - 0.3 * Math.max(0, ...out.map((o) => alike(o.c.vector, x.c.vector) - 0.6));
+      if (x.like < scale.related && out.filter((o) => o.like < scale.related).length >= MAX_FAIR) continue;
       if (v > value && !out.some((o) => o.c === x.c) && allowed(x)) { best = x; value = v; }
     }
     if (!best) break;
@@ -79,7 +80,7 @@ export function suggest(signals: readonly Signal[], candidates: readonly Candida
   // Never padded: too few that are really alike, and there is no row.
   if (out.length < MIN_SUGGESTED) return [];
   // One or two from elsewhere, so it doesn't only ever show more of the same. They say so.
-  const other = scored.filter((x) => x.c.wild && x.like < scale.related && !kinds.has(x.c.kind)).sort((a, b) => chance(`${opts.seed}\nwild\n${b.c.address}`) - chance(`${opts.seed}\nwild\n${a.c.address}`));
+  const other = scored.filter((x) => x.c.wild && x.like < scale.fair && !kinds.has(x.c.kind)).sort((a, b) => chance(`${opts.seed}\nwild\n${b.c.address}`) - chance(`${opts.seed}\nwild\n${a.c.address}`));
   let spot = 4;
   for (const x of other) {
     if (out.filter((o) => o.wildcard).length >= WILDCARDS) break;

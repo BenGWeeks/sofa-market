@@ -8,7 +8,7 @@ import { constants, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { checksum, DIMENSIONS, MODEL } from './model.mjs';
 
-const THREADS = 2, BATCH = 8, MAX_TOKENS = 128;
+const THREADS = 2, BATCH = 8, MAX_TOKENS = 96;
 /** XLM-RoBERTa's padding token, and the one that ends a text. */
 const PAD = 1, END = 2;
 
@@ -45,7 +45,12 @@ ready.catch((e) => { process.send?.({ failed: String(e?.message ?? e).slice(0, 2
 process.on('message', async ({ job, texts }) => {
   try {
     const embed = await ready, vectors = [];
-    for (let i = 0; i < texts.length; i += BATCH) vectors.push(...(await embed(texts.slice(i, i + BATCH))));
+    // Texts of about the same length together: a short one costs as much as the longest beside it.
+    const order = texts.map((_, i) => i).sort((a, b) => texts[a].length - texts[b].length);
+    for (let i = 0; i < order.length; i += BATCH) {
+      const some = order.slice(i, i + BATCH);
+      (await embed(some.map((k) => texts[k]))).forEach((v, n) => { vectors[some[n]] = v; });
+    }
     process.send?.({ job, vectors });
   } catch (e) { process.send?.({ job, failed: String(e?.message ?? e).slice(0, 200) }); }
 });

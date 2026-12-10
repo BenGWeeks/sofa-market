@@ -12,7 +12,7 @@ export const KEEP_MS = 90 * 86_400_000;
 export const MIN_LOOK_MS = 3000;
 const LONG_LOOK_MS = 12_000;
 const ADDRESS = /^30402:[0-9a-f]{64}:[^\0]{0,200}$/, ID = /^[0-9a-f]{64}$/;
-export const TEXT_MAX = 480;
+export const TEXT_MAX = 320;
 
 /** One listing looked at. `how`: 1 a look, 2 a long one, 3 its phone code was opened. */
 export interface Look { address: string; id: string; title: string; text: string; at: number; how: 1 | 2 | 3 }

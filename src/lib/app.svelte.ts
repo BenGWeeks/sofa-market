@@ -19,7 +19,7 @@ import { localPlaceStore, type Filters } from './market/filters';
 import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
 import { localHistory, Looks } from './suggest/history';
-import { canSuggest, Suggester } from './suggest/suggestions';
+import { canSuggest, PLENTY, Suggester } from './suggest/suggestions';
 import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
@@ -199,11 +199,14 @@ export class AppState {
   /** Work out the row for this visit, if it has none yet. Home is usable all along. */
   async suggest(visit: Visit): Promise<void> {
     const run = ++this.#suggesting;
-    if (!this.looks.on || visit.has('suggested')) return;
+    if (visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops)) return;
     this.canSuggest = await canSuggest((input, init) => fetch(input, init));
     const wanted = () => run === this.#suggesting && visit === this.#visit && this.looks.on;
     if (!this.canSuggest || !wanted()) return;
-    const picks = await this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { wanted });
+    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { wanted });
+    // What is here already may do, above all when the last visit's shelf has some. If not, read the rest first.
+    let picks = await pick();
+    if (picks.length < PLENTY && wanted()) { await visit.readAll(); if (wanted()) picks = await pick(); }
     if (!picks.length || !wanted()) return;
     this.because = new Map(picks.map((p) => [p.product.address, p.because]));
     visit.offer({ id: 'suggested', label: 'Suggested for you', products: picks.map((p) => p.product) });

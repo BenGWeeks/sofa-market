@@ -56,6 +56,14 @@ describe('the shuffle', () => {
     expect(new Set([...one, ...two]).size).toBe(24);
   });
 
+  it('keeps what was put aside for a later row', () => {
+    const a = new Arranger('s'), pool = many(8), mine = pool.slice(0, 5);
+    a.hold(mine);
+    a.add([], pool, { id: '1', min: 1 }); a.add([], pool, { id: '2', min: 1 }); a.add([], pool, { id: '3', min: 1 });
+    expect(names(a.add([], mine, { id: 'mine', order: 'given', held: true }))).toEqual(names(mine));
+    expect(mine.some((p) => a.room(p))).toBe(false); // two rows each, and no more
+  });
+
   it('hides a row with too few, without using any of them up', () => {
     const a = new Arranger('s'), few = many(MIN_ROW - 1);
     for (let i = 0; i < 5; i++) expect(a.add([], few, { id: `r${i}` })).toEqual([]);

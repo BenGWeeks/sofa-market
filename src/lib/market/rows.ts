@@ -41,6 +41,8 @@ export interface Shape {
   /** Of one shop, at most (default PER_SHOP). */
   perShop?: number;
   min?: number;
+  /** Its cards were put aside with `hold`, so they are counted already. */
+  held?: boolean;
 }
 
 const titleKey = (p: Product): string => p.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -50,6 +52,11 @@ export class Arranger {
   #used = new Map<string, number>();
   #first = new Map<string, number>();
   constructor(readonly seed: string, private readonly now = Date.now() / 1000) {}
+
+  /** Put these aside for a row that comes later, so that no other row uses them up. */
+  hold(list: readonly Product[]): void { for (const p of list) this.#used.set(p.address, (this.#used.get(p.address) ?? 0) + 1); }
+  /** May it go in one more row? */
+  room(p: Product): boolean { return (this.#used.get(p.address) ?? 0) < MAX_ROWS_EACH; }
 
   /** Everything that could go in the row, in its order for this visit: what no other row shows yet comes first. */
   order(pool: readonly Product[], shape: Shape): Product[] {
@@ -70,14 +77,14 @@ export class Arranger {
     had.forEach(note);
     for (const p of this.order(pool, shape)) {
       if (had.length + out.length >= ROW_LENGTH) break;
-      if (have.has(p.address) || (shops.get(p.pubkey) ?? 0) >= cap || titles.has(`${p.pubkey} ${titleKey(p)}`) || (this.#used.get(p.address) ?? 0) >= MAX_ROWS_EACH) continue;
+      if (have.has(p.address) || (shops.get(p.pubkey) ?? 0) >= cap || titles.has(`${p.pubkey} ${titleKey(p)}`) || (!shape.held && !this.room(p))) continue;
       if (strict && (this.#first.get(p.pubkey) ?? 0) + out.filter((o) => o.pubkey === p.pubkey).length >= PER_SHOP_FIRST) continue;
       note(p);
       out.push(p);
     }
     if (had.length + out.length < (shape.min ?? MIN_ROW)) return [];
     for (const p of out) {
-      this.#used.set(p.address, (this.#used.get(p.address) ?? 0) + 1);
+      if (!shape.held) this.#used.set(p.address, (this.#used.get(p.address) ?? 0) + 1);
       if (early) this.#first.set(p.pubkey, (this.#first.get(p.pubkey) ?? 0) + 1);
     }
     return out;

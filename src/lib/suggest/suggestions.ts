@@ -13,13 +13,16 @@ import { MIN_SIGNALS, suggest, type Signal } from './rank';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 const BATCH = 32, DIMENSIONS = 384;
-/** Compared at most, each time: those of the kinds they look at, then others. */
-export const MAX_COMPARED = 600;
-const ALIKE_SHARE = 450, MAX_SHOPS = 10, MAX_SIGNALS = 60;
+/** Compared at most, each time: those that share words with what they look at, others of those kinds, then any. */
+export const MAX_COMPARED = 500;
+const WORDS_SHARE = 250, ALIKE_SHARE = 420, MAX_SHOPS = 10, MAX_SIGNALS = 60;
 /** How much a short look, a long one, a phone code and a saved shop's listing count. */
 const WORTH = { 1: 1, 2: 1.6, 3: 3 } as const, SAVED = 0.6;
 /** Not the sort of thing to show someone out of the blue. */
 const NOT_WILD = new Set(['other', 'services', 'digital', 'property', 'vehicles']);
+
+/** A good row, found without reading more. */
+export const PLENTY = 6;
 
 export interface Shop { pubkey: string; name: string; addedAt: number }
 export interface Pick { product: Product; because: string }
@@ -35,6 +38,14 @@ const bytes = (b64: unknown): Int8Array | null => {
   if (typeof b64 !== 'string' || b64.length !== DIMENSIONS * 4 / 3) return null;
   try { return Int8Array.from(atob(b64), (c) => (c.charCodeAt(0) << 24) >> 24); } catch { return null; }
 };
+
+const words = (text: string): string[] => [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])];
+/** The words in `texts` that few of `all` have, and how much each tells. */
+function rare(texts: readonly string[], all: readonly string[]): Map<string, number> {
+  const mine = new Set(texts.flatMap(words)), count = new Map<string, number>(), most = Math.max(4, all.length / 25);
+  for (const t of all) for (const w of words(t)) if (mine.has(w)) count.set(w, (count.get(w) ?? 0) + 1);
+  return new Map([...count].filter(([, n]) => n <= most).map(([w, n]) => [w, Math.log(all.length / n)]));
+}
 
 export class Suggester {
   #known = new Bounded<string, Int8Array>(1500);
@@ -53,6 +64,9 @@ export class Suggester {
     }
   }
 
+  /** Is there enough to go on? Only then is it worth reading and comparing more. */
+  static enough(looks: Looks, shops: readonly Shop[]): boolean { return looks.on && looks.looks.length + shops.length >= MIN_SIGNALS; }
+
   /** The row, best first; [] if there is too little to go on or nothing is really alike. Never throws. */
   async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; wanted?: () => boolean } = {}): Promise<Pick[]> {
     const now = opts.now ?? Date.now(), wanted = opts.wanted ?? (() => true);
@@ -70,8 +84,13 @@ export class Suggester {
     if (new Set(signals.map((s) => (s.saved ? s.shop : s.address))).size < MIN_SIGNALS) return [];
 
     const kinds = new Set(signals.map((s) => s.kind)), newest = [...good].sort((a, b) => b.createdAt - a.createdAt || (a.address < b.address ? -1 : 1));
-    const alike = newest.filter((p) => kinds.has(categoryOf(p))).slice(0, ALIKE_SHARE), has = new Set(alike);
-    const rest = newest.filter((p) => !has.has(p)).map((p) => ({ p, at: chance(`${seed}\nothers\n${p.address}`) })).sort((a, b) => b.at - a.at).map((x) => x.p);
+    // Words are a poor judge of likeness, but quick, and good enough to choose what is worth comparing.
+    const said = rare(signals.map((s) => s.text), good.map(describe)), shares = (p: Product) => words(describe(p)).reduce((sum, w) => sum + (said.get(w) ?? 0), 0);
+    const close = newest.map((p) => ({ p, n: shares(p) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).slice(0, WORDS_SHARE).map((x) => x.p), has = new Set(close);
+    const alike = [...close, ...newest.filter((p) => !has.has(p) && kinds.has(categoryOf(p)))].slice(0, ALIKE_SHARE);
+    for (const p of alike) has.add(p);
+    // The same others each visit, as each is slow to work out the first time.
+    const rest = newest.filter((p) => !has.has(p)).map((p) => ({ p, at: chance(`others\n${p.address}`) })).sort((a, b) => b.at - a.at).map((x) => x.p);
     const candidates = [...alike, ...rest].slice(0, MAX_COMPARED);
     try {
       await this.#learn([...signals, ...looks.refused, ...candidates.map((p) => ({ id: p.id, text: describe(p) }))], wanted);

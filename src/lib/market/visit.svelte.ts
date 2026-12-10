@@ -57,7 +57,7 @@ interface Spec extends Shape {
 }
 
 export interface VisitDeps {
-  catalog: Pick<Catalog, 'recent' | 'byTags' | 'byShops' | 'byMerchant' | 'byAddresses' | 'cached' | 'confirm' | 'listen' | 'withdrawn' | 'forgetGaps'>;
+  catalog: Pick<Catalog, 'recent' | 'byTags' | 'byShops' | 'byMerchant' | 'cached' | 'confirm' | 'listen' | 'withdrawn' | 'forgetGaps'>;
   place: Place;
   store: ShelfStore;
   favourites: () => readonly string[];
@@ -99,7 +99,9 @@ export class Visit {
   #arranger: Arranger;
   #queue: Spec[] = [];
   #laid = new Map<string, Spec>();
-  #pool = new Bounded<string, Product>(2500);
+  #pool = new Bounded<string, Product>(3500);
+  #all = false;
+  #whenAll: (() => void)[] = [];
   #saved = new Bounded<string, Product>(MAX_SAVED);
   #options: ShippingOption[] = [];
   #bad = { size: -1, shops: new Set<string>() };
@@ -151,17 +153,27 @@ export class Visit {
     this.#lay();
   }
 
+  /**
+   * Read every row's listings now, not when it comes near, so there is enough to suggest from. It
+   * asks for the same things whoever is watching: nobody can tell from it what they like.
+   */
+  readAll(): Promise<void> {
+    this.#all = true;
+    return new Promise((done) => { this.#whenAll.push(done); this.#lay(); });
+  }
+
   /** Rates, names and the like came in. */
   changed(): void { this.#soon(); }
 
   /** A row worked out elsewhere (suggestions): it goes in the next free place, once it has enough. */
   offer(row: { id: string; label: string; products: readonly Product[] }): void {
     if (this.#laid.has(row.id) || !row.products.length) return;
-    const is = new Map(row.products.map((p) => [p.address, p]));
+    const is = new Map(row.products.map((p, i) => [p.address, i]));
     for (const p of row.products) this.#pool.set(p.address, p);
     this.#queue = this.#queue.filter((s) => s.id !== row.id);
     this.#extra = this.#extra.filter((s) => s.id !== row.id);
-    const spec: Spec = { id: row.id, label: row.label, order: 'given', perShop: ROW_LENGTH, fits: (p) => is.has(p.address), fed: 'yes' };
+    const spec: Spec = { id: row.id, label: row.label, order: 'given', perShop: ROW_LENGTH, held: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
+    this.#arranger.hold(row.products);
     this.#extra.push(spec);
     this.#queue.unshift(spec);
     this.#lay();
@@ -173,8 +185,8 @@ export class Visit {
 
   /** What a card stands for now: the newest version we have, else what we remembered. */
   saved(address: string): Product | undefined { return this.#saved.get(address); }
-  /** Everything good enough for Home that we hold, for suggestions. */
-  pool(): Product[] { return this.#good(); }
+  /** Everything good enough for Home that we hold and that may go in one more row, for suggestions. */
+  pool(): Product[] { return this.#good().filter((p) => this.#arranger.room(p)); }
 
   // --- building -------------------------------------------------------------------------------
 
@@ -199,9 +211,10 @@ export class Visit {
       const own = new Set(favourites);
       out.push({ id: 'favourites', label: 'From your favourite shops', perShop: Math.max(3, Math.ceil(ROW_LENGTH / favourites.length)), fits: (p) => own.has(p.pubkey), read: () => d.catalog.byShops(favourites), fed: 'no' });
     }
+    // Only from what this TV holds: asking for just these would tell the relays what was looked at.
     if (viewed.length >= MIN_ROW) {
       const at = new Map(viewed.map((a, i) => [a, i]));
-      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, at, fits: (p) => at.has(p.address), read: async () => listed(await d.catalog.byAddresses(viewed)), fed: 'no' });
+      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, at, fits: (p) => at.has(p.address), fed: 'yes' });
     }
     if (d.featured) {
       const spec: Spec = { id: 'featured', label: 'Featured', order: 'given', min: 1, perShop: ROW_LENGTH, fits: () => false, fed: 'no', read: async () => {
@@ -273,7 +286,7 @@ export class Visit {
   }
 
   #feed(spec: Spec): void {
-    if (!spec.read || spec.fed !== 'no' || this.#reading >= READS_AT_ONCE) return;
+    if (!spec.read || spec.fed !== 'no' || this.#reading >= (this.#all ? READS_AT_ONCE * 2 : READS_AT_ONCE)) return;
     const run = this.#run;
     spec.fed = 'reading';
     this.#reading++;
@@ -358,7 +371,8 @@ export class Visit {
   #feedAhead(shown: number): void {
     const short = this.rows.filter((r) => r.cards.length < ROW_LENGTH).map((r) => this.#laid.get(r.id)).filter((s): s is Spec => !!s);
     const missing = Math.max(0, this.#wanted - shown) + 1;
-    for (const spec of [...this.#queue.filter((s) => s.id === 'favourites' || s.id === 'viewed'), ...short, ...this.#queue.filter((s) => s.read && s.fed === 'no').slice(0, missing)]) this.#feed(spec);
+    for (const spec of [...this.#queue.filter((s) => s.id === 'favourites' || s.id === 'viewed'), ...short, ...this.#queue.filter((s) => s.read && s.fed === 'no').slice(0, this.#all ? Infinity : missing)]) this.#feed(spec);
+    if (this.#all && this.ended && !this.#reading && !this.#queue.some((s) => s.read && s.fed !== 'yes')) for (const done of this.#whenAll.splice(0)) done();
   }
 
   /** For what is on screen: who delivers it, and whether what we remembered is still for sale. */
@@ -383,7 +397,8 @@ export class Visit {
   /** For the next visit: what is on screen now, then some of everything else. */
   #save(): void {
     const sure = (p: Product) => !!this.#d.catalog.cached(p.address);
-    const shown = this.rows.flatMap((r) => r.cards).filter(sure), by = new Map<string, number>();
+    const viewed = this.#d.viewed().slice(0, ROW_LENGTH * 2).map((a) => this.#d.catalog.cached(a)).filter((p): p is Product => !!p);
+    const shown = [...viewed, ...this.rows.flatMap((r) => r.cards).filter(sure)], by = new Map<string, number>();
     const rest = shuffled(this.#good().filter(sure), `${this.seed}\nsave`, (p) => p.address).filter((p) => { const k = categoryOf(p), n = by.get(k) ?? 0; by.set(k, n + 1); return n < 30; });
     const keep = extend([...new Map(shown.map((p) => [p.address, p])).values()], rest);
     if (keep.length) this.#d.store.save(pack(keep, this.#options = this.#d.place.optionsFor(keep.slice(0, MAX_SAVED))));
