@@ -468,6 +468,10 @@ export class Orders {
       // what it follows; but an owed notice doesn't wait for anything. The buyer's copies go to the buyer's
       // own inbox, on their own: only one whose shop message is still to go, never tried, waits with it.
       if (stuck && (item.to === 'me' ? !!twinOf(r.outbox, item) && !twinOf(r.outbox, item)!.tried : !isOwedNotice(r, item))) continue;
+      // A correction the provider's news has put on hold waits for the buyer's answer, without holding up the rest;
+      // so does its buyer's copy, unless the shop's may have arrived already.
+      const held = (o: Outgoing | undefined) => !!o && o.to === 'shop' && o.what === 'unpaid' && !!r.attempts.find((a) => a.hash === o.hash)?.reopened;
+      if (item.to === 'shop' ? held(item) : held(twinOf(r.outbox, item)) && !twinOf(r.outbox, item)!.tried) continue;
       const drop = (): Partial<OrderRecord> => ({ outbox: this.own(orderId).outbox.filter((o) => !same(o)) });
       // An invoice nobody can pay any more is no news to the shop. And if the shop never heard of it, it was never shown.
       if (item.what === 'payment-request' && item.to === 'shop' && r.attempts.find((a) => a.hash === item.hash)!.expiresAt <= this.now()) {
@@ -520,7 +524,7 @@ export class Orders {
       }
       // The proof stays while the buyer's copy of the receipt is still to be made from it.
       const copyOwed = this.own(orderId).copiesOwed?.some((c) => c.what === 'receipt' && c.hash === item.hash);
-      if (item.to === 'shop' && item.hash && ['receipt', 'paid', 'unpaid'].includes(item.what)) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', ...(copyOwed ? {} : { preimage: undefined }) } : item.what === 'paid' ? { notice: 'sent' } : { correction: 'sent' }, drop());
+      if (item.to === 'shop' && item.hash && ['receipt', 'paid', 'unpaid'].includes(item.what)) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', ...(copyOwed ? {} : { preimage: undefined }) } : item.what === 'paid' ? { notice: 'sent' } : { correction: 'sent', toldPaid: undefined }, drop());
       else this.update(orderId, { ...drop(), ...(item.to === 'shop' && item.what === 'order' ? { stage: 'sent' } : {}), ...(item.to === 'shop' && item.what === 'cancel' ? { cancelNotice: 'sent' } : {}) });
     }
     return waiting;
@@ -576,8 +580,8 @@ export class Orders {
     } else if ((a.notice === 'pending' || a.notice === 'tried') && a.saidPaidAt && !finished(r)) {
       if (!queued('paid')) await this.post(orderId, 'paid', paidMessage({ ...about, paymentHash: hash, at: a.saidPaidAt }), hash);
     } else if (a.correction === 'pending') {
-      // Cut off while the provider was asked: it is asked again before the shop is told anything.
-      if (a.verifying && (await this.lastWord(orderId, hash))) return;
+      // On hold until the buyer answers again; or cut off while the provider was asked: asked again first.
+      if (a.reopened || (a.verifying && (await this.lastWord(orderId, hash)))) return;
       if (!queued('unpaid')) await this.post(orderId, 'unpaid', unpaidMessage({ shop: r.merchant, orderId, paymentHash: hash, at: this.now() }), hash);
     }
   }
@@ -789,7 +793,8 @@ export class Orders {
       // Taken back first, in one write: whatever happens next, also a restart, "I've paid" never goes out again.
       this.update(orderId, {
         problem: undefined,
-        attempts: r.attempts.map((x) => (x.hash === hash ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true as const, ...(owed ? { correction: 'pending' as const, verifying: true as const } : {}) } : x)),
+        // That the shop may have the claim is kept (toldPaid), so a later "I didn't pay it" still corrects it.
+        attempts: r.attempts.map((x) => (x.hash === hash ? { ...without(x, 'saidPaidAt', 'notice', 'reopened'), notPaid: true as const, ...(owed ? { correction: 'pending' as const, verifying: true as const, toldPaid: true as const } : {}) } : x)),
         // The buyer's own copy goes on if the shop's may have got there.
         outbox: r.outbox.filter((o) => o.what !== 'paid' || o.hash !== hash || (o.to === 'me' && (!queued || owed))),
       });
@@ -820,7 +825,7 @@ export class Orders {
       if (!a) throw new Error('There is no such invoice on this order.');
       if (finished(this.own(orderId))) throw new Error(FINISHED);
       // "I didn't pay it" is taken back in the same write: a correction still queued never goes.
-      if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined, correction: undefined }, { outbox: retire(this.own(orderId).outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
+      if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined, correction: undefined, reopened: undefined }, { outbox: retire(this.own(orderId).outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
       return this.tellShop(orderId, hash);
     });
   }
@@ -910,7 +915,8 @@ export class Orders {
         // News, so it counts for more than an earlier "I didn't pay it": the buyer is asked once more,
         // and a correction still waiting for this word isn't sent.
         const a = this.own(orderId).attempts.find((x) => x.hash === hash);
-        if (!a?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined, ...(a?.verifying ? { correction: undefined, verifying: undefined } : {}) });
+        // A correction still waiting is held: it goes only once the buyer says again that they didn't pay.
+        if (!a?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined, ...(a?.verifying ? { correction: undefined, verifying: undefined } : a?.correction === 'pending' ? { reopened: true } : {}) });
       } else if (await preimageMatches(answer.preimage, hash)) this.settle(orderId, hash, answer.preimage);
       // A proof that doesn't fit the invoice means the answer isn't about this payment.
     }
@@ -932,7 +938,7 @@ export class Orders {
   private settle(orderId: string, hash: string, preimage: string): void {
     const r = this.own(orderId);
     if (r.attempts.find((a) => a.hash === hash)?.provenAt) return;
-    // Paid after all: whatever said otherwise isn't sent any more.
-    this.patchAttempt(orderId, hash, { provenAt: Math.floor(this.now()), preimage, receipt: 'pending', notice: undefined, notPaid: undefined, correction: undefined }, { problem: undefined, outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
+    // Paid after all, with the proof: what said otherwise, or said it without proof, isn't sent any more.
+    this.patchAttempt(orderId, hash, { provenAt: Math.floor(this.now()), preimage, receipt: 'pending', notice: undefined, notPaid: undefined, correction: undefined, reopened: undefined }, { problem: undefined, outbox: retire(r.outbox, (o) => (o.what === 'unpaid' || o.what === 'paid') && o.hash === hash) });
   }
 }

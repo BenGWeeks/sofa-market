@@ -99,6 +99,13 @@ export interface PaymentAttempt {
   correction?: 'pending' | 'sent';
   /** "I didn't pay it" is waiting for the provider's last word: no correction goes out before it. */
   verifying?: true;
+  /**
+   * "I've paid" reached the shop, or may have (`notice` says so until then). Saved when the buyer takes the claim
+   * back, it stays through whatever the provider says next: only a correction the shop's relay took clears it.
+   */
+  toldPaid?: true;
+  /** The provider has said it was paid since the buyer said it wasn't: the correction waits for the buyer's answer. */
+  reopened?: true;
 }
 
 export interface OrderRecord {
@@ -306,7 +313,7 @@ export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'u
   return what === 'paid' && state ? { text: later, ok: false } : null;
 }
 /** "I've paid" may have reached the shop: it went to a relay, whether or not the relay said so. */
-export const mayHaveTold = (a: PaymentAttempt): boolean => a.notice === 'tried' || a.notice === 'sent';
+export const mayHaveTold = (a: PaymentAttempt): boolean => !!a.toldPaid || a.notice === 'tried' || a.notice === 'sent';
 
 /** Orders belong to the key that placed them. Practice orders made before signing in are everybody's. */
 export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string): OrderRecord[] =>
@@ -319,7 +326,7 @@ const FIELDS = new Set<string>([
   'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt', 'closedAt', 'completedAt', 'copiesOwed',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
-  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying',
+  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying', 'toldPaid', 'reopened',
 ] satisfies (keyof PaymentAttempt)[]);
 
 function assertSafe(r: OrderRecord): void {

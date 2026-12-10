@@ -2413,6 +2413,64 @@ describe('one open order at a time', () => {
     expect([w.record.copiesOwed, shop.length, shop.every((id) => mine.includes(id))]).toEqual([undefined, 2, true]);
   });
 
+  it.each(['delivered', 'unanswered', 'cut off'] as const)('the reviewer’s case: “I didn’t pay it” as the provider says paid, then “I didn’t pay it” again: the shop still gets the correction (“I’ve paid” %s)', async (how) => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!, put = w.mailbox.put;
+    if (how === 'unanswered') for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
+    // Cut off right after the try began: nothing says whether a relay got it.
+    if (how === 'cut off') w.mailbox.put = async (relays, wrap, ready) => { if (ready?.()) throw new Error('cut off'); return put(relays, wrap, ready); };
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+    expect(w.current!.notice).toBe(how === 'delivered' ? 'sent' : 'tried');
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
+    w.mailbox.put = put;
+    w.now = expiresAt;
+    Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' }); // the provider says paid, without the proof, just then
+    await expect(w.orders.sayNotPaid(ORDER_ID, hash)).rejects.toThrow(/provider has just said that it was paid/);
+    const a = () => w.record.attempts.find((x) => x.hash === hash)!;
+    expect([a().correction, a().toldPaid]).toEqual([undefined, true]); // the shop's claim isn't forgotten
+    await w.orders.sayNotPaid(ORDER_ID, hash); // checked the wallet: no
+    w.restart();
+    await w.orders.work();
+    expect([(await shopGot(w)).filter((x) => x === 'unpaid'), a().correction, a().toldPaid]).toEqual([['unpaid'], 'sent', undefined]);
+  });
+
+  it.each(['again', 'paid'] as const)('the reviewer’s case: news from the provider holds a queued correction until the buyer answers (%s)', async (answer) => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    expect(w.record.outbox.filter((o) => o.what === 'unpaid').map((o) => o.to)).toEqual(['shop', 'me']);
+    // Next run: the provider says paid, and the relays are back. The question is open again, so nothing goes.
+    Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    const mine = w.record.outbox.find((o) => o.what === 'unpaid' && o.to === 'me')!.wrap.id;
+    await w.orders.work();
+    const a = () => w.record.attempts.find((x) => x.hash === hash)!;
+    expect([a().reopened, (await shopGot(w)).includes('unpaid'), w.relay(MY_INBOX).events.some((e) => e.id === mine)]).toEqual([true, false, false]);
+    if (answer === 'again') {
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      expect([(await shopGot(w)).filter((x) => x === 'unpaid'), a().correction, a().reopened]).toEqual([['unpaid'], 'sent', undefined]);
+    } else {
+      await w.orders.sayPaid(ORDER_ID, hash);
+      await w.orders.work();
+      expect([(await shopGot(w)).includes('unpaid'), w.record.outbox.some((o) => o.what === 'unpaid'), a().reopened]).toEqual([false, false, undefined]);
+    }
+  });
+
+  it('the reviewer’s case: once the proof is saved, the queued “I’ve paid, no proof” for that invoice never goes', async () => {
+    const w = await invoiced(), { hash } = w.due!;
+    holdNext(w); // the shop's relays won't take "I've paid"
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+    expect(w.record.outbox.filter((o) => o.what === 'paid').map((o) => [o.to, !!o.tried])).toEqual([['shop', false], ['me', false]]);
+    w.provider.invoices[0]!.settled = true;
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage);
+    expect(w.record.outbox.filter((o) => o.what === 'paid')).toEqual([]); // gone in the same write, with the buyer's copy that never had a shop message to follow
+    w.restart();
+    await w.orders.work();
+    const got = await shopGot(w);
+    expect([got.includes('receipt'), got.some((x) => x.startsWith('I’ve paid'))]).toEqual([true, false]);
+  });
+
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {
     for (const end of ['cancelled', 'completed', 'received', 'closed'] as const) {
       const w = await invoiced(), { hash } = w.due!;
