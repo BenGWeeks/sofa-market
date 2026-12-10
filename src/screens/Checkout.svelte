@@ -9,7 +9,7 @@
    * on this TV", which the buyer turns on and confirms: the phone encrypts the address to the
    * buyer's own key and only that ciphertext is stored (see lib/market/addresses).
    */
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { app, PREVIEW_BUYER } from '../lib/app.svelte';
   import { addressSummary, MAX_NICKNAME, unlockForCheckout, type SavedAddress } from '../lib/market/addresses';
   import { coversCountry, isCountry } from '../lib/market/countries';
@@ -89,12 +89,7 @@
   }
   /** Pressed "Buy" again while this shop's order is still on its way: that one is shown, not a second form. */
   const underWay = $derived(!busy && !!app.placingWith(merchant));
-  let begun = false;
-  $effect(() => {
-    if (begun || underWay) return;
-    begun = true;
-    untrack(load);
-  });
+  onMount(load);
   // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
   const keepFresh = setInterval(() => {
     if (!checkup || busy) return;

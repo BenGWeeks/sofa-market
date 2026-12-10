@@ -460,6 +460,18 @@ describe('the shop’s payment request', () => {
     expect(w.record.attempts).toHaveLength(1);
   });
 
+  it('another amount with the same invoice: that code doesn’t come back once the new amount is agreed', async () => {
+    const w = await placed();
+    await w.shopSays(request(w));
+    await w.orders.check();
+    const { invoice } = w.due!;
+    w.now += 5;
+    await w.shopSays(request(w, { sats: TOTAL + 5, pay: [['payment', 'lightning', invoice]] }));
+    await w.orders.check();
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed');
+    expect(w.step).toBe('superseded');
+  });
+
   it('a request takes away the invoice from the shop’s address too, and one the shop wasn’t told of yet is never sent', async () => {
     const w = await invoiced();
     w.now += 5;
@@ -1511,11 +1523,33 @@ describe('reading the buyer’s inbox', () => {
     let rounds = 0;
     while (/more messages in your inbox/.test(await w.orders.check())) rounds++;
     expect(rounds).toBe(Math.ceil((MAX_PER_SHOP + 12) / MAX_OPENED) - 1);
-    expect(w.due).not.toBeNull(); // though it was the first to go when room was made
     expect(w.orders.conversation(ORDER_ID)).toHaveLength(MAX_PER_SHOP);
     w.phone.calls.length = 0;
     await w.orders.check();
     expect(w.phone.calls.filter((c) => c === 'nip44Decrypt')).toEqual([]); // nothing is opened twice
+  }, 20_000);
+});
+
+describe('an old message among many newer ones', () => {
+  it('is noted down before room is made, also if that only works the second time', async () => {
+    for (const full of [false, true]) {
+      const w = new World();
+      await w.place();
+      await w.shopSays(request(w));
+      const { nip44Decrypt } = w.phone, last = w.relay(MY_INBOX).events.at(-1)!;
+      for (let i = 0; i < MAX_PER_SHOP + 10; i++) await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now + 1 + i }));
+      w.now += 400;
+      // Opened last of all, when there is no room left.
+      w.phone.nip44Decrypt = async (peer, text) => { if (text === last.content) throw new Error('denied'); return nip44Decrypt(peer, text); };
+      for (let i = 0; i < 6; i++) await w.orders.check();
+      expect(w.orders.conversation(ORDER_ID)).toHaveLength(MAX_PER_SHOP);
+      w.phone.nip44Decrypt = nip44Decrypt;
+      w.storageFull = full;
+      await w.orders.check();
+      w.storageFull = false;
+      if (full) { expect(w.record.request).toBeUndefined(); await w.orders.check(); }
+      expect(w.due).not.toBeNull();
+    }
   }, 20_000);
 });
 
@@ -1765,6 +1799,14 @@ describe('a code to pay shows only with the shop’s latest word', () => {
       await w.shopSays(says(w, 'cancelled'));
       expect(await w.orders.check()).toMatch(why);
       expect(w.step).toBe('cancelled');
+    });
+    it('nor does a code stay when it can’t be found out where that inbox is', async () => {
+      const w = await invoiced();
+      w.now += 5;
+      (w.orders as unknown as { ownInbox: null }).ownInbox = null; // looked up more than an hour ago
+      for (const u of [...READ, DIRECTORY]) w.relay(u).down = true;
+      expect(await w.orders.check(ORDER_ID, true)).toMatch(/Couldn’t check where you receive private messages/);
+      expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
     });
     it('a dead relay taken off the list isn’t missed any more', async () => {
       const w = await invoiced(two);

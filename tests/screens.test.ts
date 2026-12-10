@@ -77,6 +77,7 @@ const order = (over: Partial<OrderRecord> = {}): OrderRecord => ({
   orderId: ORDER_ID, merchant: MERCHANT, buyer: phone.pubkey, createdAt: NOW - 600, totalSats: TOTAL, lines: [{ address: BOOK, title: 'A quiet book', quantity: 1, listed: { amount: 100, currency: 'SATS' } }],
   mode: 'live', stage: 'sent', pays: 'shop-request', outbox: [], attempts: [], ...over,
 });
+const restock = (price: string) => { for (const m of MARKETS) relays[m]!.events = relays[m]!.events.map((e) => (e.kind === 30402 && e.tags[0]![1] === 'book' ? book(price, NOW - 10) : e)); };
 const at = () => Math.floor(Date.now() / 1000);
 const shopSays = async (host: string, t: EventTemplate) => { relays[host]!.events.push(await wrapFrom(t, phone.pubkey)); };
 const asks = (preimage?: string) => paymentRequest({ order: ORDER_ID, to: phone.pubkey, at: at(), sats: TOTAL, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: at(), preimage })]] });
@@ -183,12 +184,15 @@ describe('"Buy from the shop" pressed again while the order is being placed', ()
   it('shows that order instead of a second checkout, and there is only one', async () => {
     await slowCheckout();
     const rev = app.cart.revision(MERCHANT);
+    // The listing has changed since: that isn't for the order under way, or for its cart.
+    restock('120');
     for (let i = 0; i < 2; i++) {
       await again();
       await pass(3000);
       expect(page()).toMatch(/already on its way/);
       expect(button('place') ?? button('review')).toBeUndefined();
       expect(app.cart.revision(MERCHANT)).toBe(rev);
+      expect(app.catalog.cached(BOOK)?.price.amount).toBe(120);
     }
     approve();
     await until(() => expect(app.router.current.screen.name).toBe('order'));
@@ -229,16 +233,15 @@ describe('"Buy from the shop" pressed again while the order is being placed', ()
 describe('what one person started isn’t finished in front of the next', () => {
   const gone = (what: RegExp) => { expect(everything()).not.toMatch(what); expect(app.router.dialogs).toEqual([]); expect(app.cart.lines).toEqual([]); };
   const slowShop = () => { for (const m of MARKETS) relays[m]!.after = 2000; };
-  const restock = (price: string) => { for (const m of MARKETS) relays[m]!.events = relays[m]!.events.map((e) => (e.kind === 30402 ? book(price, NOW - 10) : e)); };
 
-  it.each([['unchanged', '100'], ['at another price', '250']])('"Buy again" (%s) that is answered after a sign-out shows nothing and fills no cart', async (_name, price) => {
+  it.each([['unchanged', '100', true], ['at another price', '250', true], ['unchanged, and nobody there', '100', false]])('"Buy again" (%s) that is answered after a sign-out shows nothing and fills no cart', async (_name, price, next) => {
     restock(price);
     await start({ name: 'orders' }, () => app.history.add(order()));
     slowShop();
     await press('Buy again');
     await pass(500);
     await app.signOut();
-    signIn(fakeSigner());
+    if (next) signIn(fakeSigner());
     await pass(12_000);
     gone(/quiet book/);
   });
@@ -253,14 +256,12 @@ describe('what one person started isn’t finished in front of the next', () => 
     await app.signOut();
     await pass(500);
     gone(/quiet book/);
-    signIn(fakeSigner());
-    await asked.onConfirm(); // pressed in that very moment
-    await pass(500);
-    gone(/quiet book/);
-    // Back still works from here: no half-closed dialog is left in the browser's history.
-    app.router.push({ name: 'shops' });
-    app.router.back();
-    await until(() => expect(app.router.current.screen.name).toBe('home'));
+    for (const next of [false, true]) {
+      if (next) signIn(fakeSigner());
+      await asked.onConfirm(); // pressed in that very moment
+      await pass(500);
+      gone(/quiet book/);
+    }
   });
 
   it('for the same person it still fills the cart', async () => {
@@ -298,6 +299,18 @@ describe('what one person started isn’t finished in front of the next', () => 
         await settle();
         expect(app.addresses.count(phone.pubkey)).toBe(1);
       }
+    });
+
+    it('and leaves nothing behind: the next Back goes back', async () => {
+      await settings();
+      await press('Delete');
+      expect(app.router.dialogs).toHaveLength(1);
+      await app.signOut();
+      await pass(500);
+      expect(app.router.current.screen.name).toBe('settings');
+      app.router.back();
+      await settle(); await settle();
+      expect(app.router.current.screen.name).toBe('home');
     });
 
     it('an address the phone unlocks too late isn’t shown', async () => {
