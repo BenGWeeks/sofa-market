@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, cancelledSay, canCancel, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -91,14 +91,14 @@
   }
 
   /** Run one action: whatever it returns or throws is shown, and the buttons wait for it. */
-  async function act(job: () => Promise<string | void>, ok = '') {
+  async function act(job: () => Promise<string | void>, ok: string | (() => string) = '') {
     const same = app.samePerson();
     busy = true;
     try {
       const waiting = await job();
       if (!same()) return;
       if (waiting) app.toast(waiting);
-      else if (ok) app.toast(ok, 'ok');
+      else if (typeof ok === 'function' ? ok() : ok) app.toast(typeof ok === 'function' ? ok() : ok, 'ok');
     } catch (e) {
       if (same()) app.toast((e as Error).message, 'error');
     } finally {
@@ -194,7 +194,8 @@
     app.router.openDialog({
       kind: 'confirm', danger: true, title: 'Cancel this order?',
       body: 'The shop is told that you cancelled. If you have already paid, or a payment is on its way, don’t cancel: say that you’ve paid instead.',
-      confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), ACCEPTED),
+      // What is said follows what was saved: an order that never reached the shop is only closed here.
+      confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), () => cancelledSay(app.history.get(orderId), ACCEPTED)),
     });
   }
   function closeHere() {

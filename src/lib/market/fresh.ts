@@ -94,7 +94,8 @@ const UNSURE: [(ev: NostrEvent) => boolean, string][] = [
   [(ev) => !valueOf(ev, 'country') || !SERVICES.includes(serviceOf(ev)), 'it doesn’t say where it delivers, or how'],
   [(ev) => ev.tags.some((t) => /^price-(weight|volume|distance)$/.test(t[0] ?? '')), 'its price depends on the weight, size or distance'],
   [(ev) => ev.tags.some((t) => /^(weight|dim)-(min|max)$/.test(t[0] ?? '')), 'it has a weight or size limit'],
-  [(ev) => !!valueOf(ev, 'region'), 'it covers only part of a country'],
+  // Any region at all, even an empty or unreadable one, may narrow it: none of it counts as the whole country.
+  [(ev) => ev.tags.some((t) => t[0] === 'region'), 'it covers only part of a country'],
   [(ev) => serviceOf(ev) === 'pickup' && !valueOf(ev, 'location')?.trim() && !(valueOf(ev, 'pickup-address')?.trim() && valueOf(ev, 'pickup-city')?.trim()), 'it doesn’t say where to pick things up'],
 ];
 export const unsureOf = (ev: NostrEvent): string => UNSURE.find(([test]) => test(ev))?.[1] ?? '';

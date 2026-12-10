@@ -211,6 +211,8 @@ export class AppState {
   myOrder(orderId: string): OrderRecord | undefined { return this.myOrders().find((r) => r.orderId === orderId); }
   /** The signed-in buyer's open order, or '': only one at a time. */
   openOrder(): string { void this.historyTick; return this.userPubkey ? this.orders?.openOrder(this.userPubkey) ?? '' : ''; }
+  /** The signed-in buyer's order with this shop whose cancellation hasn't reached it yet, or '': it holds back another order there. */
+  cancellingWith(merchant: string): string { void this.historyTick; return this.userPubkey ? this.orders?.cancelling(this.userPubkey, merchant) ?? '' : ''; }
   /** The order being placed with this shop at the moment, or ''. */
   placingWith(merchant: string): string { void this.historyTick; return this.orders?.underWay(merchant, this.userPubkey || PREVIEW_BUYER) ?? ''; }
   addressesChanged(): void { this.addressTick++; }

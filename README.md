@@ -439,8 +439,11 @@ other message. A message "may have reached the shop" once it was tried at a rela
 in time, a cut line); a clear no from every relay means it didn't. That is kept as evidence only: a retired "I've paid"
 that may have got there can still be corrected, and the buyer's own copy of a retired message still goes when the
 shop's may have got there. A cancellation is sent only if the order itself may have reached the shop; otherwise it is
-just closed here ("The order never reached the shop"). A cancellation or a correction doesn't wait behind a chat
-message, an invoice or an "I've paid" that no relay takes. Right before each message goes, the TV checks again that the
+just closed here ("The order never reached the shop"). Cancelling saves the cancellation and retires what it makes
+stale before anything is sent, then sends what is owed in order: a receipt or a correction, then the cancellation.
+An owed notice (cancellation, correction, receipt with its proof) never waits behind a message no relay takes. Until
+a shop has had the cancellation of the last order, no new order goes to that shop. Only a relay's own NIP-01 answer
+("blocked:", "duplicate:" and the like) counts as a clear answer, also after a login. Right before each message goes, the TV checks again that the
 order is the signed-in buyer's, and holds a finished order to the same rule. Its page offers no payment actions and no
 "Message the shop", only "I didn't pay it" while an "I've paid" that may have reached the shop stands uncorrected; a
 proof of payment can still be entered. It says to use a Nostr app to write to the shop.
@@ -526,6 +529,7 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
   for pickup without saying where (a `location`, or a `pickup-address` with its `pickup-city`; both are shown).
   Only a country's code or its whole name (GB, GBR, UK, "United Kingdom") shows that an option delivers there: a
   part of one ("Scotland", "Great Britain") leaves it unclear at checkout, though browsing groups it with its country.
+  Any `region` tag, even an empty one, makes the option one that covers only part of a country.
   If none is left, nothing can be ordered from here, and "Buy on your phone" is offered instead.
 - **Posted or digital?** If one listing has shipping options but doesn't say it's physical, you are asked. With
   more than one like that in a cart, they have to be ordered one at a time. Your address is only needed, and

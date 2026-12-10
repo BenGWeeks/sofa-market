@@ -91,6 +91,7 @@
   const underWay = $derived(!busy && !!app.placingWith(merchant));
   /** One open order at a time: while there is one, this is where it is. */
   const current = $derived(!busy && app.mode === 'live' ? app.openOrder() : '');
+  const unheard = $derived(!busy && app.mode === 'live' && !current ? app.cancellingWith(merchant) : '');
   onMount(load);
   // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
   const keepFresh = setInterval(() => {
@@ -307,6 +308,16 @@
       <p class="muted">Nothing has been sent, and your cart is still here.</p>
       <div class="row">
         <button class="btn primary" data-focusable data-autofocus data-key="open-current" onclick={() => app.router.push({ name: 'order', orderId: current })}>Open that order</button>
+        <button class="btn" data-focusable data-key="back-cart" onclick={() => app.router.tabTo({ name: 'cart' })}>Back to the cart</button>
+      </div>
+    </div>
+  {:else if unheard}
+    <div class="panel stack" data-key="cancel-first">
+      <h2>Your cancellation hasn’t reached the shop yet</h2>
+      <p>Until it has, the shop may still act on your last order, so this TV doesn’t send it another. Open that order to send the cancellation again.</p>
+      <p class="muted">Nothing has been sent, and your cart is still here.</p>
+      <div class="row">
+        <button class="btn primary" data-focusable data-autofocus data-key="open-current" onclick={() => app.router.push({ name: 'order', orderId: unheard })}>Open that order</button>
         <button class="btn" data-focusable data-key="back-cart" onclick={() => app.router.tabTo({ name: 'cart' })}>Back to the cart</button>
       </div>
     </div>

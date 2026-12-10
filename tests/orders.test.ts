@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { canCancel, hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { cancelledSay, canCancel, hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -33,6 +33,23 @@ async function refused(w: World, why: RegExp, form = w.form()) {
   expect(w.history.records).toEqual([]);
   for (const r of w.relays.values()) expect(r.received).toEqual([]);
 }
+/** From now on the shop's relays clearly refuse the next message given to them, every time; everything else they take. */
+const holdNext = (w: World) => {
+  const put = w.mailbox.put;
+  let held = '';
+  w.mailbox.put = async (relays, wrap, ready) => {
+    held ||= wrap.id;
+    return wrap.id === held ? { accepted: [], refused: relays.map((url) => ({ url, reason: 'blocked: not this one' })) } : put(relays, wrap, ready);
+  };
+};
+/** What the shop got, in the order it got it: "unpaid", "cancel", "receipt", or a chat's first words. */
+const shopGot = async (w: World) => (await w.shopReads()).map((m) => {
+  const type = m.rumor.tags.find((t) => t[0] === 'type')?.[1];
+  if (m.rumor.kind === 16 && type === '3') return 'cancel';
+  if (m.rumor.kind === 17) return 'receipt';
+  if (m.rumor.kind === 14 && /I haven’t paid/.test(m.rumor.content)) return 'unpaid';
+  return m.rumor.kind === 14 ? m.rumor.content.slice(0, 20) : `${m.rumor.kind}${type ? `/${type}` : ''}`;
+});
 const request = (w: World, over: Partial<Parameters<typeof paymentRequest>[0]> = {}) => {
   const sats = over.sats ?? TOTAL;
   return paymentRequest({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, sats, pay: [['payment', 'lightning', makeInvoice({ sats, at: w.now })]], ...over });
@@ -1457,6 +1474,15 @@ describe('no order without a known total', () => {
       await expect(x.draft(), whole).resolves.toMatchObject({ shipping: { coord: SHIP } });
     }
   });
+  it('any region tag leaves an option unclear, an empty first value too: Cardiff against ["region", "", "GB-SCT"]', async () => {
+    for (const region of [['region', '', 'GB-SCT'], ['region', 'GB-SCT'], ['region']]) {
+      const w = new World(), form = w.form({ delivery: { ...w.form().delivery, city: 'Cardiff', postcode: 'CF10 1AA' } });
+      w.publish(READ, shippingEvent([['country', 'GB'], region]));
+      expect((await w.checkUp()).options, region.join()).toEqual([]);
+      await expect(w.place(form), region.join()).rejects.toThrow();
+      for (const r of w.relays.values()) expect(r.received, region.join()).toEqual([]);
+    }
+  });
   it('a part of a country isn’t proof of the whole: Scotland doesn’t cover an address in Cardiff, nor Great Britain one in Belfast', async () => {
     for (const [part, city, postcode] of [['Scotland', 'Cardiff', 'CF10 1AA'], ['England', 'Cardiff', 'CF10 1AA'], ['Wales', 'Belfast', 'BT1 1AA'], ['Northern Ireland', 'Cardiff', 'CF10 1AA'], ['Great Britain', 'Belfast', 'BT1 1AA'], ['Britain', 'Belfast', 'BT1 1AA']] as const) {
       const w = new World(), form = w.form({ delivery: { ...w.form().delivery, city, postcode } });
@@ -1558,6 +1584,7 @@ describe('cancelling', () => {
     expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['order', false]]);
     expect(await w.orders.cancel(ORDER_ID)).toBe('');
     expect([w.step, w.record.cancelNotice, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['cancelled', undefined, []]);
+    expect(cancelledSay(w.record, 'accepted')).toMatch(/^Cancelled on this TV\. The order never reached the shop/);
     for (const u of SHOP_INBOX) w.relay(u).down = w.relay(u).refuses = undefined;
     w.restart();
     await w.orders.work();
@@ -2079,6 +2106,97 @@ describe('one open order at a time', () => {
         expect([types.at(-1), w.record.cancelNotice, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['16/3', 'sent', []]);
       }
     }
+  });
+
+  it('a receipt with its proof doesn’t wait behind a message no relay takes: a chat on an open order, or a cancellation', async () => {
+    for (const behind of ['chat', 'cancellation'] as const) {
+      const w = await invoiced();
+      holdNext(w);
+      if (behind === 'chat') await w.orders.say(ORDER_ID, 'Hello').catch(() => {});
+      else await w.orders.cancel(ORDER_ID).catch(() => {});
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what), behind).toEqual([behind === 'chat' ? 'message' : 'cancel']);
+      w.provider.invoices[0]!.settled = true;
+      await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {});
+      w.restart();
+      await w.orders.work();
+      expect([w.current!.receipt, (await shopGot(w)).at(-1)], behind).toEqual(['sent', 'receipt']);
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what), behind).toEqual([behind === 'chat' ? 'message' : 'cancel']);
+    }
+  });
+
+  it('cancelling saves the cancellation and retires what it makes stale before anything is sent: then the correction, then the cancellation', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.say(ORDER_ID, 'Please send a new Lightning invoice').catch(() => {});
+    w.now = expiresAt;
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(expect.arrayContaining(['message', 'unpaid']));
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    const before = (await shopGot(w)).length;
+    expect(await w.orders.cancel(ORDER_ID)).toBe('');
+    expect((await shopGot(w)).slice(before)).toEqual(['unpaid', 'cancel']);
+    expect([w.record.outbox, cancelledSay(w.record, 'accepted')]).toEqual([[], 'accepted']);
+  });
+
+  it('the buyer’s copy of an invoice message the shop may have survives its cleanup: a newer request with completion in one read, or running out', async () => {
+    for (const how of ['newer and completed', 'ran out'] as const) {
+      const w = new World();
+      w.publish(READ, profile([['payment_preference', 'lud16']]));
+      await w.place();
+      w.now += 60;
+      await w.shopSays(says(w, 'pending'));
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = true; // it keeps it, and the answer is lost
+      w.relay(MY_INBOX).refuses = 'blocked: not now';
+      await w.orders.check();
+      const mine = w.record.outbox.find((o) => o.what === 'payment-request' && o.to === 'me')!.wrap.id;
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['payment-request', true]]);
+      for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
+      w.relay(MY_INBOX).refuses = undefined;
+      if (how === 'newer and completed') {
+        w.now += 5;
+        await w.shopSays(request(w, { pay: [['payment', 'lightning', 'till@wallet.example']] }));
+        w.now += 1;
+        await w.shopSays(says(w, 'completed'));
+        await w.orders.check();
+      } else w.now = w.record.attempts[0]!.expiresAt;
+      w.restart();
+      await w.orders.work();
+      expect([w.relay(MY_INBOX).events.some((e) => e.id === mine), w.record.outbox.filter((o) => o.what === 'payment-request')], how).toEqual([true, []]);
+    }
+  });
+
+  it('no new order to a shop that hasn’t had the cancellation of the last one', async () => {
+    const w = new World();
+    await w.place();
+    holdNext(w);
+    await w.orders.cancel(ORDER_ID).catch(() => {});
+    expect([w.record.cancelNotice, cancelledSay(w.record, 'accepted')]).toEqual(['pending', 'accepted']);
+    const form = w.form({ orderId: 'order-two' });
+    expect(await w.orders.place(form, await w.draft(form), w.cartLines.map((l) => ({ ...l, rev: 'again' })))).toMatchObject({ state: 'refused', reason: expect.stringMatching(/cancellation of the last order hasn’t reached the shop/) });
+    expect((await shopGot(w)).filter((x) => x === '16/1')).toHaveLength(1);
+  });
+
+  it('a finished order asks the phone to sign each owed message once: retries send the saved one', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!, put = w.mailbox.put;
+    w.mailbox.put = async (relays, wrap, ready) => { await put(relays, wrap, ready); return { accepted: [], refused: relays.map((url) => ({ url, reason: 'publish timed out', unclear: true as const })) }; };
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+    w.mailbox.put = put;
+    w.now += 5;
+    await w.shopSays(says(w, 'completed'));
+    await w.orders.check();
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    w.now = expiresAt;
+    // Reading the inbox decrypts; only what is signed or encrypted is counted.
+    const writes = () => w.phone.calls.filter((c) => c !== 'nip44Decrypt').length, before = writes();
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    const signed = writes() - before, wrap = w.record.outbox.find((o) => o.what === 'unpaid' && o.to === 'shop')!.wrap.id;
+    expect(signed).toBeGreaterThan(0);
+    for (let i = 0; i < 3; i++) { w.restart(); await w.orders.work(); await w.orders.retry(ORDER_ID).catch(() => {}); }
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    w.restart();
+    await w.orders.work();
+    expect([writes() - before, w.relay(SHOP_INBOX[0]!).events.some((e) => e.id === wrap), (await shopGot(w)).filter((x) => x === 'unpaid')]).toEqual([signed, true, ['unpaid']]);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

@@ -261,6 +261,9 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 
 /** Something is still to be sent, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
+/** What to say once the buyer's cancellation is saved: it follows the saved status, not the button. */
+export const cancelledSay = (r: OrderRecord | undefined, accepted: string): string =>
+  !r?.cancelled ? '' : r.cancelNotice ? accepted : 'Cancelled on this TV. The order never reached the shop, so there was nothing to tell it.';
 /** "I've paid" may have reached the shop: it went to a relay, whether or not the relay said so. */
 export const mayHaveTold = (a: PaymentAttempt): boolean => a.notice === 'tried' || a.notice === 'sent';
 
