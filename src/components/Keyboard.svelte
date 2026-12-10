@@ -1,8 +1,10 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
+  import { TypedEnter } from '../lib/typing';
   /**
    * On-screen keyboard for the remote: arrows and OK. A real keyboard works too (typing, Delete,
    * paste), for long strings such as a wallet connection. With `secret`, the text is shown
-   * masked and is never logged.
+   * masked and is never logged. Enter straight after typing submits (see lib/typing).
    */
   let {
     value = $bindable(''),
@@ -10,7 +12,11 @@
     secret = false,
     onsubmit,
     keyPrefix = 'kb',
-  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string } = $props();
+    beside,
+  }: { value?: string; submitLabel?: string; secret?: boolean; onsubmit: (value: string) => void; keyPrefix?: string; beside?: Snippet } = $props();
+
+  const enter = new TypedEnter();
+  let root = $state<HTMLElement>();
 
   let page = $state<'abc' | 'sym'>('abc');
   let shift = $state(false);
@@ -27,7 +33,9 @@
 
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // A dialog is open on top: these keys are its, not ours.
+      if (e.ctrlKey || e.metaKey || e.altKey || root?.closest('[inert]')) return;
+      if (enter.key(e.key)) { e.preventDefault(); onsubmit(value); return; }
       if (e.key === 'Backspace') { e.preventDefault(); del(); return; }
       if (e.key.length === 1) {
         e.preventDefault();
@@ -37,7 +45,7 @@
     const onKeyUp = (e: KeyboardEvent) => { if (e.key === ' ') e.preventDefault(); };
     const onPaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData('text') ?? '';
-      if (text) { e.preventDefault(); type(text.trim()); }
+      if (text && !root?.closest('[inert]')) { e.preventDefault(); type(text.trim()); enter.pasted(); }
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKeyUp, true);
@@ -52,8 +60,11 @@
   const shown = $derived(secret ? (value.length > 8 ? `${'•'.repeat(Math.min(24, value.length - 4))}${value.slice(-4)}` : '•'.repeat(value.length)) : value);
 </script>
 
-<div class="kb">
-  <div class="field" aria-live="polite">{shown}<span class="caret"></span></div>
+<div class="kb" bind:this={root} onclickcapture={() => enter.clicked()} role="presentation">
+  <div class="top">
+    <div class="field" aria-live="polite">{shown}<span class="caret"></span></div>
+    {@render beside?.()}
+  </div>
   {#each rows as row, r (r)}
     <div class="keys">
       {#each row as key, i (i)}
@@ -74,7 +85,9 @@
 
 <style>
   .kb { display: grid; gap: 0.8rem; }
-  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--ink); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  .top { display: flex; align-items: center; gap: 1.4rem; }
+  .field { flex: 1; min-width: 0; min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--surface); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  :global(.dialog) .field { background: var(--ink); }
   .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--fg); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .keys { display: flex; gap: 0.6rem; }

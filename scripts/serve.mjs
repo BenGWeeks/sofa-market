@@ -2,8 +2,12 @@
 /**
  * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. No dependencies: Node 18+.
  *
- * Loopback only, GET/HEAD only, nothing outside dist/. index.html is sent with "no-cache" so a
- * rebuild shows up on the next load; Vite's hashed files under /assets/ are cached for good.
+ * Loopback only, nothing outside dist/. index.html is sent with "no-cache" so a rebuild shows up
+ * on the next load; Vite's hashed files under /assets/ are cached for good.
+ *
+ * It also lets the page search by voice without ever touching the microphone (./dictate.mjs):
+ *   GET  /api/capabilities   {"dictation": true|false}
+ *   POST /api/dictate        asks Sofa to listen; answers with the words
  *
  *   node scripts/serve.mjs [--port 8742] [--dir dist]
  */
@@ -12,14 +16,9 @@ import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { controlSocketPath, dictate, dictationAvailable } from './dictate.mjs';
 
-const arg = (name, fallback) => {
-  const i = process.argv.indexOf(`--${name}`);
-  return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
-};
 const HOST = '127.0.0.1';
-const PORT = Number(arg('port', process.env.PORT || 8742));
-const ROOT = resolve(arg('dir', fileURLToPath(new URL('../dist', import.meta.url))));
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -36,6 +35,27 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+/**
+ * Why an /api request is refused, or null if it came from our own page.
+ *
+ * Being on loopback isn't enough: any web page open on the TV could send requests here. The exact
+ * Host stops a site that points its own name at 127.0.0.1 (DNS rebinding). For anything that acts,
+ * the exact Origin and a custom header (which a page elsewhere can't add without our permission,
+ * and we never give it) stop every other page.
+ */
+export function refusal(req, port, acts) {
+  const host = `${HOST}:${port}`;
+  const from = req.socket.remoteAddress;
+  if (from !== '127.0.0.1' && from !== '::ffff:127.0.0.1') return 'Only this computer may ask';
+  if (req.headers.host !== host) return 'Wrong host';
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin') return 'Wrong site';
+  if (!acts) return null;
+  if (req.headers.origin !== `http://${host}`) return 'Wrong origin';
+  if (req.headers['x-sofa-market'] !== '1') return 'Missing header';
+  return null;
+}
+
 async function file(path) {
   try {
     const s = await stat(path);
@@ -45,46 +65,82 @@ async function file(path) {
   }
 }
 
-const server = createServer(async (req, res) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { Allow: 'GET, HEAD' }).end();
-    return;
-  }
-  let pathname;
-  try {
-    pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
-  } catch {
-    res.writeHead(400).end();
-    return;
-  }
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const path = resolve(join(ROOT, pathname));
-  if (path !== ROOT && !path.startsWith(ROOT + sep)) {
-    res.writeHead(403).end();
-    return;
-  }
-  const s = await file(path);
-  if (!s) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
-    return;
-  }
-  const hashed = pathname.startsWith('/assets/');
-  res.writeHead(200, {
-    'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
-    'Content-Length': s.size,
-    'Cache-Control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
-    'Last-Modified': s.mtime.toUTCString(),
-  });
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
-  }
-  createReadStream(path).on('error', () => res.destroy()).pipe(res);
-});
+export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs }) {
+  const json = (res, status, body) => {
+    if (res.headersSent || res.destroyed) return;
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
+  };
+  let listening = false;
 
-server.listen(PORT, HOST, () => console.log(`Sofa Market: serving ${ROOT} on http://${HOST}:${PORT}/`));
-const stop = () => server.close(() => process.exit(0));
-process.on('SIGTERM', stop);
-process.on('SIGINT', stop);
+  async function api(req, res, pathname) {
+    const acts = pathname === '/api/dictate';
+    const method = acts ? 'POST' : 'GET';
+    if (!acts && pathname !== '/api/capabilities') return json(res, 404, { ok: false, error: 'invalid', message: 'Not found' });
+    if (req.method !== method) { res.setHeader('Allow', method); return json(res, 405, { ok: false, error: 'invalid', message: `Use ${method}` }); }
+    const no = refusal(req, server.address()?.port ?? port, acts);
+    if (no) return json(res, 403, { ok: false, error: 'invalid', message: no });
+    req.resume(); // a body, if any, is thrown away: nothing from the page reaches Sofa
+    if (!acts) return json(res, 200, { dictation: await dictationAvailable(socketPath) });
+
+    if (listening) return json(res, 409, { ok: false, error: 'busy', message: 'Already listening' });
+    listening = true;
+    // The page gave up (Back, or closed): hang up on Sofa, so it stops listening.
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    try {
+      json(res, 200, await dictate(socketPath, { signal: abort.signal, timeoutMs: dictateTimeoutMs }));
+    } finally {
+      listening = false;
+    }
+  }
+
+  async function page(req, res, name) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+    const pathname = name.endsWith('/') ? `${name}index.html` : name;
+    const path = resolve(join(root, pathname));
+    if (!path.startsWith(root + sep)) return res.writeHead(403).end();
+    const s = await file(path);
+    if (!s) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+    res.writeHead(200, {
+      'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Length': s.size,
+      'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'Last-Modified': s.mtime.toUTCString(),
+    });
+    if (req.method === 'HEAD') return res.end();
+    createReadStream(path).on('error', () => res.destroy()).pipe(res);
+  }
+
+  const server = createServer((req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    // The page never uses the TV's own devices: Sofa does the listening.
+    res.setHeader('Permissions-Policy', 'microphone=(), camera=(), geolocation=()');
+    let pathname;
+    try {
+      pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+      if (pathname.includes('\0')) throw new Error('bad path');
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    (pathname.startsWith('/api/') ? api(req, res, pathname) : page(req, res, pathname))
+      .catch(() => { if (res.headersSent) res.destroy(); else res.writeHead(500).end(); });
+  });
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const arg = (name, fallback) => {
+    const i = process.argv.indexOf(`--${name}`);
+    return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+  };
+  const port = Number(arg('port', process.env.PORT || 8742));
+  const root = resolve(arg('dir', fileURLToPath(new URL('../dist', import.meta.url))));
+  const server = createMarketServer({ root, port });
+  server.listen(port, HOST, () => console.log(`Sofa Market: serving ${root} on http://${HOST}:${port}/`));
+  const stop = () => { server.close(() => process.exit(0)); server.closeAllConnections(); };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}

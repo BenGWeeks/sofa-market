@@ -3,6 +3,7 @@
  * the dry-run / live switch. Screens read from here; all side effects go through the modules it wires up.
  */
 import { readConfig } from './config';
+import { canDictate } from './dictation';
 import { AddressBook, localAddressStore } from './market/addresses';
 import { conduitAdapter } from './market/adapters';
 import type { PlannedEvent } from './market/adapters/types';
@@ -55,6 +56,9 @@ class AppState {
   rates = $state<Rates>({});
   fiat = $state(this.config.fiatCurrency);
 
+  /** Whether Sofa is there to listen for a voice search. */
+  dictation = $state(false);
+
   toasts = $state<Toast[]>([]);
   #toastId = 0;
 
@@ -69,6 +73,11 @@ class AppState {
     const q = new URLSearchParams(location.search).get('q')?.trim();
     this.router.start(window, q ? { name: 'search', query: q.slice(0, 120) } : undefined);
     void this.refreshRates();
+    void this.refreshDictation();
+  }
+
+  async refreshDictation(): Promise<void> {
+    this.dictation = await canDictate((input, init) => fetch(input, init));
   }
 
   async refreshRates(): Promise<void> {

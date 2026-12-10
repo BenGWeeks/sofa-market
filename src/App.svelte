@@ -5,6 +5,7 @@
   import { bringBack, focusEl, focusables, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
+  import ListeningDialog from './components/ListeningDialog.svelte';
   import PairDialog from './components/PairDialog.svelte';
   import PreviewDialog from './components/PreviewDialog.svelte';
   import Toasts from './components/Toasts.svelte';
@@ -79,10 +80,12 @@
         if (!active || !scope.contains(active)) focusInitial(scope);
         return;
       }
+      // Search is for typing or speaking, so opening it from the menu goes straight there.
+      const opened = screen.name === 'search' && active?.dataset.key === 'tab-search';
       // Still on something the user chose (say, moving along the menu)? Leave it there.
-      if (active && active !== document.body && active.isConnected && active !== pending?.placed && scope.contains(active)) return;
+      if (!opened && active && active !== document.body && active.isConnected && active !== pending?.placed && scope.contains(active)) return;
       // (If we placed the current focus ourselves, it's still ours to move.)
-      pending = { key, until: Date.now() + FOCUS_WAIT_MS, placed: active && active === pending?.placed ? active : null };
+      pending = { key, until: Date.now() + FOCUS_WAIT_MS, placed: active && (opened || active === pending?.placed) ? active : null };
       settle();
     });
   });
@@ -153,6 +156,7 @@
     {#if top.kind === 'keyboard'}<KeyboardDialog dialog={top} />
     {:else if top.kind === 'confirm'}<ConfirmDialog dialog={top} />
     {:else if top.kind === 'pair'}<PairDialog />
+    {:else if top.kind === 'listening'}<ListeningDialog dialog={top} />
     {:else if top.kind === 'preview'}<PreviewDialog dialog={top} />
     {/if}
   {/key}

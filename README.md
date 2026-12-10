@@ -44,6 +44,8 @@ affiliated with either marketplace.
   It only fills the cart: you still check out and confirm as usual.
 - **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
+- **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
+  runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
 - **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
 
 ## How the two marketplaces differ
@@ -113,6 +115,21 @@ so the row shows at once, and a shop that can't be reached still shows and can b
 keep names fresh the app asks the relays for those shops' profiles, the same kind of read as
 opening a shop, so a relay's operator can see that this TV asked.
 
+## Voice search: Sofa listens, not this page
+
+The page never uses the microphone, asks for permission or sends audio anywhere. The Speak
+button asks this app's own small server (`scripts/serve.mjs`), which asks Sofa over its control
+socket (`$XDG_RUNTIME_DIR/sofa-launcher/control.sock`). Sofa shows that it is listening, turns
+the speech into words on the TV, and sends back only the words. Back cancels, which makes Sofa
+stop listening.
+
+- The request to Sofa is fixed (`{"v":1,"cmd":"dictate","appId":"sofa-market"}`). Nothing from
+  the page is passed on.
+- Only our own page can ask: loopback only, exact `Host` and `Origin`, and a custom header, one
+  request at a time. So another web page open on the TV can't switch on the microphone.
+- The button shows only when Sofa's socket is there. If the TV is locked, Sofa is busy or it is
+  too old to dictate, a short message says so and the keyboard still works.
+
 ## Brand
 
 Sofa Market is a KnowAll AI app, in KnowAll's colours: charcoal surfaces (`#0f1216`, panels
@@ -153,7 +170,7 @@ can reach a relay, a wallet server or a price API.
    npm install && npm run build
    ```
 2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
-   static server with no dependencies (Node 18+). It sends `index.html` with `no-cache`, so a
+   server with no dependencies (Node 18+), which also passes voice searches to Sofa. It sends `index.html` with `no-cache`, so a
    rebuild shows on the next load instead of a stale page pointing at deleted files:
    ```sh
    mkdir -p ~/.config/systemd/user
@@ -168,7 +185,7 @@ can reach a relay, a wallet server or a price API.
 3. Add a tile to Sofa's `config.toml`:
    ```toml
    [[apps]]
-   id = "market"
+   id = "sofa-market"   # voice search tells Sofa it is this app
    name = "Market"
    type = "web"
    url = "http://127.0.0.1:8742/"
@@ -180,7 +197,8 @@ can reach a relay, a wallet server or a price API.
    The remote's Back goes back one screen, or closes a dialog. On the home screen it returns
    to Sofa.
 
-After a rebuild, the service picks up the new `dist/` with no restart needed.
+After a rebuild, the service picks up the new `dist/` with no restart needed. If `scripts/`
+changed, restart it: `systemctl --user restart sofa-market.service`.
 
 ## Safety
 
