@@ -1,0 +1,101 @@
+/**
+ * Where the viewer is and what they asked for ("Delivers to UK"), and what is known about who
+ * delivers there. Shared by every screen. Facts about delivery live in shipping options, separate
+ * from the listings, so they are read when needed and may arrive after the listing is on screen.
+ */
+import { Bounded } from '../bounded';
+import { listed, type Catalog, type Listings } from './catalog';
+import { Delivery, filtering, label, readPlace, type Filters, type PlaceStore } from './filters';
+import type { Product, ShippingOption } from './model';
+import { countryCode, type Reach } from './places';
+
+const KEEP_MS = 10 * 60_000;
+/** Shipping options asked for at once, and how long to gather them first. */
+const BATCH = 80, GATHER_MS = 60;
+
+export class Place {
+  country = $state('GB');
+  filters = $state.raw<Filters>({ to: false, from: false, unsaid: false });
+  /** Bumped when more is known about delivery. */
+  tick = $state(0);
+  /** Shipping options still being looked up for what is on screen. */
+  asking = $state(0);
+  readonly on = $derived(filtering(this.filters));
+  #delivery: Delivery;
+  /** Options asked for, found or not. */
+  #asked = new Bounded<string, number>(4000);
+  #queue = new Set<string>();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #reaching: { at: number; country: string; list: Promise<Listings> } | null = null;
+
+  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'>, private readonly store: PlaceStore, fallback: string) {
+    const saved = readPlace(store.load(), fallback);
+    this.country = saved.country;
+    this.filters = saved.filters;
+    this.#delivery = new Delivery(saved.country);
+  }
+
+  set(change: Partial<Filters>): void {
+    this.filters = { ...this.filters, ...change };
+    if (!filtering(this.filters)) this.filters = { ...this.filters, unsaid: false };
+    this.store.save({ country: this.country, filters: this.filters });
+  }
+  move(country: string): void {
+    const code = countryCode(country);
+    if (!code || code === this.country) return;
+    this.country = code;
+    this.#delivery.move(code);
+    this.tick++;
+    this.store.save({ country: code, filters: this.filters });
+  }
+
+  learn(options: readonly ShippingOption[]): void {
+    if (!options.length) return;
+    this.#delivery.learn(options);
+    this.tick++;
+  }
+  /** Look up the shipping options these listings refer to, if we haven't yet. Never throws. */
+  want(products: readonly Product[]): void {
+    const now = Date.now();
+    for (const p of products) for (const { coord } of p.shipping) {
+      if (this.#delivery.has(coord) || now - (this.#asked.get(coord) ?? -Infinity) < KEEP_MS || this.#queue.has(coord)) continue;
+      if (this.#queue.size < 1000) this.#queue.add(coord);
+    }
+    if (this.#queue.size) this.#timer ??= setTimeout(() => { this.#timer = undefined; void this.#ask(); }, GATHER_MS);
+  }
+  async #ask(): Promise<void> {
+    const coords = [...this.#queue].slice(0, BATCH);
+    if (!coords.length) return;
+    for (const c of coords) { this.#queue.delete(c); this.#asked.set(c, Date.now()); }
+    this.asking++;
+    // A failed read may be tried again the next time one of them is on screen.
+    const forget = () => { for (const c of coords) if (!this.#delivery.has(c)) this.#asked.delete(c); };
+    try { this.learn(await this.catalog.shippingOptions(coords, forget)); } catch { forget(); } finally { this.asking--; }
+    await this.#ask();
+  }
+
+  reach(p: Product): Reach { void this.tick; return this.#delivery.of(p); }
+  label(p: Product): string { return label(this.reach(p), this.filters, this.country); }
+  /** The listings that fit what was asked for. */
+  pick(products: readonly Product[]): { shown: Product[]; unsaid: number } { void this.tick; return this.#delivery.pick(products, this.filters); }
+  /** What we know of their shipping options, to keep beside them. */
+  optionsFor(products: readonly Product[]): ShippingOption[] { return this.#delivery.options(products); }
+  fits(p: Product): boolean { return !this.on || this.pick([p]).shown.length > 0; }
+
+  /**
+   * With a filter on, the newest listings hold few that fit. So read who delivers where first, then
+   * what those shops sell. Shared between screens for a while.
+   */
+  reaching(): Promise<Listings> {
+    const now = Date.now(), had = this.#reaching;
+    if (had && had.country === this.country && now - had.at < KEEP_MS) return had.list;
+    const list = (async () => {
+      this.learn(await this.catalog.allShipping());
+      const shops = this.#delivery.shopsReaching();
+      return shops.length ? this.catalog.byShops(shops, 500) : listed([]);
+    })();
+    const mine = this.#reaching = { at: now, country: this.country, list };
+    list.catch(() => { if (this.#reaching === mine) this.#reaching = null; });
+    return list;
+  }
+}

@@ -41,7 +41,7 @@ export const QUICK_LOOKUP_MS = 1000;
  * did, so there may be more. An empty list that still has a `later` doesn't mean there is nothing.
  */
 export type Listings = Product[] & { partial?: Promise<boolean>; later?: Promise<Listings> };
-const listed = (list: Product[], partial: Promise<boolean> = Promise.resolve(false), later?: Promise<Listings>): Listings => Object.assign(list, { partial, ...(later ? { later } : {}) });
+export const listed = (list: Product[], partial: Promise<boolean> = Promise.resolve(false), later?: Promise<Listings>): Listings => Object.assign(list, { partial, ...(later ? { later } : {}) });
 
 /** Not other people's test listings. A shop's own page still shows all it has. */
 const real = (p: Product): boolean => !p.test;
@@ -56,7 +56,7 @@ export function extend(shown: readonly Product[], later: readonly Product[]): Pr
 }
 
 /** Several lists as one, which shows as soon as any of them has something for it. Fails only if they all do. */
-async function merged(reads: Promise<Listings>[], pick: (parts: Product[][]) => Product[]): Promise<Listings> {
+export async function merged(reads: Promise<Listings>[], pick: (parts: Product[][]) => Product[]): Promise<Listings> {
   const parts = reads.map((): Product[] => []);
   const firsts = reads.map((r, i) => r.then((l) => { parts[i] = l; }));
   const ends = reads.map((r, i) => r.then((l) => l.later).then((l) => { if (l) parts[i] = l; }));
@@ -290,6 +290,27 @@ export class Catalog {
     return { product, sure: !product || (sure && all.every(Boolean)) };
   }
 
+  /**
+   * For listings remembered from an earlier day: which of them are no longer for sale. One that
+   * can't be found only counts if every marketplace's relay answered.
+   */
+  async confirm(listings: readonly Pick<Product, 'address' | 'id' | 'pubkey'>[]): Promise<string[]> {
+    if (!listings.length) return [];
+    const authors = [...new Set(listings.map((p) => p.pubkey))], addresses = listings.map((p) => p.address);
+    const patient: QueryOptions = this.opts.marketRelays?.length ? { enough: (open) => open === 0, patient: true } : {};
+    const deletions = this.learnDeletions([{ authors, '#a': addresses }, { authors, '#e': listings.map((p) => p.id) }], patient);
+    let sure = true;
+    await this.byAddresses(addresses, () => { sure = false; }, patient, (open) => !this.opts.marketRelays?.length || open === 0).catch(() => { sure = false; });
+    await deletions.all;
+    return addresses.filter((a) => this.withdrawn(a) || (sure && !this.current(a)));
+  }
+
+  /** Called whenever there is news of a listing or a deletion. Returns how to stop. */
+  listen(look: () => void): () => void {
+    this.watchers.add(look);
+    return () => { this.watchers.delete(look); };
+  }
+
   /** We have heard that it is closed, deleted or past its time. Not just that we no longer remember it. */
   withdrawn(address: string): boolean {
     const p = this.products.get(address);
@@ -322,6 +343,15 @@ export class Catalog {
 
   byMerchant(pubkey: string, limit = 200): Promise<Listings> {
     return this.listings({ authors: [pubkey], limit });
+  }
+
+  byShops(pubkeys: readonly string[], limit = 300): Promise<Listings> {
+    return this.listings({ authors: pubkeys.slice(0, 150), limit }, real);
+  }
+
+  /** `tags` exactly as they might be written: relays match them letter for letter. */
+  byTags(tags: readonly string[], limit = 200): Promise<Listings> {
+    return this.listings({ '#t': tags.slice(0, 100), limit }, real);
   }
 
   byTag(tag: string, limit = 120): Promise<Listings> {
@@ -404,6 +434,16 @@ export class Catalog {
       if (!prev || prev.ev.created_at < ev.created_at) best.set(opt.coord, { ev, opt });
     }
     return coords.map((c) => best.get(c)?.opt).filter((o): o is ShippingOption => !!o);
+  }
+
+  /** Every shop's shipping options, as far as the relays have them: who delivers where. */
+  async allShipping(limit = 1000): Promise<ShippingOption[]> {
+    const best = new Map<string, { at: number; opt: ShippingOption }>();
+    for (const ev of await this.q({ kinds: [KIND.SHIPPING], limit })) {
+      const opt = parseShippingOption(ev);
+      if (opt && (best.get(opt.coord)?.at ?? -1) < ev.created_at) best.set(opt.coord, { at: ev.created_at, opt });
+    }
+    return [...best.values()].map((b) => b.opt);
   }
 
   /** Where a Conduit merchant reads private messages: kind 10050, else NIP-65 read relays. */

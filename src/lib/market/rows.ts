@@ -3,15 +3,13 @@
  * visit always gives the same shelves and the next one gives different ones.
  *
  * Each listing's place comes from a hash of the seed, the row and its own address, never from the
- * order the relays sent things in. So a listing that arrives late can't reorder the others.
+ * order the relays sent things in. A listing that arrives late goes after those already on screen.
  */
 import type { Product } from './model';
 
 /** Fewer than this and the row isn't shown. */
 export const MIN_ROW = 5;
 export const ROW_LENGTH = 12;
-/** "See all" shows this many at most. */
-export const MAX_POOL = 60;
 export const PER_SHOP = 2;
 /** At most this many of one shop in the rows that are on screen first, together. */
 export const PER_SHOP_FIRST = 3;
@@ -51,7 +49,6 @@ const titleKey = (p: Product): string => p.title.toLowerCase().replace(/[^\p{L}\
 export class Arranger {
   #used = new Map<string, number>();
   #first = new Map<string, number>();
-  #rows = 0;
   constructor(readonly seed: string, private readonly now = Date.now() / 1000) {}
 
   /** Everything that could go in the row, in its order for this visit. */
@@ -62,25 +59,28 @@ export class Arranger {
   }
 
   /**
-   * The row's cards, or null if there are too few. Taking them counts: what is returned here is
-   * taken to be on screen, so call it once per row, in the order they are shown.
+   * What to put after the cards a row already has (none, for a new row). Empty if a new row would
+   * have too few. What is returned is taken to be on screen, so it counts against the other rows.
+   * `early`: one of the rows that are on screen first.
    */
-  take(pool: readonly Product[], shape: Shape): { cards: Product[]; all: Product[] } | null {
-    const all = this.order(pool, shape), cap = shape.perShop ?? PER_SHOP, early = this.#rows < FIRST_ROWS && cap <= PER_SHOP_FIRST;
-    const shops = new Map<string, number>(), titles = new Set<string>(), cards: Product[] = [];
-    for (const p of all) {
-      if (cards.length >= ROW_LENGTH) break;
-      const mine = shops.get(p.pubkey) ?? 0, title = `${p.pubkey} ${titleKey(p)}`;
-      if (mine >= cap || titles.has(title) || (this.#used.get(p.address) ?? 0) >= MAX_ROWS_EACH) continue;
-      if (early && mine + (this.#first.get(p.pubkey) ?? 0) >= PER_SHOP_FIRST) continue;
-      shops.set(p.pubkey, mine + 1);
-      titles.add(title);
-      cards.push(p);
+  add(had: readonly Product[], pool: readonly Product[], shape: Shape, early = false): Product[] {
+    const cap = shape.perShop ?? PER_SHOP, strict = early && cap <= PER_SHOP_FIRST;
+    const shops = new Map<string, number>(), titles = new Set<string>(), have = new Set<string>(), out: Product[] = [];
+    const note = (p: Product) => { shops.set(p.pubkey, (shops.get(p.pubkey) ?? 0) + 1); titles.add(`${p.pubkey} ${titleKey(p)}`); have.add(p.address); };
+    had.forEach(note);
+    for (const p of this.order(pool, shape)) {
+      if (had.length + out.length >= ROW_LENGTH) break;
+      if (have.has(p.address) || (shops.get(p.pubkey) ?? 0) >= cap || titles.has(`${p.pubkey} ${titleKey(p)}`) || (this.#used.get(p.address) ?? 0) >= MAX_ROWS_EACH) continue;
+      if (strict && (this.#first.get(p.pubkey) ?? 0) + out.filter((o) => o.pubkey === p.pubkey).length >= PER_SHOP_FIRST) continue;
+      note(p);
+      out.push(p);
     }
-    if (cards.length < (shape.min ?? MIN_ROW)) return null;
-    for (const p of cards) this.#used.set(p.address, (this.#used.get(p.address) ?? 0) + 1);
-    if (this.#rows++ < FIRST_ROWS) for (const [shop, n] of shops) this.#first.set(shop, (this.#first.get(shop) ?? 0) + n);
-    return { cards, all: all.slice(0, MAX_POOL) };
+    if (had.length + out.length < (shape.min ?? MIN_ROW)) return [];
+    for (const p of out) {
+      this.#used.set(p.address, (this.#used.get(p.address) ?? 0) + 1);
+      if (early) this.#first.set(p.pubkey, (this.#first.get(p.pubkey) ?? 0) + 1);
+    }
+    return out;
   }
 }
 

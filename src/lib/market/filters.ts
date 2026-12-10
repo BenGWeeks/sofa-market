@@ -62,6 +62,9 @@ export class Delivery {
     this.#shops = new Bounded(3000);
     this.#known = new WeakMap();
   }
+  options(products: readonly Product[]): ShippingOption[] {
+    return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.get(c)).filter((o): o is ShippingOption => !!o);
+  }
   has(coord: string): boolean { return this.#options.has(coord); }
   /** Shops with an option that covers the country: whose listings are worth asking for. */
   shopsReaching(): string[] {
