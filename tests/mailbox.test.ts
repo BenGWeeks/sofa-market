@@ -46,7 +46,7 @@ describe('giving a message to relays', () => {
   it('asks once connected, and before each try, whether it is still to go', async () => {
     const a = await net.relay(A, { loginToWrite: true }), w = await wrap();
     let go = true, asked = 0;
-    class GoneWhileConnecting extends net.WebSocket { constructor(url: string) { super(url); go = false; } }
+    class GoneWhileConnecting extends net.WebSocket { constructor(url: string | URL) { super(url); go = false; } }
     expect(await box({ webSocket: GoneWhileConnecting }).put([A], w, () => (asked++, go))).toEqual({ accepted: [], refused: [{ url: A, reason: expect.stringMatching(/^stopped/) }] });
     expect([asked, a.published]).toEqual([1, []]);
     // Asked again before the try that follows a login.
