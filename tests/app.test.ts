@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** The whole app, as built, in a pretend browser. Every connection it tries to open is noted and refused. */
@@ -33,18 +34,20 @@ const key = (init: KeyboardEventInit) => { const e = new KeyboardEvent('keydown'
 
 describe('starting the app with ordering switched off', () => {
   // A phone signer's session left in storage by an older version.
-  const session = { clientSecret: 'a'.repeat(64), userPubkey: 'b'.repeat(64), bunker: { pubkey: 'c'.repeat(64), relays: ['wss://signer.example'], secret: null } };
+  const user = getPublicKey(generateSecretKey());
+  const session = { clientSecret: 'a'.repeat(64), userPubkey: user, bunker: { pubkey: 'c'.repeat(64), relays: ['wss://signer.example'], secret: null } };
 
-  it.each(['/', '/?q=coffee', '/?screen=checkout', '/#/orders'])('leaves an old signer session alone (opened at %s)', async (url) => {
-    const saved = JSON.stringify(session);
-    localStorage.setItem('sofa-market:signer', saved);
+  it.each(['/', '/?q=coffee', '/?screen=checkout', '/#/orders'])('knows who signed in, but never calls their signer (opened at %s)', async (url) => {
+    localStorage.setItem('sofa-market:signer', JSON.stringify(session));
     const app = await start(url);
     expect(app.signer).toBeNull();
-    expect(app.userPubkey).toBe('');
+    expect(app.userPubkey).toBe(user); // only to say who it is, in the menu
     expect(opened.length).toBeGreaterThan(0); // it did look for listings…
     expect(opened).not.toContain('signer.example'); // …but never called the signer
-    expect(localStorage.getItem('sofa-market:signer')).toBe(saved);
-    expect([...document.querySelectorAll('.tab')].map((t) => t.textContent?.trim())).toEqual(['Home', 'Shops', 'Categories', 'Search', 'Settings']);
+    expect(localStorage.getItem('sofa-market:signer')).toBeNull(); // its client secret is gone…
+    expect(localStorage.getItem('sofa-market:identity')).toBe(user); // …and only the key is kept
+    expect([...document.querySelectorAll('.tab:not(.account)')].map((t) => t.textContent?.trim())).toEqual(['Home', 'Shops', 'Categories', 'Search', 'Settings']);
+    expect(document.querySelector('.account .who')!.textContent).toMatch(/^npub1/);
     expect(document.body.textContent).not.toMatch(/sign in|checkout|dry run/i);
   });
 });

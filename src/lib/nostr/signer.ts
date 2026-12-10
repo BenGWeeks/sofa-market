@@ -15,6 +15,8 @@
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/core';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { SimplePool } from 'nostr-tools/pool';
+import { isPublicKey } from './keys';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 
 /** What the rest of the app needs from a signer. BunkerSigner satisfies it; tests use a fake. */
@@ -40,6 +42,8 @@ export interface SavedSession {
  * can never be published as public events.
  */
 export const PERMISSIONS = ['get_public_key', 'sign_event:13', 'sign_event:22242', 'sign_event:1', 'nip44_encrypt', 'nip44_decrypt'];
+/** With ordering off, signing in only says who you are: the public key, and nothing else is asked for. */
+export const IDENTITY_PERMISSIONS = ['get_public_key'];
 export const APP_NAME = 'Sofa Market';
 
 /**
@@ -60,18 +64,23 @@ export function looksLikePrivateKey(input: string): boolean {
   return t.startsWith('nsec1') || t.startsWith('ncryptsec1') || /^[0-9a-f]{64}$/.test(t);
 }
 
+/** The relay connections one pairing attempt uses: its own, so that letting it go closes them all. */
+export interface SignerPool { destroy(): void }
+
 /** Injected so tests never open a relay connection. */
 export interface SignerDeps {
   generateSecretKey(): Uint8Array;
-  fromURI(sk: Uint8Array, uri: string, signal: AbortSignal): Promise<RemoteSigner & { bp: BunkerPointer }>;
-  fromBunker(sk: Uint8Array, bp: BunkerPointer): RemoteSigner & { connect(): Promise<void> };
+  newPool(): SignerPool;
+  fromURI(sk: Uint8Array, uri: string, signal: AbortSignal, opts: { skipSwitchRelays: boolean; pool: SignerPool }): Promise<RemoteSigner & { bp: BunkerPointer }>;
+  fromBunker(sk: Uint8Array, bp: BunkerPointer, pool: SignerPool): RemoteSigner & { connect(): Promise<void> };
   parseBunkerInput(input: string): Promise<BunkerPointer | null>;
 }
 
 export const defaultSignerDeps: SignerDeps = {
   generateSecretKey,
-  fromURI: (sk, uri, signal) => BunkerSigner.fromURI(sk, uri, { timeout: SIGNER_TIMEOUT_MS }, signal),
-  fromBunker: (sk, bp) => BunkerSigner.fromBunker(sk, bp, { timeout: SIGNER_TIMEOUT_MS }),
+  newPool: () => new SimplePool(),
+  fromURI: (sk, uri, signal, { skipSwitchRelays, pool }) => BunkerSigner.fromURI(sk, uri, { skipSwitchRelays, pool: pool as SimplePool, timeout: SIGNER_TIMEOUT_MS }, signal),
+  fromBunker: (sk, bp, pool) => BunkerSigner.fromBunker(sk, bp, { pool: pool as SimplePool, timeout: SIGNER_TIMEOUT_MS }),
   parseBunkerInput,
 };
 
@@ -89,51 +98,159 @@ export interface PairingOptions {
   timeoutMs?: number;
 }
 
-export function pairingUri(clientSecret: Uint8Array, secret: string, relays: string[]): string {
+export function pairingUri(clientSecret: Uint8Array, secret: string, relays: string[], perms = PERMISSIONS): string {
   return createNostrConnectURI({
     clientPubkey: getPublicKey(clientSecret),
     relays,
     secret,
-    perms: PERMISSIONS,
+    perms,
     name: APP_NAME,
   });
 }
 
-export function startPairing(options: PairingOptions, deps: SignerDeps = defaultSignerDeps): Pairing {
-  if (!options.relays.length) throw new SignerInputError('No signer relays are configured.');
-  const clientSecret = deps.generateSecretKey();
-  const secret = bytesToHex(deps.generateSecretKey()).slice(0, 16);
-  const uri = pairingUri(clientSecret, secret, options.relays);
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), options.timeoutMs ?? 5 * 60_000);
-  const session = deps.fromURI(clientSecret, uri, abort.signal).then(async (signer) => {
-    clearTimeout(timer);
-    const userPubkey = await signer.getPublicKey();
-    return { signer: signer as RemoteSigner, saved: { clientSecret: bytesToHex(clientSecret), bunker: signer.bp, userPubkey } };
-  });
-  return { uri, session, cancel: () => { clearTimeout(timer); abort.abort(); } };
+/** What a pairing attempt ends with. `signer` is the attempt's until `keep()` takes it. */
+export interface Paired { pubkey: string; saved: SavedSession }
+
+/**
+ * One try at pairing (a QR scan or a pasted bunker:// link). It owns everything it opens: its own
+ * relay pool, the signer, the subscriptions. `cancel()` and `release()` close all of it, in whatever
+ * state it is: before the scan, with the key still to come, after a refusal, or on timeout. Only
+ * `keep()` (ordering on, once it has counted) takes the signer out of its hands.
+ *
+ * With `identityOnly` it asks for the public key and nothing else, skips switch_relays, and lets
+ * everything go as soon as it has the key.
+ */
+export class PairingAttempt {
+  cancelled = false;
+  readonly uri: string;
+  readonly result: Promise<Paired>;
+  #deps: SignerDeps;
+  /** Made only when a transport is about to open, never after a release. */
+  #pool: SignerPool | null = null;
+  #signer: RemoteSigner | null = null;
+  #abort = new AbortController();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #kept = false;
+  #released = false;
+
+  private constructor(readonly kind: 'qr' | 'bunker', deps: SignerDeps, uri: string, run: (self: PairingAttempt) => Promise<Paired>) {
+    this.#deps = deps;
+    this.uri = uri;
+    this.result = run(this);
+    this.result.catch(() => { /* the caller hears of it */ });
+  }
+
+  static qr(options: PairingOptions & { identityOnly: boolean }, deps: SignerDeps = defaultSignerDeps): PairingAttempt {
+    if (!options.relays.length) throw new SignerInputError('No signer relays are configured.');
+    const clientSecret = deps.generateSecretKey();
+    const secret = bytesToHex(deps.generateSecretKey()).slice(0, 16);
+    const uri = pairingUri(clientSecret, secret, options.relays, options.identityOnly ? IDENTITY_PERMISSIONS : PERMISSIONS);
+    return new PairingAttempt('qr', deps, uri, (self) => self.#run(options.identityOnly, async () => {
+      // Out of time: everything closes, and the wait ends in a refusal (it counts as no answer, not as Cancel).
+      self.#timer = setTimeout(() => void self.release(), options.timeoutMs ?? 5 * 60_000);
+      const signer = await deps.fromURI(clientSecret, uri, self.#abort.signal, { skipSwitchRelays: options.identityOnly, pool: self.#open() });
+      return { signer, clientSecret, bunker: signer.bp };
+    }));
+  }
+
+  static bunker(input: string, identityOnly: boolean, deps: SignerDeps = defaultSignerDeps): PairingAttempt {
+    return new PairingAttempt('bunker', deps, '', (self) => self.#run(identityOnly, async () => {
+      const value = input.trim();
+      if (looksLikePrivateKey(value)) throw new SignerInputError('That is a private key (nsec). Never paste it anywhere: use a bunker:// link from your signer app.');
+      if (!value.toLowerCase().startsWith('bunker://')) throw new SignerInputError('Paste a bunker:// link from your signer app.');
+      const bp = await deps.parseBunkerInput(value);
+      if (!bp || !bp.relays.length) throw new SignerInputError('That bunker:// link is not valid (it needs a pubkey and a relay).');
+      self.#check();
+      const clientSecret = deps.generateSecretKey();
+      const signer = deps.fromBunker(clientSecret, bp, self.#open());
+      self.#signer = signer;
+      await signer.connect();
+      self.#check();
+      return { signer, clientSecret, bunker: bp };
+    }));
+  }
+
+  async #run(identityOnly: boolean, open: () => Promise<{ signer: RemoteSigner; clientSecret: Uint8Array; bunker: BunkerPointer }>): Promise<Paired> {
+    await Promise.resolve(); // so `this.result` exists before anything can fail
+    try {
+      this.#check(); // cancelled before it began: nothing is ever opened
+      const { signer, clientSecret, bunker } = await open();
+      this.#signer = signer;
+      this.#check();
+      const pubkey = await signer.getPublicKey();
+      this.#check();
+      if (!isPublicKey(pubkey)) throw new SignerInputError('That signer sent an invalid key.');
+      return { pubkey, saved: { clientSecret: bytesToHex(clientSecret), bunker, userPubkey: pubkey } };
+    } catch (e) {
+      await this.release();
+      throw e;
+    } finally {
+      clearTimeout(this.#timer);
+      if (identityOnly) await this.release();
+    }
+  }
+
+  /** Cancelled, released or timed out: go no further. */
+  #check(): void {
+    if (this.cancelled) throw new SignerInputError('Cancelled.');
+    if (this.#released) throw new SignerInputError('No answer from the signer.');
+  }
+  /** The attempt's own relay pool, opened now; never once it has been let go. */
+  #open(): SignerPool {
+    this.#check();
+    return (this.#pool ??= this.#deps.newPool());
+  }
+
+  /** Stop: nothing it gives from now on counts, and everything it opened is closed. Synchronous in effect. */
+  cancel(): void {
+    this.cancelled = true;
+    void this.release();
+  }
+
+  /**
+   * Close everything it opened (unless kept). Safe to call any number of times, in any state, and
+   * never skipped: each call closes whatever is open by then, so a transport that opened after an
+   * earlier release is closed by the next (`#run` releases again after every step).
+   */
+  async release(): Promise<void> {
+    clearTimeout(this.#timer);
+    this.#abort.abort();
+    if (this.#kept) return;
+    this.#released = true;
+    const signer = this.#signer, pool = this.#pool;
+    this.#signer = null;
+    this.#pool = null;
+    // Both at once (close() does its work before its first await), then wait for the close to settle.
+    let closing: Promise<void> | undefined;
+    try { closing = signer?.close?.(); } catch { /* closed anyway */ }
+    try { pool?.destroy(); } catch { /* none */ }
+    try { await closing; } catch { /* closed anyway */ }
+  }
+
+  /** Ordering on, and it counted: the signer is the app's now. */
+  keep(): RemoteSigner {
+    if (!this.#signer || this.#released || this.cancelled) throw new SignerInputError('That sign-in was cancelled.');
+    this.#kept = true;
+    return this.#signer;
+  }
 }
 
-/** Pair with a pasted bunker:// URI. Anything else (above all an nsec) is refused. */
+/** Ordering on: pair by QR, keeping the signer. */
+export function startPairing(options: PairingOptions, deps: SignerDeps = defaultSignerDeps): Pairing {
+  const attempt = PairingAttempt.qr({ ...options, identityOnly: false }, deps);
+  return { uri: attempt.uri, session: attempt.result.then(({ saved }) => ({ signer: attempt.keep(), saved })), cancel: () => attempt.cancel() };
+}
+
+/** Pair with a pasted bunker:// URI, keeping the signer. Anything else (above all an nsec) is refused. */
 export async function connectBunker(input: string, deps: SignerDeps = defaultSignerDeps): Promise<{ signer: RemoteSigner; saved: SavedSession }> {
-  const value = input.trim();
-  if (looksLikePrivateKey(value)) {
-    throw new SignerInputError('That is a private key (nsec). Never paste it anywhere: use a bunker:// link from your signer app.');
-  }
-  if (!value.toLowerCase().startsWith('bunker://')) throw new SignerInputError('Paste a bunker:// link from your signer app.');
-  const bp = await deps.parseBunkerInput(value);
-  if (!bp || !bp.relays.length) throw new SignerInputError('That bunker:// link is not valid (it needs a pubkey and a relay).');
-  const clientSecret = deps.generateSecretKey();
-  const signer = deps.fromBunker(clientSecret, bp);
-  await signer.connect();
-  const userPubkey = await signer.getPublicKey();
-  return { signer, saved: { clientSecret: bytesToHex(clientSecret), bunker: bp, userPubkey } };
+  const attempt = PairingAttempt.bunker(input, false, deps);
+  const { saved } = await attempt.result;
+  return { signer: attempt.keep(), saved };
 }
 
 export function resumeSession(saved: SavedSession, deps: SignerDeps = defaultSignerDeps): RemoteSigner {
-  return deps.fromBunker(hexToBytes(saved.clientSecret), saved.bunker);
+  return deps.fromBunker(hexToBytes(saved.clientSecret), saved.bunker, deps.newPool());
 }
-
 export function isSavedSession(value: unknown): value is SavedSession {
   const v = value as SavedSession;
   return !!v && typeof v.clientSecret === 'string' && /^[0-9a-f]{64}$/.test(v.clientSecret)

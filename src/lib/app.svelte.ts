@@ -9,6 +9,8 @@ import { AddressBook, localAddressStore } from './market/addresses';
 import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
+import { isProfile, localAccountStore, NO_PROFILE, parseAccount, type Account, type Kept } from './market/account';
+import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
@@ -40,6 +42,11 @@ export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error'
 const SESSION_KEY = 'sofa-market:signer';
 /** How often to look for anything an order still has to send (it may have been interrupted). */
 const RESUME_EVERY_MS = 60_000;
+/** With ordering off: who signed in, and nothing else (no signer, no client secret). */
+/** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
+const MAX_ACCOUNT_OUTCOMES = 16;
+const IDENTITY_KEY = 'sofa-market:identity';
+const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
@@ -121,9 +128,24 @@ export class AppState {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
     // A note store from a test build that was never given out: one open order at a time made it unneeded.
     try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
-    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
-    if (!ORDERING) return;
-    this.followSession();
+    if (ORDERING) {
+      this.followSession();
+      return;
+    }
+    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted:
+    // signing in only says who you are (the menu's account item). An older build's whole session
+    // counts for its key alone, and goes: no client secret is left on this TV.
+    let legacy: unknown = null;
+    try { legacy = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: just removed */ }
+    // The secret goes first, whatever happens next: even if storage is too full to keep the key.
+    try { localStorage.removeItem(SESSION_KEY); } catch { /* storage unavailable */ }
+    try {
+      if (isSavedSession(legacy) && isKey(legacy.userPubkey) && !isKey(localStorage.getItem(IDENTITY_KEY))) localStorage.setItem(IDENTITY_KEY, legacy.userPubkey);
+    } catch { /* full: signed out, but nothing secret is left */ }
+    try {
+      const who = localStorage.getItem(IDENTITY_KEY);
+      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); }
+    } catch { /* not signed in */ }
   }
 
   start(): void {
@@ -391,6 +413,61 @@ export class AppState {
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    this.#knowAccount(saved.userPubkey);
+  }
+
+  /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
+  /** False (and nothing changes) for a key that isn't one. */
+  adoptIdentity(pubkey: string): boolean {
+    if (!isKey(pubkey)) return false;
+    this.signer = null;
+    this.userPubkey = pubkey;
+    try { localStorage.setItem(IDENTITY_KEY, pubkey); } catch { /* for this session only */ }
+    this.#knowAccount(pubkey);
+    return true;
+  }
+
+  /** The signed-in key's own profile (kind 0): name and picture for the menu and the Account screen. */
+  account = $state.raw<Account | null>(null);
+  #accounts = localAccountStore();
+  /**
+   * What this session's lookups came to, per key: the profile found (or the one kept, if that was
+   * newer), NO_PROFILE, or failed (no relay answered), with the profile shown then, so it stays
+   * shown even if it is later pushed out of what is kept. A key in here, or being looked up, is not
+   * asked for again this session, whatever happened to what is kept on the TV (storage full, or
+   * pushed out by other keys). Only the newest few are remembered; one that drops out may be asked again.
+   */
+  #accountOutcomes = new Map<string, Kept | { failed: true; profile: Account | null }>();
+  #accountAsking = new Set<string>();
+  #knowAccount(pubkey: string): void {
+    const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
+    const known = outcome && 'failed' in outcome ? outcome.profile : outcome;
+    this.account = isProfile(known) ? known : isProfile(kept) ? kept : null;
+    if (this.#accountAsking.has(pubkey) || outcome) return;
+    this.#accountAsking.add(pubkey);
+    void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
+  }
+  #accountOutcome(pubkey: string, outcome: Kept | { failed: true; profile: Account | null }): void {
+    this.#accountOutcomes.delete(pubkey);
+    this.#accountOutcomes.set(pubkey, outcome);
+    for (const k of this.#accountOutcomes.keys()) { if (this.#accountOutcomes.size <= MAX_ACCOUNT_OUTCOMES) break; this.#accountOutcomes.delete(k); }
+  }
+  async #askAccount(pubkey: string): Promise<void> {
+    let newest: Account | null = null;
+    try {
+      const found = await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: [pubkey] });
+      for (const ev of found) { const a = ev.pubkey === pubkey ? parseAccount(ev) : null; if (a && (!newest || a.at > newest.at)) newest = a; }
+    } catch {
+      // What was shown stays shown (and kept, if it is), for the rest of the session.
+      const kept = this.#accounts.load(pubkey), shown = this.userPubkey === pubkey ? this.account : null;
+      this.#accountOutcome(pubkey, { failed: true, profile: shown ?? (isProfile(kept) ? kept : null) });
+      return;
+    }
+    const had = this.#accounts.load(pubkey);
+    const now: Kept = isProfile(had) && (!newest || had.at >= newest.at) ? had : newest ?? (had ?? NO_PROFILE);
+    this.#accountOutcome(pubkey, now);
+    if (now !== had) this.#accounts.save(pubkey, now);
+    if (this.userPubkey === pubkey) this.account = isProfile(now) ? now : null;
   }
 
   /** Be signed in as whoever the stored session says, in every window at once. */
@@ -405,6 +482,7 @@ export class AppState {
 
   async signOut(): Promise<void> {
     localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(IDENTITY_KEY);
     await this.leave();
   }
 
@@ -414,6 +492,7 @@ export class AppState {
     this.userPubkey = '';
     this.#session++;
     this.orders?.forget();
+    this.account = null;
     this.setMode('dry-run');
     // What is on screen, or typed in at checkout, was theirs.
     this.toasts = [];

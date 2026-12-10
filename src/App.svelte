@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { app, shortKey } from './lib/app.svelte';
+  import { app } from './lib/app.svelte';
+  import { accountName } from './lib/market/account';
+  import ShopAvatar from './components/ShopAvatar.svelte';
+  import Account from './screens/Account.svelte';
   import type { Tab, View } from './lib/nav/router.svelte';
   import { ORDERING } from './lib/ordering';
   import { OkPress } from './lib/typing';
@@ -143,7 +146,15 @@
       </button>
     {/each}
     <div class="status">
-      {#if ORDERING && app.userPubkey}<span class="small muted">Signed in {shortKey(app.userPubkey)}</span>{/if}
+      <!-- Who is signed in, at the foot of the menu: OK opens the Account page, or (signed out) signs in. -->
+      {#if app.userPubkey}
+        {@const name = accountName(app.userPubkey, app.account)}
+        <button class="tab fill account signed" class:on={app.router.tab === 'account'} data-focusable data-key="tab-account" onclick={() => app.router.tabTo({ name: 'account' })}>
+          <ShopAvatar picture={app.account?.picture ?? ''} {name} size="3.2rem" /><span class="who">{name}</span>
+        </button>
+      {:else}
+        <button class="tab fill account" data-focusable data-key="tab-account" onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in</button>
+      {/if}
       <span class="by"><img src={robotUrl} alt="" />by KnowAll AI</span>
     </div>
   </nav>
@@ -164,6 +175,7 @@
       {:else if ORDERING && screen.name === 'orders'}<Orders />
       {:else if ORDERING && screen.name === 'order'}<OrderPage orderId={screen.orderId} />
       {:else if screen.name === 'settings'}<Settings />
+      {:else if screen.name === 'account'}<Account />
       {/if}
     {/key}
   </main>
@@ -173,7 +185,7 @@
   {#key top}
     {#if top.kind === 'keyboard'}<KeyboardDialog dialog={top} />
     {:else if top.kind === 'confirm'}<ConfirmDialog dialog={top} />
-    {:else if ORDERING && top.kind === 'pair'}<PairDialog />
+    {:else if top.kind === 'pair'}<PairDialog />
     {:else if top.kind === 'country'}<CountryDialog />
     {:else if top.kind === 'phone'}<PhoneDialog dialog={top} />
     {:else if top.kind === 'listening'}<ListeningDialog dialog={top} />
@@ -196,6 +208,9 @@
   .tab.on .count { background: var(--bg); }
   .tab:focus .count { background: var(--focus-ink); color: var(--focus); }
   .status { margin-top: auto; display: grid; gap: 0.8rem; }
+  .account { justify-content: flex-start; min-width: 0; }
+  .account.signed { gap: 1rem; padding: 0.7rem 1.4rem 0.7rem 0.8rem; }
+  .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .by { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.8rem; color: var(--muted); font-size: var(--text-min); font-weight: 600; opacity: 0.8; }
   .by img { height: 1.6rem; width: auto; }
   .content { overflow-y: auto; padding: 2.4rem 4rem 0; scrollbar-width: none; }

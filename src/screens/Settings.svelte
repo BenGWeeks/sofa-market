@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { app, shortKey } from '../lib/app.svelte';
+  import { app } from '../lib/app.svelte';
+  import { accountName } from '../lib/market/account';
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
   import { onMount } from 'svelte';
@@ -70,17 +71,19 @@
 
 <section class="screen">
   <h1>Settings</h1>
-  {#if ORDERING}
+  <!-- The same two ways as the menu's account item: one sign-in, one Account page (where signing out is). -->
   <div class="panel stack">
     <h2>Your Nostr account</h2>
     {#if app.userPubkey}
-      <p>Signed in as {shortKey(app.userPubkey)} through your phone’s signer. Your key never leaves your phone.</p>
-      <div class="row"><button class="btn" data-focusable onclick={() => app.signOut()}>Sign out</button></div>
+      <p>Signed in as {accountName(app.userPubkey, app.account)} through your phone’s signer. Your key never leaves your phone.</p>
+      <div class="row"><button class="btn" data-focusable data-key="settings-account" onclick={() => app.router.push({ name: 'account' })}>Your account</button></div>
     {:else}
-      <p class="muted">Browsing works without signing in. To order or share, sign in with a remote signer on your phone (for example Amber). Private keys (nsec) are never accepted.</p>
-      <div class="row"><button class="btn primary" data-focusable data-autofocus onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in with your phone</button></div>
+      <p class="muted">Browsing works without signing in. {ORDERING ? 'To order or share, sign in' : 'Sign in'} with a remote signer on your phone (for example Amber). Private keys (nsec) are never accepted.</p>
+      <div class="row"><button class="btn primary" data-focusable data-key="settings-sign-in" onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in with your phone</button></div>
     {/if}
   </div>
+
+  {#if ORDERING}
 
   <div class="panel stack">
     <h2>Saved addresses</h2>

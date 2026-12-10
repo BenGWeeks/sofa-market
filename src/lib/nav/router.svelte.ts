@@ -24,7 +24,7 @@ interface OpenDialog {
   returnFocus: HTMLElement | null;
 }
 
-export type Tab = 'home' | 'shops' | 'categories' | 'search' | 'cart' | 'orders' | 'settings';
+export type Tab = 'home' | 'shops' | 'categories' | 'search' | 'cart' | 'orders' | 'settings' | 'account';
 
 export type Screen =
   | { name: Tab; query?: string }
