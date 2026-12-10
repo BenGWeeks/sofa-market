@@ -46,6 +46,9 @@ const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
+/** Reviewers asked about in one question. */
+const REVIEWER_BATCH = 150;
+
 export class AppState {
   config = readConfig(import.meta.env);
   router = new Router();
@@ -316,6 +319,29 @@ export class AppState {
       onEvent: (ev) => { const p = parseProfile(ev); if (p) { waiting.delete(p.pubkey); found(p, ev.created_at); } },
       enough: () => !waiting.size,
     });
+  }
+
+  /**
+   * Reviewers' names and pictures, for one page, to show and nothing else: every one is asked for,
+   * together (sorted, in batches), whatever this TV has seen before, and what comes back is kept
+   * nowhere, least of all with shops' names. So no page's questions depend on what was viewed before.
+   */
+  async reviewers(pubkeys: Iterable<string>): Promise<Map<string, { name: string; picture: string }>> {
+    const all = [...new Set(pubkeys)].sort(), got = new Map<string, { name: string; picture: string; at: number }>();
+    const relays = [...new Set([...this.config.readRelays, ...this.config.profileRelays])];
+    const batches: string[][] = [];
+    for (let i = 0; i < all.length; i += REVIEWER_BATCH) batches.push(all.slice(i, i + REVIEWER_BATCH));
+    await Promise.all(batches.map(async (batch) => {
+      const want = new Set(batch);
+      await queryRelays(relays, { kinds: [KIND.PROFILE], authors: batch }, {
+        onEvent: (ev) => {
+          const p = parseProfile(ev), had = p && got.get(p.pubkey);
+          if (p && want.has(p.pubkey) && (!had || ev.created_at > had.at)) got.set(p.pubkey, { name: p.name, picture: p.picture, at: ev.created_at });
+        },
+        enough: () => batch.every((k) => got.has(k)),
+      }).catch(() => { /* nobody answered: their keys stand in */ });
+    }));
+    return got;
   }
 
   /** Names arrive in bursts: repaint once per frame, and keep the favourites' copies fresh too. */

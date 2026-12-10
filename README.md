@@ -198,6 +198,55 @@ A seller chooses their own name and picture, so one shop can look like another. 
 the phone code therefore also show a piece of the seller's public key, which can't be copied, and
 "Saved shop" if that exact key is one of your favourites.
 
+## Reviews
+
+A listing's page ends with what buyers have said about it:
+
+- reviews, kind 31555 as in the Gamma Markets spec (section 5);
+- comments, kind 1111 (NIP-22), whose root (`A`) is the listing.
+
+At the top is a summary, for example "Score 72% · 5 thumbs up, 1 thumbs down · 6 reviews", with the
+average of each category reviewers rated, such as value and quality. The score is Gamma's (section
+5): each review's thumb counts for half, and the average of its categories for the other half (with
+no categories, the thumb is all of it). The thumbs are counted separately: 0.5 or more is up. Scores
+are rounded once, to a whole percentage, halves up.
+
+Below the summary are the newest reviews, each with who wrote it, when, and what they said. "Show
+all" shows the rest, and focus moves to the first review it brought in, so Down carries on from
+there. Down scrolls through them like any text.
+
+A shop's page has the same section, made from the reviews of its listings, each saying which listing
+it is about. Its score also sits beside the listing count. If "Try again" brings a different set of
+listings, their reviews are asked for again, and an answer about the old set is ignored. If it brings
+none, there is no score; if it fails and the listings shown stay, so does their score.
+
+Everything in a review comes from a stranger, so:
+
+- **It must be for exactly this listing.** Its `d` must be `a:30402:<shop>:<listing>`, and it needs
+  a rating labelled exactly `thumb`, from 0 to 1. Category ratings must also be from 0 to 1, with
+  short one-word names, six at most.
+- **A comment must have exactly one root.** One `A` tag, this listing, and one `K` tag, `30402`.
+- **One review per person per listing:** the newest of everything received, chosen before the list
+  is cut to length.
+- **Limits.** Text is plain and capped at 1,000 characters. At most 200 reviews and 50 comments are
+  shown, none dated more than a minute ahead. Each relay may send at most 300 events for a page's
+  reviews (100 for comments), rejected ones counting too: past that, that relay alone is cut off.
+  One over 64,000 characters is counted and then dropped, never kept.
+  At most 1,500 (500) are read from all of them together. If the answer was cut short (a relay cut
+  off, that total reached, or no relay finishing), for reviews or for comments, the section says
+  "Some relays didn't answer: there may be more." A slow relay left behind as usual doesn't count. A shop's
+  reviews come from its first 60 listings, in one request.
+- **Pictures and names** come from reviewers' profiles, asked for by each page and kept nowhere:
+  not on this TV, and not with shops' names. Pictures follow the same rules as shop pictures, and
+  are shown small and loaded only when on screen. Authors the curator has muted are left out.
+- **Nothing about you is asked for.** Each request names only the listings, and the profile request
+  names every reviewer on the page. So the requests are the same whatever this TV has looked at
+  before, and so are the requests of every later page.
+- **Nothing is posted.** The TV never writes a review or a comment.
+
+If no relay answers about reviews, or about comments, the section says which, quietly, and still
+shows the other. If none were found, it says "No reviews yet."
+
 ## Your account
 
 The foot of the menu says who is signed in: your Nostr display name (else your name, else a short

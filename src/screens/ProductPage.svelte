@@ -10,6 +10,8 @@
   import Loading from '../components/Loading.svelte';
   import ShopName from '../components/ShopName.svelte';
   import Unreachable from '../components/Unreachable.svelte';
+  import Reviews from '../components/Reviews.svelte';
+  import type { Comment, Review } from '../lib/market/reviews';
 
   let { address }: { address: string } = $props();
   let product = $state<Product | null>(null);
@@ -82,6 +84,21 @@
     try { await app.openOnPhone(product); } finally { checking = false; }
   }
   onMount(load);
+  // What buyers say about it. Asked for by this listing's address alone, as soon as the page opens.
+  // Each read has its own outcome: one failing never makes the other look empty.
+  let reviews = $state.raw<Review[] | null>(null), comments = $state.raw<Comment[] | null>(null), reviewsFailed = $state(false), commentsFailed = $state(false), reviewsPartial = $state(false);
+  onMount(() => {
+    let gone = false;
+    void Promise.allSettled([app.catalog.reviewsOf([address]), app.catalog.commentsOn(address)]).then(([r, c]) => {
+      if (gone) return;
+      reviews = r.status === 'fulfilled' ? r.value.items : null;
+      reviewsFailed = r.status === 'rejected';
+      comments = c.status === 'fulfilled' ? c.value.items : null;
+      commentsFailed = c.status === 'rejected';
+      reviewsPartial = (r.status === 'fulfilled' && r.value.partial) || (c.status === 'fulfilled' && c.value.partial);
+    });
+    return () => { gone = true; };
+  });
   // How long it was looked at, for suggestions (only on this TV, and only if they are on).
   let since = 0;
   $effect(() => { if (product && !unsure) since ||= Date.now(); });
@@ -204,6 +221,7 @@
       {/if}
     </div>
   </section>
+  <Reviews {reviews} {reviewsFailed} {comments} {commentsFailed} partial={reviewsPartial} />
 {/if}
 
 <style>

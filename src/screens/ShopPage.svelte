@@ -10,6 +10,9 @@
   import ShopName from '../components/ShopName.svelte';
   import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
+  import Reviews from '../components/Reviews.svelte';
+  import { MAX_REVIEWED } from '../lib/market/catalog';
+  import { asPercent, summarise, type Review } from '../lib/market/reviews';
 
   let { pubkey, market: opened }: { pubkey: string; market?: Market } = $props();
   let profile = $state<MerchantProfile | undefined>();
@@ -27,6 +30,29 @@
   let broken = $state('');
   const name = $derived(profile?.name || app.shopName(pubkey) || favourite?.name || '');
   const picture = $derived(profile?.picture || app.face(pubkey).picture || favourite?.picture || '');
+
+  // How the shop is rated: the reviews of its listings, asked for once they have all been read
+  // (at most MAX_REVIEWED of them, in one question). The answer belongs to that set of listings: if
+  // Try again brings a different set, it is asked again, and an answer about an older set is dropped;
+  // if it brings none at all, there is no rating.
+  let reviews = $state.raw<Review[] | null>(null), reviewsFailed = $state(false), reviewsPartial = $state(false), reviewsFor = '';
+  const titles = $derived(new Map(live.products.map((p) => [p.address, p.title])));
+  const rating = $derived(reviews?.length ? summarise(reviews) : null);
+  // null while the listings are still being read: what is shown stays until they have been. (If a
+  // retry fails and the listings shown stay, so does their rating: they are the same set.)
+  const reviewed = $derived(!live.ended ? null : live.products.slice(0, MAX_REVIEWED).map((p) => p.address).sort());
+  $effect(() => {
+    const addresses = reviewed;
+    if (!addresses) return;
+    const key = addresses.join(' ');
+    if (key === reviewsFor) return;
+    reviewsFor = key;
+    reviews = null;
+    reviewsFailed = false;
+    reviewsPartial = false;
+    if (!addresses.length) return;
+    app.catalog.reviewsOf(addresses).then((r) => { if (reviewsFor === key) { reviews = r.items; reviewsPartial = r.partial; } }, () => { if (reviewsFor === key) reviewsFailed = true; });
+  });
 </script>
 
 <section class="screen">
@@ -41,6 +67,7 @@
       <div class="row">
         {#if market}<FavouriteButton {pubkey} {market} {name} {picture} />{/if}
         {#if !live.loading}<span class="chip">{live.products.length} listing{live.products.length === 1 ? '' : 's'}</span>{/if}
+        {#if rating}<span class="chip">Score {asPercent(rating.score)}% · {rating.count} review{rating.count === 1 ? '' : 's'}</span>{/if}
       </div>
     </div>
     </div>
@@ -50,6 +77,7 @@
   {:else if live.products.length}<ProductGrid products={live.products} shops={false} autofocus />
   {:else if live.down}<Unreachable onretry={load} />
   {:else}<p class="empty">This shop has nothing listed right now.</p>{/if}
+  {#if live.ended && live.products.length}<Reviews {reviews} {reviewsFailed} partial={reviewsPartial} {titles} />{/if}
 </section>
 
 <style>

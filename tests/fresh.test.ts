@@ -156,7 +156,7 @@ describe('listing freshness', () => {
   it('marks a list as partial when a marketplace’s relay didn’t answer, and asks again when told to, or soon', async () => {
     const market = 'wss://relay.plebeian.example';
     let down = true;
-    const query = vi.fn<Query>(async (r, f, o) => { const o0 = o; if (down && f.kinds?.[0] === 30402) o = { ...o, onDone: (all) => o0?.onDone?.(all, [market]) }; return fakeQuery([listing('a')])(r, f, o); });
+    const query = vi.fn<Query>(async (r, f, o) => { const o0 = o; if (down && f.kinds?.[0] === 30402) o = { ...o, onDone: (all) => o0?.onDone?.(all, [market], false) }; return fakeQuery([listing('a')])(r, f, o); });
     const c = new Catalog({ relays: [market, 'wss://general.example'], marketRelays: [market], query });
     for (const read of [() => c.recent(100), () => c.byTag('x'), () => c.search('item')]) expect(await (await read()).partial).toBe(true);
     // "Not found" isn't "taken down" while we can't ask everyone.
@@ -182,7 +182,7 @@ describe('listing freshness', () => {
     let finish!: () => void;
     const c = new Catalog({ relays: ['wss://r.example'], query: async (r, f, o) => {
       if (f.kinds?.[0] !== 30402) return [];
-      finish = () => o?.onDone?.([listing('a'), listing('b')], []);
+      finish = () => o?.onDone?.([listing('a'), listing('b')], [], true);
       return [listing('a')];
     } });
     expect((await c.recent(100)).map((p) => p.d)).toEqual(['a']);
