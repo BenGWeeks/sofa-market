@@ -22,7 +22,7 @@ class FakeSofa {
 }
 
 /** A pretend model: never the real one. */
-const vectors = { can: false, asked: [] as unknown[], available: async () => vectors.can, of: async (items: readonly { id: string; text: string }[]) => { vectors.asked.push(items); if (!vectors.can) throw new Error('no model'); return items.map(() => Int8Array.from({ length: 384 }, (_, i) => i - 128)); }, close: async () => {} };
+const vectors = { can: false, asked: [] as unknown[], available: async () => vectors.can, of: async (items: readonly { id: string; text: string }[]) => { vectors.asked.push(items); if (!vectors.can) throw new Error('no model'); return items.map(() => Int8Array.from({ length: 384 }, (_, i) => i - 128)); }, forgot: 0, forget: async () => { vectors.forgot++; }, close: async () => {} };
 let dir: string, socketPath: string, http: Server, port: number, sofa: FakeSofa | undefined;
 
 async function start(answer?: (socket: Socket) => void, dictateTimeoutMs?: number) {
@@ -220,6 +220,15 @@ describe('comparing listings for suggestions', () => {
     const r = await compare(ours(), 'x'.repeat(400_000)).catch(() => ({ status: 400 })); // or it hangs up
     expect(r.status).toBe(400);
     expect(vectors.asked).toEqual([]);
+  });
+
+  it('forgets them when our own page says so, and nobody else’s', async () => {
+    await start();
+    const forget = (h: Record<string, string>) => ask('/api/vectors/forget', 'POST', h, '').reply;
+    expect((await forget({ ...ours(), Origin: 'https://evil.example' })).status).toBe(403);
+    expect(vectors.forgot).toBe(0);
+    expect((await forget(ours())).status).toBe(200);
+    expect(vectors.forgot).toBe(1);
   });
 
   it('says there are none when the model is missing or fails', async () => {

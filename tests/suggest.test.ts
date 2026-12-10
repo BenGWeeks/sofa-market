@@ -1,12 +1,12 @@
 /** "Suggested for you" without a model: made-up vectors, and a made-up helper process. */
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getModel } from '../scripts/get-model.mjs';
 import { modelPresent } from '../scripts/model.mjs';
-import { MAX_ITEMS, readItems, Vectors } from '../scripts/vectors.mjs';
+import { MAX_ITEMS, readItems, helperEnv, Vectors } from '../scripts/vectors.mjs';
 import { createHash } from 'node:crypto';
 import type { Product } from '../src/lib/market/model';
 import { describe as textOf, KEEP_MS, Looks, MAX_LOOKS, TEXT_MAX, type HistoryStore } from '../src/lib/suggest/history';
@@ -224,6 +224,48 @@ describe('the server’s side', () => {
     await expect(make((w) => w.emit('exit')).v.of(items(1))).rejects.toThrow('stopped');
     await expect(make(() => {}, { jobMs: 20 }).v.of(items(1))).rejects.toThrow('too slow');
     await expect(make((w, m) => w.emit('message', { job: m.job, vectors: [[1, 2]] })).v.of(items(1))).rejects.toThrow('no usable');
+  });
+
+  it('stops the helper when nobody is waiting any more, and that isn’t a failure', async () => {
+    const { v, workers } = make((w, m) => { if (m.texts[0] !== 'x') right(w, m); });
+    for (let i = 0; i < 4; i++) {
+      const stop = new AbortController(), wait = v.of(items(1), stop.signal);
+      await vi.waitFor(() => expect(workers[i]?.jobs).toHaveLength(1));
+      stop.abort();
+      await expect(wait).rejects.toThrow('cancelled');
+      expect(workers[i]!.killed).toBe(true);
+    }
+    expect(await v.available()).toBe(true);
+    expect(await v.of(items(2))).toHaveLength(1);
+  });
+
+  it('keeps them in the order of their ids, whoever asked first, and forgets them all when told', async () => {
+    const a = make(), file = join(dir, 'cache', 'v.bin');
+    await a.v.of(items(7, 3)); await a.v.of(items(9, 1)); await a.v.close();
+    const bytes = readFileSync(file), ids = Array.from({ length: 4 }, (_, i) => bytes.toString('hex', i * 416, i * 416 + 32));
+    expect(ids).toEqual([1, 3, 7, 9].map(hex));
+    const b = make();
+    await b.v.of(items(1, 3)); await b.v.forget();
+    expect(existsSync(file)).toBe(false);
+    expect(b.workers).toEqual([]);
+    await b.v.of(items(1));
+    expect(b.workers).toHaveLength(1); // worked out anew
+    // Told while it works: what comes of that isn't kept.
+    const hold: (() => void)[] = [], c = make((w, m) => hold.push(() => right(w, m))), wait = c.v.of(items(5));
+    await vi.waitFor(() => expect(hold).toHaveLength(1));
+    await c.v.forget(); hold[0]!(); await wait; await c.v.close();
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('doesn’t read a file that can’t be its own', async () => {
+    const { v, workers } = make(), file = join(dir, 'cache', 'v.bin');
+    mkdirSync(join(dir, 'cache')); writeFileSync(file, Buffer.alloc(12_001 * 416, 1));
+    await v.of([{ id: '01'.repeat(32), text: 'a' }]);
+    expect(workers).toHaveLength(1);
+  });
+
+  it('gives the helper nothing but the folder, no graphics card, and no reporting', () => {
+    expect(helperEnv({ PATH: '/bin', HOME: '/home/x', HTTPS_PROXY: 'p' })).toEqual({ PATH: '/bin', CUDA_VISIBLE_DEVICES: '', ORT_DISABLE_TELEMETRY: '1' });
   });
 
   it('says so when there is no model', async () => {

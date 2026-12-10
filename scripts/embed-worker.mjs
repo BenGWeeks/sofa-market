@@ -1,7 +1,8 @@
 /**
  * The model, in a process of its own: started when there is something to work out, at the lowest
  * priority, and gone again (with its memory) soon after. Processor only, two threads. It gets
- * texts and gives numbers back. It has no network code, and what the texts say is never acted on.
+ * texts and gives numbers back. It makes no network connection, and what the texts say is never
+ * acted on.
  */
 import { readFile } from 'node:fs/promises';
 import { constants, setPriority } from 'node:os';
@@ -13,6 +14,8 @@ const THREADS = 2, BATCH = 8, MAX_TOKENS = 96;
 const PAD = 1, END = 2;
 
 setPriority(constants.priority.PRIORITY_LOW);
+// The runtime reports its use to Microsoft unless told not to before it loads. Ours stays offline.
+process.env.ORT_DISABLE_TELEMETRY = '1';
 const dir = process.argv[2];
 
 async function load() {

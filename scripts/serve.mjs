@@ -111,7 +111,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
   let listening = false, waiting = 0;
 
   async function api(req, res, pathname) {
-    const acts = pathname === '/api/dictate' || pathname === '/api/vectors';
+    const acts = ['/api/dictate', '/api/vectors', '/api/vectors/forget'].includes(pathname);
     const method = acts ? 'POST' : 'GET';
     if (!acts && pathname !== '/api/capabilities') return json(res, 404, { ok: false, error: 'invalid', message: 'Not found' });
     if (req.method !== method) { res.setHeader('Allow', method); return json(res, 405, { ok: false, error: 'invalid', message: `Use ${method}` }); }
@@ -119,6 +119,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     if (no) return json(res, 403, { ok: false, error: 'invalid', message: no });
     if (pathname === '/api/vectors') return compare(req, res);
     req.resume(); // a body, if any, is thrown away: nothing from the page reaches Sofa
+    if (pathname === '/api/vectors/forget') return vectors.forget().then(() => json(res, 200, { ok: true }));
     if (!acts) return json(res, 200, { dictation: await dictationAvailable(socketPath), suggestions: await vectors.available() });
 
     if (listening) return json(res, 409, { ok: false, error: 'busy', message: 'Already listening' });

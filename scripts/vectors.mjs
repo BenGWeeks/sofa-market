@@ -1,10 +1,11 @@
 /**
  * Texts in, vectors out, for "Suggested for you". What was worked out once is kept on disk, by the
- * listing's event id, so each listing costs time only once. The file holds what Home read from the
- * relays. It says nothing about what anybody looked at.
+ * listing's event id, so each listing costs time only once. The file is in order of those ids, so it
+ * doesn't tell what was looked at from what that was compared with, and clearing the viewing history
+ * deletes it.
  */
 import { fork } from 'node:child_process';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,7 @@ const MAX_KEPT = 12_000;
 const ID_BYTES = 32, RECORD = ID_BYTES + DIMENSIONS;
 /** Change this when the page describes listings in another way: what was kept is then out of date. */
 const TEXTS = 1;
-const IDLE_MS = 60_000, JOB_MS = 90_000, SAVE_MS = 5000, MAX_FAILURES = 3;
+const IDLE_MS = 15_000, JOB_MS = 90_000, SAVE_MS = 5000, MAX_FAILURES = 3;
 
 export function cacheFile(env = process.env) {
   const base = env.XDG_CACHE_HOME && isAbsolute(env.XDG_CACHE_HOME) ? env.XDG_CACHE_HOME : join(homedir(), '.cache');
@@ -32,9 +33,13 @@ export function readItems(body) {
   return ok ? items.map(({ id, text }) => ({ id, text })) : null;
 }
 
+/**
+ * Nothing of ours reaches the helper but the folder, no graphics card can be found from there, and
+ * the model runtime's own reporting (to Microsoft) is off.
+ */
+export const helperEnv = (env = process.env) => ({ PATH: env.PATH ?? '', CUDA_VISIBLE_DEVICES: '', ORT_DISABLE_TELEMETRY: '1' });
 const startWorker = (dir) => fork(fileURLToPath(new URL('./embed-worker.mjs', import.meta.url)), [dir], {
-  // Nothing of ours reaches it but the folder, and no graphics card can be found from there.
-  env: { PATH: process.env.PATH ?? '', CUDA_VISIBLE_DEVICES: '' }, execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  env: helperEnv(), execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
 });
 
 export class Vectors {
@@ -43,6 +48,8 @@ export class Vectors {
   #worker = null;
   #idle;
   #saving;
+  #writing = Promise.resolve();
+  #era = 0;
   #failures = 0;
   #queue = Promise.resolve();
   constructor({ dir = MODEL_DIR, file = cacheFile(), start = startWorker, present = modelPresent, idleMs = IDLE_MS, jobMs = JOB_MS } = {}) {
@@ -54,23 +61,38 @@ export class Vectors {
 
   #load() {
     return (this.#loaded ??= (async () => {
-      const bytes = await readFile(this.file).catch(() => Buffer.alloc(0));
+      // A file that is too big isn't ours.
+      const bytes = await stat(this.file).then((s) => (s.size <= MAX_KEPT * RECORD ? readFile(this.file) : Buffer.alloc(0))).catch(() => Buffer.alloc(0));
       for (let at = 0; at + RECORD <= bytes.length && this.#kept.size < MAX_KEPT; at += RECORD) {
         this.#kept.set(bytes.toString('hex', at, at + ID_BYTES), new Int8Array(bytes.buffer.slice(bytes.byteOffset + at + ID_BYTES, bytes.byteOffset + at + RECORD)));
       }
     })());
   }
-  async #save() {
+  #save() {
     clearTimeout(this.#saving);
     this.#saving = undefined;
+    return (this.#writing = this.#writing.then(() => this.#write()));
+  }
+  async #write() {
     const bytes = Buffer.alloc(this.#kept.size * RECORD);
     let at = 0;
-    for (const [id, v] of this.#kept) { bytes.write(id, at, 'hex'); bytes.set(new Uint8Array(v.buffer, v.byteOffset, DIMENSIONS), at + ID_BYTES); at += RECORD; }
+    for (const [id, v] of [...this.#kept].sort(([a], [b]) => (a < b ? -1 : 1))) { bytes.write(id, at, 'hex'); bytes.set(new Uint8Array(v.buffer, v.byteOffset, DIMENSIONS), at + ID_BYTES); at += RECORD; }
     try {
       await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
       await writeFile(`${this.file}.part`, bytes, { mode: 0o600 });
       await rename(`${this.file}.part`, this.file);
     } catch { /* worked out again next time */ }
+  }
+
+  /** Forget everything, in memory and on disk. What is being worked out now isn't kept either. */
+  async forget() {
+    this.#era++;
+    this.#kept.clear();
+    this.#loaded = Promise.resolve();
+    clearTimeout(this.#saving);
+    this.#saving = undefined;
+    this.#writing = this.#writing.then(() => Promise.all([rm(this.file, { force: true }), rm(`${this.file}.part`, { force: true })]));
+    await this.#writing;
   }
 
   #stop() {
@@ -79,14 +101,15 @@ export class Vectors {
     this.#worker = null;
     w?.kill('SIGKILL');
   }
-  #work(texts) {
+  #work(texts, signal) {
     return new Promise((resolve, reject) => {
       const w = (this.#worker ??= this.start(this.dir)), job = Math.random();
       clearTimeout(this.#idle);
       const end = (error, vectors) => {
         clearTimeout(timer);
         w.off('message', heard).off('exit', died).off('error', died);
-        if (error) { this.#failures++; this.#stop(); return reject(error); }
+        signal?.removeEventListener('abort', unwanted);
+        if (error) { if (!signal?.aborted) this.#failures++; this.#stop(); return reject(error); }
         this.#failures = 0;
         this.#idle = setTimeout(() => this.#stop(), this.idleMs);
         this.#idle.unref?.();
@@ -99,6 +122,9 @@ export class Vectors {
         end(ok ? null : new Error('no usable answer'), m.vectors);
       };
       const died = () => end(new Error('the model stopped'));
+      // Nobody is waiting any more: a model hard at work for nothing is worse than starting it again.
+      const unwanted = () => end(new Error('cancelled'));
+      signal?.addEventListener('abort', unwanted);
       const timer = setTimeout(() => end(new Error('too slow')), this.jobMs);
       w.on('message', heard).on('exit', died).on('error', died);
       w.send({ job, texts }, (e) => { if (e) died(); });
@@ -114,10 +140,11 @@ export class Vectors {
       if (fresh.length) {
         if (signal?.aborted) throw new Error('cancelled');
         if (!(await this.available())) throw new Error('no model');
-        const vectors = await this.#work(fresh.map(([, text]) => text));
-        fresh.forEach(([id], i) => { found.set(id, vectors[i]); this.#kept.set(id, vectors[i]); });
+        if (signal?.aborted) throw new Error('cancelled');
+        const era = this.#era, vectors = await this.#work(fresh.map(([, text]) => text), signal);
+        fresh.forEach(([id], i) => { found.set(id, vectors[i]); if (era === this.#era) this.#kept.set(id, vectors[i]); });
         for (const id of this.#kept.keys()) { if (this.#kept.size <= MAX_KEPT) break; this.#kept.delete(id); }
-        this.#saving ??= setTimeout(() => void this.#save(), SAVE_MS);
+        if (era === this.#era) this.#saving ??= setTimeout(() => void this.#save(), SAVE_MS);
       }
       return items.map((i) => found.get(i.id));
     });
@@ -125,5 +152,5 @@ export class Vectors {
     return answer;
   }
 
-  async close() { this.#stop(); if (this.#saving) await this.#save(); }
+  async close() { this.#stop(); if (this.#saving) await this.#save(); await this.#writing.catch(() => {}); }
 }
