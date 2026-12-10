@@ -208,6 +208,7 @@ export class AppState {
    */
   async remember(): Promise<void> {
     const store = await openHistory();
+    store.heard?.((ok) => { this.looksSaved = ok; });
     this.looks = new Looks(store);
     this.looksStore = store.kept ? 'kept' : 'session';
     this.looksTick++;
@@ -253,23 +254,19 @@ export class AppState {
   setSuggestions(on: boolean): void {
     if (this.looksStore === 'loading') return;
     this.looks.set(on); this.looksTick++; this.#forgetSuggested();
-    const looks = this.looks, mine = ++this.#saving;
+    const looks = this.looks;
     void looks.saved().then((ok) => {
-      if (mine !== this.#saving || looks !== this.looks || this.looksStore !== 'kept') return;
-      this.looksSaved = ok;
-      if (!ok) this.toast('Couldn’t save this; it lasts for this session only.', 'error');
+      if (!ok && looks === this.looks && this.looksStore === 'kept') this.toast('Couldn’t save this; it lasts for this session only.', 'error');
     });
   }
-  /** The last change made in Settings is kept on this TV. (False: for this session only, until a later one is.) */
+  /** What is kept on this TV is what is here: the newest write of any kind worked. (False: for this session only, until one does.) */
   looksSaved = $state(true);
-  #saving = 0;
   /** Also what was worked out from it, and last time's shelf, which is made anew from what is read next. */
   async clearLooks(): Promise<void> {
     if (this.looksStore === 'loading') return;
     const session = this.looksStore === 'session', kept = this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
     // Said only once both are done: the history's own store, and what the model worked out from it.
-    const mine = ++this.#saving, [gone, forgotten] = await Promise.all([kept, this.#suggester.forget()]);
-    if (mine === this.#saving && !session) this.looksSaved = gone;
+    const [gone, forgotten] = await Promise.all([kept, this.#suggester.forget()]);
     if (session) this.toast('This TV’s storage isn’t available right now, so nothing was cleared from it.', 'error');
     else if (!gone) this.toast('Viewing history couldn’t be cleared from this TV’s storage. Try again.', 'error');
     else if (!forgotten) this.toast('Viewing history cleared, but what was worked out from it couldn’t be deleted. Try again.', 'error');

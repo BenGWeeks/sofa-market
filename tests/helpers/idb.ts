@@ -15,6 +15,8 @@ export function installFakeIndexedDB(): void {
     delay: 0,
     /** Every write fails, as a full or broken store's would: nothing is written, and the transaction says so. */
     fail: false,
+    /** If set, each write waits on it, and fails if it resolves true: for tests of writes that overlap. */
+    gate: null as null | (() => Promise<boolean>),
     open(name: string) {
       const stores = new Set<string>(JSON.parse(localStorage.getItem(`fake-idb:${name}`) ?? '[]') as string[]);
       const db = {
@@ -29,10 +31,20 @@ export function installFakeIndexedDB(): void {
                 later(() => { if (failed) { tx.error = new Error('could not write'); tx.onerror?.(); } else tx.oncomplete?.(); });
                 return r;
               };
+              const gated = <T>(result: T, effect: () => void): Req<T> => {
+                void fake.gate!().then((failed) => { if (failed) { tx.error = new Error('could not write'); tx.onerror?.(); } else { effect(); tx.oncomplete?.(); } });
+                return { result, error: null };
+              };
               return {
                 get: (key: string) => done(localStorage.getItem(slot(name, store, key)) ?? undefined),
-                put: (v: string, key: string) => { if (!fake.fail) localStorage.setItem(slot(name, store, key), v); return done(key, true); },
-                delete: (key: string) => { if (!fake.fail) localStorage.removeItem(slot(name, store, key)); return done(undefined, true); },
+                put: (v: string, key: string) => {
+                  if (fake.gate) return gated(key, () => localStorage.setItem(slot(name, store, key), v));
+                  if (!fake.fail) localStorage.setItem(slot(name, store, key), v); return done(key, true);
+                },
+                delete: (key: string) => {
+                  if (fake.gate) return gated(undefined, () => localStorage.removeItem(slot(name, store, key)));
+                  if (!fake.fail) localStorage.removeItem(slot(name, store, key)); return done(undefined, true);
+                },
               };
             },
           };

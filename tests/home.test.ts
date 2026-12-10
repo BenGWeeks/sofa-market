@@ -932,6 +932,22 @@ describe('suggestions', () => {
     expect(button().textContent).toBe('Suggestions: off');
   });
 
+  it('stops saying a change is for this session only once a later write of any kind is kept', async () => {
+    const fake = indexedDB as unknown as { fail: boolean };
+    const kept = () => JSON.parse(localStorage.getItem('fake-idb:sofa-market:kv:looked-at') ?? 'null') as { on: boolean } | null;
+    const button = () => document.querySelector<HTMLButtonElement>('[data-key="suggestions"]')!;
+    remembered(three(false)); server();
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(2000);
+    fake.fail = true;
+    button().click(); await pass(300);
+    expect([button().textContent, kept()!.on]).toEqual(['Suggestions: on (this session only)', false]);
+    // Storage works again, and the next thing looked at is kept, with the setting.
+    fake.fail = false;
+    app.looked(app.visit().rows[0]!.cards[0]!, 5000); await pass(300);
+    expect([button().textContent, kept()!.on, document.querySelector('.warn')]).toEqual(['Suggestions: on', true, null]);
+  });
+
   it('can’t be switched or cleared in Settings until it is known what is kept, and says when it is for this session only', async () => {
     remembered(three()); idb().delay = 800; server();
     await start({ [PLEB]: { after: 10, events } });

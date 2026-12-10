@@ -85,8 +85,8 @@ alike, the row stays empty, in its place.
   waits for it: it is read alongside, and "Recently viewed" fills its place when it comes. Suggestions are
   worked out only once it has been read (so a saved "off" is known) and only while Home is showing;
   leaving Home stops them. If IndexedDB doesn't answer within 1.5 s, what you look at is kept for that
-  session only, and Settings says so. It says so too if a change made there couldn't be saved; it is
-  saved at the next change once storage works again. "Clear viewing history" says it is done only once IndexedDB and the
+  session only, and Settings says so. It says so too if a change made there couldn't be saved, until
+  a later write (of anything) is: each writes the whole record as it is then, newest last. "Clear viewing history" says it is done only once IndexedDB and the
   model's helper both have it so.
 - **Focus never goes into these rows by itself.** When a page opens, comes back, or loses the card it
   was on, focus goes to something everybody's Home has, never to a card about you: you reach these rows

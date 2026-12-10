@@ -7,11 +7,20 @@ import { sampleProduct } from './helpers/fakes';
 const KEPT = 'fake-idb:sofa-market:kv:looked-at';
 const look = { address: `30402:${'a'.repeat(64)}:vase`, id: 'b'.repeat(64), title: 'Vase', text: 'Vase. Home', at: Date.now(), how: 2 };
 
-const fake = () => indexedDB as unknown as { delay: number; fail: boolean };
+const fake = () => indexedDB as unknown as { delay: number; fail: boolean; gate: null | (() => Promise<boolean>) };
+/** Writes wait here until the test says how each went (true: it failed). */
+function gate() {
+  const waiting: ((failed: boolean) => void)[] = [];
+  fake().gate = () => new Promise((r) => waiting.push(r));
+  const settle = async (failed: boolean) => { for (let i = 0; i < 20 && !waiting.length; i++) await Promise.resolve(); waiting.shift()!(failed); for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  /** Lets any further writes through, and says how many there were. */
+  const rest = async () => { let n = 0; for (let i = 0; i < 20; i++) await Promise.resolve(); while (waiting.length) { n++; await settle(false); } return n; };
+  return { settle, rest };
+}
 
 describe('the viewing history', () => {
   beforeEach(() => localStorage.clear());
-  afterEach(() => { fake().delay = 0; fake().fail = false; vi.useRealTimers(); });
+  afterEach(() => { fake().delay = 0; fake().fail = false; fake().gate = null; vi.useRealTimers(); });
 
   it('drops, unread, what a development build left in localStorage', async () => {
     localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: false, looks: [look], refused: [] }));
@@ -58,6 +67,42 @@ describe('the viewing history', () => {
     fake().fail = false;
     expect(await looks.clear()).toBe(true);
     expect(localStorage.getItem(KEPT)).toBeNull();
+  });
+
+  it('never writes something older over a clear, nor over a newer setting, when writes overlap and one fails', async () => {
+    const vase = sampleProduct({ title: 'Vase', description: 'A blue vase' }), jug = sampleProduct({ title: 'Jug', description: 'A jug' });
+    const looks = new Looks(await openHistory());
+    looks.refuse(vase);
+    expect(await looks.saved()).toBe(true);
+    const g = gate();
+    // A save pending, and a flush waiting on it; then Clear. The save fails, the clear works.
+    looks.refuse(jug);
+    const flushed = looks.saved(), cleared = looks.clear();
+    await g.settle(true); await g.settle(false);
+    const more = await g.rest();
+    expect([await flushed, await cleared]).toEqual([true, true]);
+    expect(localStorage.getItem(KEPT)).toBeNull();
+    expect(more).toBe(0); // no old write tried again
+    expect(new Looks(await openHistory()).refused).toEqual([]);
+    // A save pending, then switched off. The save fails, the setting is written: off stays.
+    looks.refuse(vase);
+    const again = looks.saved();
+    looks.set(false);
+    await g.settle(true); await g.settle(false);
+    await g.rest();
+    expect(await again).toBe(true);
+    fake().gate = null;
+    expect(new Looks(await openHistory()).on).toBe(false);
+  });
+
+  it('tells how the newest write went, whatever wrote it', async () => {
+    const store = await openHistory(), heard: boolean[] = [];
+    store.heard!((ok) => heard.push(ok));
+    const looks = new Looks(store);
+    fake().fail = true; looks.set(false); await looks.saved();
+    fake().fail = false; looks.refuse(sampleProduct({ title: 'Vase', description: 'A blue vase' })); await looks.saved();
+    expect(heard.at(-1)).toBe(true);
+    expect(heard).toContain(false);
   });
 
   it('gives up on a store that doesn’t answer, and keeps what is looked at for this run only', async () => {

@@ -28,8 +28,11 @@ export function describe(p: Product): string {
 }
 export const learnable = (p: Product): boolean => !p.test && !p.contentWarning && !sensitive(p);
 
-/** `flush`: once what was written so far is safely kept, whether it now is (the last word written). `kept`: on this TV, not just for this session. */
-export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void; flush(): Promise<boolean>; kept?: boolean }
+/**
+ * `flush`: once what was written so far is safely kept, whether it now is. `kept`: on this TV, not just
+ * for this session. `heard`: told how each newest write went (true: what is kept is what is here).
+ */
+export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void; flush(): Promise<boolean>; kept?: boolean; heard?(tell: (ok: boolean) => void): void }
 /** Kept for this session only. */
 export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; }, flush: async () => true, kept: false });
 
@@ -74,17 +77,31 @@ export async function openHistory(ms = OPEN_MS): Promise<HistoryStore> {
     db = await within(openDb(), ms);
     value = parse(await within(run(db, 'readonly', (s) => s.get(KEY)), ms));
   } catch { return memoryHistory(); }
-  // One at a time, in order: the last word written is the one kept. Each is the whole of it (all, or
-  // nothing), so the last one decides whether what is kept is right. One that failed is tried again at
-  // the next flush, so a setting changed while storage was failing is kept once it works again.
-  let queue = Promise.resolve(), unsaved: ((s: IDBObjectStore) => IDBRequest) | null = null;
-  const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => { unsaved = null; }, () => { unsaved = act; }); };
+  // One chain of writes, one at a time, each of the whole record as it is now (or its deletion), so the
+  // newest always wins: nothing older is ever written after it. A failure is put right by writing what
+  // is here now again, at the next change or flush, never by repeating an old write.
+  let wanted = 0, tried = 0, ok = true, chain: Promise<void> | null = null, tell = (_: boolean) => {};
+  async function drain(): Promise<void> {
+    while (tried < wanted) {
+      tried = wanted;
+      const json = value === null ? null : JSON.stringify(value);
+      try { await run(db, 'readwrite', (s): IDBRequest => (json === null ? s.delete(KEY) : s.put(json, KEY))); ok = true; } catch { ok = false; }
+      if (tried === wanted) tell(ok);
+    }
+    chain = null;
+  }
+  const write = (): Promise<void> => { wanted++; return (chain ??= drain()); };
   return {
     load: () => value,
-    save: (v) => { value = v; const json = JSON.stringify(v); write((s) => s.put(json, KEY)); },
-    clear: () => { value = null; write((s) => s.delete(KEY)); },
-    flush: async () => { await queue; if (unsaved) { write(unsaved); await queue; } return !unsaved; },
+    save: (v) => { value = v; void write(); },
+    clear: () => { value = null; void write(); },
+    flush: async () => {
+      if (chain) await chain;
+      if (!ok) await write(); // once more, with what is here now
+      return ok;
+    },
     kept: true,
+    heard: (t) => { tell = t; },
   };
 }
 
