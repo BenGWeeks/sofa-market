@@ -82,9 +82,9 @@ alike, there is no row.
   older shows again once you open it.
 - **Never remembered or suggested:** health, adult, drug, weapon and content-warning listings, judged by
   everything they say, the description included.
-- **Pictures** come from wherever the shop keeps them, often its own server. In these rows a card shows
-  its picture only if another row on Home already shows that same picture; otherwise it shows without
-  one. So Home loads the same pictures whatever you looked at, and no shop can tell.
+- **No pictures** in these two rows: each card shows the first letter of the shop's name instead. A
+  picture comes from wherever the shop keeps it, often its own server, so loading one here could tell the
+  shop what you looked at. Home loads the same pictures whatever you looked at.
 - **Suggestions** are worked out from the newest 500 of the listings Home read for everybody, the same
   whatever was looked at; only what you looked at among those counts. Nothing else about you reaches
   the model.
@@ -125,15 +125,18 @@ What decides, in this order (`src/lib/market/places.ts` and `wording.ts`, with a
 1. **Delivery options with countries** beat anything written. An option to collect delivers nowhere.
 2. **A denial, a stop or "collection only"** beats a promise: "We don't ship worldwide", "Shipping to the UK
    is on hold", "Versand nach Großbritannien eingestellt", "Local collection only – UK", or an option
-   called "No UK delivery". A suspension or an end counts in all six languages.
+   called "No UK delivery", even next to an option merely called "Worldwide". A suspension or an end counts
+   in all six languages, wherever it is in the description; "temporarily" or "not currently" alone doesn't,
+   as "UK delivery is temporarily free" is about the price.
 3. **A clear statement that it delivers**: "Ships worldwide", "Spedizione in tutto il mondo". Naming a country isn't one.
 4. **Where a shop is** needs words about where it is, or sends from. "Based in Paris; UK shipping
    available" is a shop in France that delivers to the UK, and "UK customers" or "Prices for UK" say
    nothing about where the shop is.
 
 Anything else is "doesn't say". A listing that turns out not to fit, whenever its delivery options arrive,
-leaves the list, unless it has the focus: then it stays and its label says why. A saved option that
-every relay now answers without has been retired, and no longer counts.
+leaves the list, unless it has the focus: then it stays and its label says why. Only what relays have sent
+on this visit counts: a listing or option kept from an earlier day says nothing, for either filter, until it
+is sent again, and one that every relay now answers without has been retired.
 
 ## Favourite shops: only on this TV
 
@@ -426,5 +429,10 @@ Small, and not fixed yet:
 - A shop whose profile has no name isn't asked about again, so it keeps its stand-in name.
 - If a listing changes while its page is open, the old shipping or sizes can stay on screen. If
   reading the sizes fails, there is no "Try again" for them.
+- While a saved listing is being checked, opening its page starts a second check. The two share what they
+  heard of older copies, so with relays answering differently the page can call it unchecked when it has
+  been withdrawn (LOW).
+- "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
+  day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.
