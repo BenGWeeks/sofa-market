@@ -23,14 +23,14 @@
         {#if row.id === 'suggested'}
           {@const no = app.isRefused(p)}
           <div class="cell" class:no>
-            <ProductCard product={p} name="{row.id}-" ask={false} bare={row.bare?.has(p.address)} home />
+            <ProductCard product={p} name="{row.id}-" ask={false} bare={row.personal} home />
             <!-- Its room is always kept, so nothing moves; it shows for the one in focus. -->
             <p class="why small">{no ? 'Thanks. You won’t see this suggested again.' : app.because.get(p.address) ?? ''}</p>
             <button class="btn" data-focusable data-key="no-{p.address}" aria-label={no ? `Undo: ${p.title}` : `Not interested in ${p.title}`} onclick={() => app.toggleRefused(p)}>{no ? 'Undo' : 'Not interested'}</button>
           </div>
-        {:else}<ProductCard product={p} name="{row.id}-" shops={!row.shop} ask={false} bare={row.bare?.has(p.address)} home />{/if}
+        {:else}<ProductCard product={p} name="{row.id}-" shops={!row.shop} ask={false} bare={row.personal} home />{/if}
       {/each}
-      {#if row.done && !row.bare}
+      {#if row.done && !row.personal}
         <button class="all" data-focusable data-key="all-{row.id}" onclick={seeAll}><span>See all</span><span class="small muted">{row.shop ? 'Visit the shop' : row.label}</span></button>
       {/if}
     </div>

@@ -453,7 +453,8 @@ describe('suggestions', () => {
       const scroll = async () => { for (let i = 0; i < 8; i++) { if (i < scrolls) app.visit().more(); await pass(300); } };
       await scroll(); await pass(30_000); await scroll();
       const pictures = [...new Set([...document.querySelectorAll('.content img')].map((i) => i.getAttribute('src')!))].sort();
-      return { asked, pictures, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
+      const personal = document.querySelectorAll('.shelf[aria-label="Recently viewed"] img, .shelf[aria-label="Suggested for you"] img').length;
+      return { asked, pictures, personal, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
     }
 
     it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
@@ -464,8 +465,9 @@ describe('suggestions', () => {
       expect(a.rows.map((r) => r.label)).toContain('Suggested for you');
       expect(a.asked.length).toBeGreaterThan(40);
       for (const [name, is] of Object.entries({ a, b, c })) expect({ name, extra: is.asked.filter((f) => !none.asked.includes(f)).map((f) => f.slice(0, 200)), same: is.asked.join() === none.asked.join() }).toEqual({ name, extra: [], same: true });
-      // The same pictures, from the same servers, whatever was looked at: the rows about the viewer have only pictures the others show.
+      // The same pictures, from the same servers, whatever was looked at: the rows about the viewer have none.
       expect(a.pictures.length).toBeGreaterThan(40);
+      expect([a.personal, b.personal]).toEqual([0, 0]);
       expect(a.pictures).toEqual(none.pictures);
       expect(c.pictures).toEqual(none.pictures);
       // What nobody's visit would have read isn't shown, rather than asked for.
@@ -478,7 +480,7 @@ describe('suggestions', () => {
     });
   });
 
-  it('"Recently viewed" shows the latest first, and no picture that only the shop’s own server has', async () => {
+  it('"Recently viewed" shows the latest first, and no pictures at all', async () => {
     server(false);
     const own = item('food 0', 0, NOW + 1, [['t', 'food']]), mine = signed(shops[0]!, 30402, own.tags.map((t) => (t[0] === 'image' ? ['image', 'https://shop-zero.example/a.jpg'] : t)), '', NOW + 2);
     await start({ [PLEB]: { after: 10, events: [...events, mine] } });
@@ -491,10 +493,11 @@ describe('suggestions', () => {
     const viewed = row('Recently viewed')!;
     expect(viewed.cards).toEqual(['food 4', 'food 3', 'food 2', 'food 1', 'food 0']);
     expect(viewed.all).toBe(false); // there is no more of it
-    // A picture only if another row shows that same one.
-    const elsewhere = new Set([...document.querySelectorAll('.content .shelf')].filter((s) => s !== viewed.el).flatMap((s) => [...s.querySelectorAll('img')].map((i) => i.getAttribute('src'))));
-    const cards = [...viewed.el.querySelectorAll('.card')], pics = cards.map((c) => c.querySelector('img')?.getAttribute('src'));
-    expect(pics.every((src) => !src || elsewhere.has(src))).toBe(true);
+    // No picture, whatever its address, even one another row shows: the shop's initial instead.
+    expect(viewed.el.querySelectorAll('img')).toHaveLength(0);
+    expect([...viewed.el.querySelectorAll('.card .ph')].map((p) => p.textContent!.length)).toEqual([1, 1, 1, 1, 1]);
+    const suggested = row('Suggested for you');
+    if (suggested) expect(suggested.el.querySelectorAll('img')).toHaveLength(0);
   });
 
   it('stop being worked out when Home is left, and carry on from there', async () => {

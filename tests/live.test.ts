@@ -158,14 +158,26 @@ describe('what is on screen stays', () => {
     await pass(1800);
     const just = () => [...document.querySelectorAll('.content .shelf')].find((s) => s.getAttribute('aria-label') === 'Just listed')!;
     expect([...just().querySelectorAll('.card .title')].map((e) => e.textContent)).toEqual(['Pottery', 'Cup']);
-    just().querySelector<HTMLElement>('.card')!.focus();
+    // With the remote: onto Cup, then Left onto Pottery, which is then replaced while it has the focus.
+    [...just().querySelectorAll<HTMLElement>('[data-strip] > *')].forEach((c, i) => { c.getBoundingClientRect = () => ({ left: 400 + i * 250, right: 630 + i * 250, top: 200, bottom: 500 }) as DOMRect; });
+    document.querySelector<HTMLElement>('.content')!.getBoundingClientRect = () => ({ left: 350, right: 9000, top: 0, bottom: 9000 }) as DOMRect;
+    Object.defineProperty(document.querySelector('.content')!, 'clientHeight', { value: 9000 });
+    just().querySelectorAll<HTMLElement>('.card')[1]!.focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await pass(50);
+    const on = document.activeElement as HTMLElement;
+    expect(on.querySelector('.title')!.textContent).toBe('Pottery');
     await pass(6000);
     expect([...just().querySelectorAll('.card .title')].map((e) => e.textContent)).toEqual(['No longer shown here', 'Cup']);
     expect(page()).not.toMatch(/Explicit/);
     expect(just().querySelector('img[src*="b.jpg"]')).toBeNull();
-    just().querySelector<HTMLElement>('.card')!.click();
+    // The same button, still focused: OK on it opens nothing, and certainly not Cup.
+    expect(document.activeElement).toBe(on);
+    expect(on.isConnected).toBe(true);
+    (document.activeElement as HTMLElement).click();
     await pass(50);
     expect(app.router.current.screen.name).toBe('home');
+    expect(document.activeElement).toBe(on);
   });
 
   it('one found gone, and then back on sale, can be opened again', async () => {

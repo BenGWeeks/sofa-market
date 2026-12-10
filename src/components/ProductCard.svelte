@@ -3,7 +3,7 @@
   import { inStock, type Product } from '../lib/market/model';
   import { notForHome } from '../lib/market/unfit';
   import ShopName from './ShopName.svelte';
-  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false, home = false }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Without its picture, which would have to come from the shop's own server. */ bare?: boolean; /** On Home: a newer version that isn't fit for it shows only a plain notice, in the same place. */ home?: boolean } = $props();
+  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false, home = false }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Never with its picture: in a row about the viewer, asking a shop's server for it would tell the shop. */ bare?: boolean; /** On Home: a newer version that isn't fit for it shows only a plain notice, in the same place. */ home?: boolean } = $props();
   const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone), hidden = $derived(home && notForHome(product));
   const open = () => (hidden ? app.toast('This listing is no longer shown here.', 'error') : gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
   const delivery = $derived(app.place.label(product));
@@ -12,15 +12,14 @@
   let broken = $state('');
 </script>
 
-{#if hidden}
-<button class="card gone" data-focusable data-key="{name}p-{product.address}" onclick={open}>
+<!-- One button, whatever it shows: if its contents change while it has the focus, the focus stays on it. -->
+<button class="card" class:gone={gone || hidden} data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{name}p-{product.address}" onclick={open}>
+  {#if hidden}
   <div class="art"><span class="ph">&nbsp;</span></div>
   <div class="meta"><p class="title">No longer shown here</p><p class="price">&nbsp;</p><p class="small muted line">&nbsp;</p>{#if shops}<p class="small muted line">&nbsp;</p>{/if}</div>
-</button>
-{:else}
-<button class="card" class:gone data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{name}p-{product.address}" onclick={open}>
+  {:else}
   <div class="art">
-    {#if image && broken !== image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => (broken = image)} />{:else}<span class="ph">{product.title.slice(0, 1)}</span>{/if}
+    {#if image && broken !== image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => (broken = image)} />{:else}<span class="ph">{(bare ? app.face(product.pubkey).name : product.title).slice(0, 1)}</span>{/if}
     {#if gone}<span class="badge">No longer listed</span>{:else if !inStock(product)}<span class="badge">Sold out</span>{:else if product.visibility === 'pre-order'}<span class="badge">Pre-order</span>{/if}
     <!-- Over the picture, as it is often known only later: nothing moves when it comes. -->
     {#if delivery && !gone}<span class="badge where">{delivery}</span>{/if}
@@ -31,8 +30,8 @@
     <p class="small muted line">{app.priceSub(product) || '\u00a0'}</p>
     {#if shops}<p class="small muted line"><ShopName pubkey={product.pubkey} {ask} /></p>{/if}
   </div>
+  {/if}
 </button>
-{/if}
 
 <style>
   /* Every card is the same shape: a fixed 3:2 picture (cropped to fit, whatever its own shape)

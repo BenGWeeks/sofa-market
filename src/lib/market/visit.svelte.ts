@@ -51,8 +51,8 @@ export interface Row {
   /** No more can come: time for "See all". */
   done: boolean;
   early: boolean;
-  /** Made from what was looked at here: there is no "See all", and these cards show without their picture, as no other row has it. */
-  bare?: ReadonlySet<string>;
+  /** About the viewer: no "See all", and no pictures at all, so that no shop's server learns of it. */
+  personal?: boolean;
 }
 interface Spec extends Shape {
   label: string;
@@ -421,14 +421,7 @@ export class Visit {
       if (!cards.length) continue;
       this.#personal = this.#personal.filter((s) => s !== spec);
       this.#laid.set(spec.id, spec);
-      rows.push({ id: spec.id, label: spec.label, cards, done: false, early: false });
-    }
-    // Their pictures only if another row shows the same one, so that no shop's server learns of them.
-    const seen = new Set(rows.filter((r) => !this.#laid.get(r.id)!.personal).flatMap((r) => r.cards.map((p) => p.images[0]?.url ?? '')));
-    for (const [i, r] of rows.entries()) {
-      if (!this.#laid.get(r.id)!.personal) continue;
-      const bare = new Set(r.cards.filter((p) => !seen.has(p.images[0]?.url ?? '')).map((p) => p.address));
-      if (!r.bare || bare.size !== r.bare.size || [...bare].some((a) => !r.bare!.has(a))) rows[i] = { ...r, bare };
+      rows.push({ id: spec.id, label: spec.label, cards, done: false, early: false, personal: true });
     }
     for (const [i, r] of rows.entries()) {
       const spec = this.#laid.get(r.id)!, done = r.cards.length >= ROW_LENGTH || (spec.personal ? this.#allRead() : this.ended && spec.fed === 'yes');
