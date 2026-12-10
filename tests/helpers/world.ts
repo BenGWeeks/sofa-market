@@ -95,7 +95,8 @@ export class World {
         }
         lines?.add(url);
         r.asked.push(...filters);
-        for (const e of r.events) if (filters.some((f) => matchFilter(f, e))) events.set(e.id, e);
+        // Newest first, and no more than a filter's `limit`, as a relay does.
+        for (const f of filters) for (const e of r.events.filter((x) => matchFilter(f, x)).sort((a, b) => b.created_at - a.created_at).slice(0, f.limit ?? Infinity)) events.set(e.id, e);
         answered.push(url);
         cut ||= !!r.cut;
       }
@@ -182,7 +183,9 @@ export class World {
   async place(form = this.form(), orHere = false): Promise<PlaceResult> { return this.orders.place(form, await this.draft(form), this.cartLines, orHere); }
   get record(): OrderRecord { return this.history.get(ORDER_ID)!; }
   /** What the order's page would show. */
-  get step(): Step { return stepOf(this.record, this.now, this.orders.readAt); }
+  get step(): Step { return stepOf(this.record, this.now); }
+  /** "Show code to pay": 'code' if one is shown, else why not ('' when the order says it, such as a cancellation). */
+  async show(): Promise<string> { const r = await this.orders.show(ORDER_ID); return 'until' in r ? 'code' : r.problem; }
   /** The invoice a buyer would see as a code to scan, and the latest one, shown or not. */
   get due(): PaymentAttempt | null { return this.step === 'pay' ? unresolvedOf(this.record)[0]! : null; }
   get current(): PaymentAttempt | undefined { return this.record.attempts.at(-1); }

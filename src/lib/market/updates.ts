@@ -35,8 +35,6 @@ export interface ReadResult {
   /** The phone stopped answering part-way, or said no. */
   phoneSilent: boolean;
   phoneRefused: boolean;
-  /** The connection that was logged in is gone, and nobody was asked to log in again. */
-  loginNeeded: boolean;
   /** Wraps left for next time. */
   left: number;
   /** The inbox holds more than this TV will read. */
@@ -57,6 +55,8 @@ export class ReplyReader {
   private skip: Set<string>;
   /** Wraps the phone wouldn't open. Never taken for read: one of them may be the shop's. */
   private refused = new Set<string>();
+  /** When each wrap was opened. */
+  private seen = new Map<string, number>();
 
   readonly inbox: OwnInbox;
 
@@ -66,12 +66,12 @@ export class ReplyReader {
     this.skip = new Set(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string').slice(-MAX_REMEMBERED) : []);
   }
 
-  /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. `login`: may the phone be asked to log in? */
-  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number; login: boolean }): Promise<ReadResult> {
+  /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. */
+  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number }): Promise<ReadResult> {
     const answers = await this.inbox.read(
       o.relays,
       [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }],
-      o.login ? (t) => o.signer.signEvent(t) : null,
+      (t) => o.signer.signEvent(t),
     );
     const isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
     // What was refused before goes last, so it can't keep the rest from being read.
@@ -86,6 +86,7 @@ export class ReplyReader {
           // The envelope's own expiry counts for as long as we remember what was in it.
           const until = Math.min(expiryOf(wrap) ?? Infinity, message?.expiresAt ?? Infinity);
           this.opened.set(wrap.id, message?.to === this.buyer ? { ...message, expiresAt: Number.isFinite(until) ? until : null } : null);
+          this.seen.set(wrap.id, o.now);
         }
         this.refused.delete(wrap.id);
         done++;
@@ -99,7 +100,7 @@ export class ReplyReader {
     }
     trim(this.skip, MAX_REMEMBERED);
     this.store?.save(this.buyer, [...this.skip]);
-    return { missing: o.relays.filter((u) => !answers.answered.includes(u)), phoneSilent, phoneRefused, loginNeeded: answers.loginNeeded, left: waiting.length - done, cut: answers.cut };
+    return { missing: o.relays.filter((u) => !answers.answered.includes(u)), phoneSilent, phoneRefused, left: waiting.length - done, cut: answers.cut };
   }
 
   /** Make room, once what was read has been noted down on the orders. Nothing about those in `unnoted` is dropped. */
@@ -113,11 +114,14 @@ export class ReplyReader {
     }
     trim(this.opened, MAX_REMEMBERED);
     trim(this.refused, MAX_REMEMBERED);
+    for (const id of this.seen.keys()) if (!this.opened.get(id)) this.seen.delete(id);
   }
 
   /** What the shop has said about one order, oldest first, each message once however many copies arrived. */
   about(order: { orderId: string; merchant: string; buyer: string; createdAt: number }, now: number): OrderMessage[] {
-    const byId = new Map([...this.opened.values()].filter((m): m is OrderMessage => !!m && fromShop(m, order, now)).map((m) => [m.id, m]));
+    // A payment request that was still good when it was read says, for good, that the one before it is over.
+    const byId = new Map<string, OrderMessage>();
+    for (const [wrap, m] of this.opened) if (m && (fromShop(m, order, now) || (m.type === 'payment-request' && fromShop(m, order, this.seen.get(wrap) ?? now)))) byId.set(m.id, m);
     return [...byId.values()].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   }
 }

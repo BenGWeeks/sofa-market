@@ -152,7 +152,6 @@ describe('two windows on one TV', () => {
     expect(a.shows(ORDER_SCREENS[0]!)).toContain('LIVE');
     b.act(() => localStorage.setItem(SESSION, session(OTHER)));
     expect(a.app.userPubkey).toBe(OTHER);
-    expect(a.app.orders.readAt).toBe(0);
     expect(a.shows(ORDER_SCREENS[0]!)).not.toContain('LIVE');
     expect(a.shows(ORDER_SCREENS[1]!)).toContain('This account has no such order');
     b.act(() => localStorage.clear());

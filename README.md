@@ -300,29 +300,32 @@ alone never ends that. The TV asks the provider until a day after it ran out, an
 Every invoice stays with its order, and one that was used before, for any order, is refused. This keeps a second
 code off this screen. It can't stop a wallet from paying a code it has already scanned.
 
-**An invoice belongs to the request it came with.** A newer payment request takes the code off the screen, also
-one for the same amount, as the shop may want it paid elsewhere now. Only a request that names the very same
-invoice again leaves it. The old invoice still has to be done with before the new one shows.
+**An invoice belongs to the request it came with.** A newer payment request replaces it, also one for the same
+amount, as the shop may want it paid elsewhere now, and also if that request runs out before it is taken in. Only a
+request that names the very same invoice again leaves it. The old invoice is kept only to be settled, and still has
+to be done with before the new one shows.
 
-**The shop's latest word.** A code shows, and an invoice is fetched, only if your inbox was read completely in the
-last 75 seconds: a full answer from **every** relay on your list, with no message left unopened. So never straight
-after a restart. While a code is on screen the inbox is read again every 30 seconds, and the code goes away at
-once if the shop cancelled or asks for something else, or if anything couldn't be read. A cancellation or a new
-request takes the code away as soon as it is read, even while the order is busy with something else, and the code
-only comes back once it has been taken in. A cancellation counts even when the rest couldn't be read. The screen
-says when the inbox was last read, and which relay didn't answer. A relay that ends a page with messages all from
+**Read, then show, then hide.** There is no code on the order's page until you press "Show code to pay". That
+reads your whole inbox and takes in everything the shop said, while nothing else can change the order. Only if
+the order still waits for that payment then is the code shown: for 90 seconds at most, or until the invoice runs
+out if that is sooner, with the seconds counting down. Then it hides and the button comes back. Nothing is read
+while it is showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back.
+Reading completely means a full answer from **every** relay on your list, with no message left unopened. An invoice
+is also only fetched after such a reading. A cancellation counts even when the rest couldn't be read. The screen
+says which relay didn't answer. Watching for the payment (asking the provider, entering a proof) goes on as
+before, and never shows a code by itself. A relay that ends a page with messages all from
 the same second counts as not read to the end, as this TV can't know how many more that second holds.
 If that relay is gone for good, take it off your message relays in your Nostr app: until then no code shows.
 The newest inbox list this TV has seen is kept, also through a restart, and only a newer list takes a relay off
-it: an older one that a relay still has, or none at all, changes nothing.
+it: an older one that a relay still has, or none at all, changes nothing. Of two from the same second, the one with
+the lower id counts. If the TV can't save a newer list, no code shows until it can.
 
 **Known limit:** anybody who knows your public key can put a message in your inbox that your phone can't open. It
 might be a cancellation, so no code shows for as long as it is there. The screen says that your phone wouldn't open
 some messages.
 
 If your inbox relay wants a login, your phone is asked once, when you open the order: the connection then
-stays open until you leave the page. If it is lost, or the phone doesn't open a message, the code goes away and
-nothing is read by itself any more until you press "Check for an answer".
+stays open until you leave the page. If it is lost, the next press logs in again.
 
 **After a cancellation**, by you or the shop, the order and any unsent invoice message aren't sent any more. An
 invoice that was shown is still watched, a receipt that is owed is still sent, and so are your own copies.
@@ -360,8 +363,9 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 - **Shared by everybody who uses this TV:** the cart, favourite shops, and practice orders made without signing in.
 - **Never stuck with an invoice.** You can enter a proof of payment for any invoice of an order at any time, also
   after "I didn't pay it", and write to the shop from any live order. If you take "I've paid" back, that message
-  is dropped at once and never sent. If it may have gone, the shop is owed a correction: it is sent when your
-  phone approves it, tried again if it doesn't, and no other invoice is shown until it has been.
+  is dropped at once and never sent, before the provider is asked once more. If it may have gone, the shop is owed
+  a correction: it is sent when your phone approves it, tried again if it doesn't, and no other invoice is shown
+  until it has been. A proof found after that drops a correction that hasn't gone yet.
 - **Cancel** before paying sends the shop a `cancelled` status. A cancellation stays on screen whatever
   shipping message comes later.
 - **Orders from an older version** of this code show as "Needs checking" if they were live: it didn't keep

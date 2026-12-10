@@ -1,9 +1,10 @@
 /** An order from checkout to receipt, against a market in memory (helpers/world). */
 import { describe, expect, it, vi } from 'vitest';
+import type { NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, READ_FRESH_S, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
-import { WATCH_S } from '../src/lib/market/orders';
+import { hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
 import { MAX_OPENED, MAX_PER_SHOP, WRAP_BACKDATE_S } from '../src/lib/market/updates';
@@ -672,6 +673,38 @@ describe('paying: what is said, what is reported and what is proven are three th
       await w.orders.check();
       expect([w.record.attempts.length, w.step]).toEqual([2, 'pay']);
     });
+    it('while the provider is asked once more, "I’ve paid" is already taken back, also through a restart', async () => {
+      const w = await invoiced(), { hash, expiresAt } = w.due!;
+      for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      await w.orders.sayPaid(ORDER_ID, hash);
+      expect(w.record.outbox.map((o) => o.what)).toContain('paid');
+      w.now = expiresAt + 1;
+      let during = '';
+      const push = w.requests.push.bind(w.requests);
+      w.requests.push = (...urls: string[]) => { if (urls.some((u) => u.includes('/verify/'))) during ||= w.disk.get('orders')!; return push(...urls); };
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      expect(during).not.toBe('');
+      w.disk.set('orders', during); // the power went while the provider was asked
+      w.restart();
+      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      await w.orders.work();
+      expect(await texts(w)).toEqual([expect.stringContaining('I haven’t paid')]);
+    });
+    it('a proof after that drops the correction that hasn’t gone yet', async () => {
+      const w = await invoiced(), { hash, expiresAt } = w.due!;
+      await w.orders.sayPaid(ORDER_ID, hash);
+      w.now = expiresAt + 1;
+      for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      expect(w.record.outbox.map((o) => o.what)).toContain('unpaid');
+      await w.orders.prove(ORDER_ID, '21'.repeat(32));
+      expect(w.record.outbox.map((o) => o.what)).not.toContain('unpaid');
+      expect(w.record.attempts[0]).not.toHaveProperty('correction');
+      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      await w.orders.work();
+      expect(await texts(w)).toEqual([expect.stringContaining('I’ve paid')]);
+      expect(await receipts(w)).toHaveLength(1);
+    });
     it('never put in an envelope: there is nothing to put right', async () => {
       const w = await shopInvoice(), { hash } = w.due!, { signEvent } = w.phone;
       w.phone.signEvent = async () => { throw new Error('denied'); };
@@ -1152,8 +1185,7 @@ describe('interrupted, at every step, there is still only one order', () => {
     const w = await invoiced();
     const { invoice } = w.due!;
     w.restart();
-    expect(w.step).toBe('unread'); // not before the shop's messages have been read
-    await w.orders.check();
+    expect(await w.show()).toBe('code'); // read first
     expect(w.due!.invoice).toBe(invoice);
     w.pay();
     await w.orders.work();
@@ -1537,9 +1569,10 @@ describe('reading the buyer’s inbox', () => {
     let asked = 0;
     w.phone.nip44Decrypt = async (peer, text) => { if (text === shopWrap.content) { asked++; throw new Error('rejected'); } return nip44Decrypt(peer, text); };
     expect(await w.orders.check()).toMatch(/wouldn’t open/);
-    for (let i = 0; i < 5; i++) { expect(await w.orders.check()).toMatch(/wouldn’t open/); await w.orders.check(ORDER_ID, true); }
+    for (let i = 0; i < 5; i++) expect(await w.orders.check()).toMatch(/wouldn’t open/);
     expect(asked).toBe(6); // once for each press
-    expect(w.orders.readAt).toBe(0);
+    expect(await w.show()).toMatch(/wouldn’t open/);
+    expect(w.record.attempts).toEqual([]);
     // It isn't in the way of the rest.
     await w.shopSays(says(w, 'processing'));
     await w.orders.check();
@@ -1634,7 +1667,6 @@ describe('two people, one TV', () => {
     w.phone = owner;
     expect(ordersOf(w.history.records, owner.pubkey, '0'.repeat(64))).toHaveLength(1);
     expect(o.conversation(ORDER_ID)).toEqual([]);
-    expect(w.step).toBe('unread');
     await o.check();
     expect(w.due).toMatchObject({ hash });
   });
@@ -1784,53 +1816,81 @@ describe('after a no, or a cancellation, it stops', () => {
   });
 });
 
-describe('a code to pay shows only with the shop’s latest word', () => {
-  it('not after a restart, not once the last reading is old, and not while the inbox can’t be read', async () => {
+describe('a code to pay shows only right after the shop’s latest word has been read', () => {
+  it('is never there by itself: "Show code to pay" reads the whole inbox first, and the code goes after 90 seconds at most', async () => {
     const w = await invoiced();
     expect(w.step).toBe('pay');
     w.restart();
-    expect(w.step).toBe('unread');
     w.relay(MY_INBOX).down = true;
-    expect(await w.orders.check()).toMatch(/Couldn’t read all of your inbox/);
-    expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+    expect(await w.show()).toMatch(/Couldn’t read all of your inbox/);
     w.relay(MY_INBOX).down = false;
-    await w.orders.check();
-    expect([w.step, w.orders.readAt]).toEqual(['pay', w.now]);
-    w.now += READ_FRESH_S;
-    expect(w.step).toBe('pay');
-    w.now += 1;
-    expect(w.step).toBe('unread');
-    w.now -= 2 * READ_FRESH_S + 2; // the TV's clock is put back
-    expect(w.step).toBe('unread');
-    w.now += 2 * READ_FRESH_S + 2;
-    // A phone that won't open something new: there may be a cancellation in it.
-    await w.shopSays(says(w, 'cancelled'));
-    const { nip44Decrypt } = w.phone;
-    w.phone.nip44Decrypt = async () => { throw new Error('timeout'); };
-    await w.orders.check();
-    expect(w.step).toBe('unread');
-    w.phone.nip44Decrypt = nip44Decrypt;
-    await w.orders.check();
-    expect(w.step).toBe('cancelled');
+    expect(await w.orders.show(ORDER_ID)).toEqual({ hash: w.due!.hash, until: w.now + SHOW_S });
+    // Never past the invoice's own end.
+    w.now = w.due!.expiresAt - 30;
+    expect(await w.orders.show(ORDER_ID)).toEqual({ hash: w.due!.hash, until: w.due!.expiresAt });
   });
 
-  it.each(['a cancellation', 'a newer request'])('%s that has been read takes the code away at once, though the order is busy with something else', async (what) => {
+  it('waits while the order is busy with something else, and then reads', async () => {
     const w = await invoiced();
-    expect(w.step).toBe('pay');
     w.now += 5;
-    await w.shopSays(what === 'a cancellation' ? says(w, 'cancelled') : request(w));
     const { signEvent } = w.phone, waiting: (() => void)[] = [];
     w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
     const busy = w.orders.say(ORDER_ID, 'Is it blue?');
     await vi.waitFor(() => expect(waiting).toHaveLength(1));
-    const reading = w.orders.check(ORDER_ID, true);
-    await vi.waitFor(() => expect(w.step).toBe('unread'));
-    expect([w.record.cancelled, w.record.request]).toEqual([undefined, undefined]); // not taken in yet: the order is still busy
+    let shown = '';
+    const showing = w.show().then((r) => { shown = r; });
+    await w.shopSays(says(w, 'cancelled'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown).toBe('');
     w.phone.signEvent = signEvent;
     waiting.forEach((go) => go());
     await busy;
-    expect(await reading).toBe('');
-    expect(w.step).toBe(what === 'a cancellation' ? 'cancelled' : 'superseded');
+    await showing;
+    expect([shown, w.step]).toEqual(['', 'cancelled']);
+  });
+
+  it('a cancellation, or a message the phone doesn’t open, means no code', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(says(w, 'cancelled'));
+    const { nip44Decrypt } = w.phone;
+    w.phone.nip44Decrypt = async () => { throw new Error('timeout'); };
+    expect(await w.show()).toMatch(/may be more to read/);
+    w.phone.nip44Decrypt = nip44Decrypt;
+    expect(await w.show()).toBe('');
+    expect(w.step).toBe('cancelled');
+  });
+
+  it('news that can’t be noted down means no code either', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(says(w, 'cancelled'));
+    w.storageFull = true;
+    expect(await w.show()).toMatch(/QuotaExceededError/);
+    w.storageFull = false;
+    expect(await w.show()).toBe('');
+    expect(w.step).toBe('cancelled');
+  });
+
+  it('a newer request counts as soon as it is read, even if it runs out before it is taken in', async () => {
+    const w = await invoiced(), old = w.due!;
+    w.now += 5;
+    await w.shopSays(request(w, { expiration: w.now + 10 }));
+    const { signEvent } = w.phone, waiting: (() => void)[] = [];
+    w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
+    const busy = w.orders.say(ORDER_ID, 'Is it blue?');
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    const reading = w.orders.check(ORDER_ID);
+    await new Promise((r) => setTimeout(r, 50));
+    w.now += 20; // it runs out meanwhile
+    w.phone.signEvent = signEvent;
+    waiting.forEach((go) => go());
+    await busy;
+    await reading;
+    expect(w.record.request).toMatchObject({ expiresAt: w.now - 10 });
+    expect(w.step).toBe('superseded');
+    expect(unresolvedOf(w.record)).toMatchObject([{ hash: old.hash }]); // still there, to be settled
+    expect(await w.show()).toBe('');
   });
 
   describe('every inbox relay of the buyer’s has to answer, to the end', () => {
@@ -1840,16 +1900,14 @@ describe('a code to pay shows only with the shop’s latest word', () => {
       ['one of them can’t be used from here', (w, on) => { w.publish([DIRECTORY], signed(w.buyerSk, 10050, [MY_INBOX, MY_SECOND, ...(on ? ['ws://old.example'] : [])].map((r) => ['relay', r]), '', w.now + (on ? 0 : 1))); (w.orders as unknown as { ownInbox: null }).ownInbox = null; }, /names old\.example, which this TV can’t read/],
     ];
     const two = (w: World) => w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND]));
-    it.each(gaps)('%s: the code goes at once, and comes back when it is read', async (_name, gap, why) => {
+    it.each(gaps)('%s: no code, until it is read', async (_name, gap, why) => {
       const w = await invoiced(two);
       expect(w.step).toBe('pay');
       w.now += 5;
       gap(w, true);
-      expect(await w.orders.check(ORDER_ID, true)).toMatch(why);
-      expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+      expect(await w.show()).toMatch(why);
       gap(w, false);
-      expect(await w.orders.check(ORDER_ID, true)).toBe('');
-      expect(w.step).toBe('pay');
+      expect(await w.show()).toBe('code');
     });
     it.each(gaps)('%s: no invoice is fetched, but a cancellation counts', async (_name, gap, why) => {
       const w = new World();
@@ -1870,39 +1928,59 @@ describe('a code to pay shows only with the shop’s latest word', () => {
       w.now += 5;
       (w.orders as unknown as { ownInbox: null }).ownInbox = null; // looked up more than an hour ago
       for (const u of [...READ, DIRECTORY]) w.relay(u).down = true;
-      const shown: number[] = [];
-      w.deps.onChange = () => { shown.push(w.orders.readAt); };
-      expect(await w.orders.check(ORDER_ID, true)).toMatch(/Couldn’t check where you receive private messages/);
-      expect(shown).toEqual([0]); // the screen is told
-      expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+      expect(await w.show()).toMatch(/Couldn’t check where you receive private messages/);
     });
     it('a dead relay taken off the list isn’t missed any more', async () => {
       const w = await invoiced(two);
       w.relay(MY_SECOND).down = true;
-      await w.orders.check();
-      expect(w.step).toBe('unread');
+      expect(await w.show()).toMatch(/no full answer/);
       w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX], w.now));
-      expect(await w.orders.check()).toBe('');
-      expect(w.step).toBe('pay');
+      expect(await w.show()).toBe('code');
     });
     it('an older list that a relay still has never takes a relay off the newest one, not even after a restart', async () => {
       const w = await invoiced(two);
       w.relay(MY_SECOND).down = true;
       w.now += 5;
-      await w.orders.check();
-      expect(w.step).toBe('unread');
       // A relay that hasn't heard of the newer list; then none that has a list at all.
       for (const older of [() => w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX], NOW - 2000)), () => w.drop(10050, w.phone.pubkey)]) {
         older();
         for (const restarted of [false, true]) {
           if (restarted) w.restart();
-          expect(await w.orders.check()).toMatch(/no full answer from my-second-inbox\.example/);
-          expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+          expect(await w.show()).toMatch(/no full answer from my-second-inbox\.example/);
         }
       }
       w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX], w.now));
+      expect(await w.show()).toBe('code');
+    });
+    it('of two lists from the same second, the one with the lower id counts, whichever comes first', async () => {
+      for (const first of [DIRECTORY, READ[0]!]) {
+        const w = new World(), at = NOW - 500;
+        // Two lists signed in the same second: the one naming both relays has the lower id.
+        let both: NostrEvent, one: NostrEvent, n = 0;
+        do { both = signed(w.buyerSk, 10050, [['relay', MY_INBOX], ['relay', MY_SECOND]], String(n++), at); one = signed(w.buyerSk, 10050, [['relay', MY_INBOX]], '', at); } while (both.id > one.id);
+        w.publish([first], one);
+        w.publish([first === DIRECTORY ? READ[0]! : DIRECTORY], both);
+        w.publish(READ, profile([['payment_preference', 'lud16']]));
+        await w.place();
+        w.now += 60;
+        await w.shopSays(says(w, 'pending'));
+        w.relay(MY_SECOND).down = true;
+        expect(await w.show()).toMatch(/no full answer from my-second-inbox\.example/);
+      }
+    });
+    it('a newer list that can’t be saved on the TV means no code until it is', async () => {
+      const w = await invoiced(), list = w.deps.listStore!, { save } = list;
+      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND], w.now));
+      (w.orders as unknown as { ownInbox: null }).ownInbox = null;
+      list.save = () => { throw new Error('QuotaExceededError'); };
+      expect(await w.show()).toMatch(/couldn’t save which relays your inbox is on/);
+      w.now += 5;
+      await w.shopSays(says(w, 'cancelled'));
+      expect(await w.orders.check()).toMatch(/couldn’t save/); // what is read still counts
+      expect(w.step).toBe('cancelled');
+      list.save = save;
       expect(await w.orders.check()).toBe('');
-      expect(w.step).toBe('pay');
+      expect(JSON.parse(w.disk.get(`list:${w.phone.pubkey}`)!)).toMatchObject({ urls: [MY_INBOX, MY_SECOND] });
     });
     it('a list with nothing this TV can read says what it names', async () => {
       const w = new World();
@@ -1923,18 +2001,15 @@ describe('a code to pay shows only with the shop’s latest word', () => {
       w.now += 30;
       await w.shopSays(news === 'cancelled' ? says(w, 'cancelled') : request(w, { sats: TOTAL + 1 }));
       w.relay(MY_INBOX).asked = [];
-      expect(await w.orders.check(ORDER_ID, true)).toBe('');
+      expect(await w.show()).toBe('');
       expect(w.step).toBe(news);
-      // Only what can be new is asked for.
-      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.now - 30 - WRAP_BACKDATE_S) }]);
+      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }]);
     }
   });
 
-  /** Like the order's page: what it does by itself every 30 seconds. */
-  const byItself = async (w: World) => { w.now += 30; return w.orders.check(ORDER_ID, true); };
   const logins = (w: World) => w.phone.calls.filter((c) => c === 'sign:22242').length;
 
-  it('an inbox that wants a login: the phone is asked once, however long the code is on screen', async () => {
+  it('an inbox that wants a login: the phone is asked once while the page is open, however often the code is shown', async () => {
     const w = new World();
     w.relay(MY_INBOX).wantsLogin = true;
     w.publish(READ, profile([['payment_preference', 'lud16']]));
@@ -1943,34 +2018,24 @@ describe('a code to pay shows only with the shop’s latest word', () => {
     w.phone.calls.length = 0;
     const close = w.orders.pageOpen();
     expect(await w.orders.check(ORDER_ID)).toBe('');
-    for (let i = 0; i < 10; i++) { expect(await byItself(w)).toBe(''); expect(w.step).toBe('pay'); }
+    for (let i = 0; i < 10; i++) { w.now += 20; expect(await w.show()).toBe('code'); }
     expect(logins(w)).toBe(1);
-    // And what it reads that way still counts.
     await w.shopSays(says(w, 'cancelled'));
-    await byItself(w);
+    expect(await w.show()).toBe('');
     expect(w.step).toBe('cancelled');
     expect(w.lines.size).toBe(1);
     close();
     expect(w.lines.size).toBe(0);
   });
 
-  it('the connection is lost: the code goes at once, the phone isn’t asked, and one press brings it back', async () => {
+  it('the connection is lost: the next press logs in again', async () => {
     const w = await invoiced((x) => { x.relay(MY_INBOX).wantsLogin = true; });
     const close = w.orders.pageOpen();
     await w.orders.check(ORDER_ID);
     w.lines.clear();
     w.phone.calls.length = 0;
-    const asked = w.relay(MY_INBOX).asked.length;
-    for (let i = 0; i < 4; i++) {
-      expect(await byItself(w)).toMatch(/approve reading your inbox again.*Press “Check for an answer”/);
-      expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
-    }
-    expect(w.phone.calls).toEqual([]);
-    expect(w.relay(MY_INBOX).asked).toHaveLength(asked);
-    expect(await w.orders.check(ORDER_ID)).toBe('');
-    expect([w.step, logins(w)]).toEqual(['pay', 1]);
-    expect(await byItself(w)).toBe('');
-    expect([w.step, logins(w)]).toEqual(['pay', 1]);
+    expect(await w.show()).toBe('code');
+    expect(logins(w)).toBe(1);
     close();
   });
 
@@ -1983,38 +2048,6 @@ describe('a code to pay shows only with the shop’s latest word', () => {
     w.orders.forget();
     expect(w.lines.size).toBe(0);
     close();
-  });
-
-  it.each(['timeout', 'denied'])('a message the phone doesn’t open (%s) is asked about once, not every 30 seconds', async (why) => {
-    const w = await invoiced();
-    expect(w.step).toBe('pay');
-    await w.shopSays(says(w, 'cancelled'));
-    const { nip44Decrypt } = w.phone;
-    let asked = 0;
-    w.phone.nip44Decrypt = async () => { asked++; throw new Error(why); };
-    const reads = async () => { expect(await byItself(w)).toMatch(/Press “Check for an answer”/); expect(w.step).toBe('unread'); return asked; };
-    const once = await reads();
-    expect(once).toBeGreaterThan(0);
-    for (let i = 0; i < 5; i++) expect(await reads()).toBe(once);
-    await w.orders.check(ORDER_ID); // pressed: asked again, and then not again
-    const twice = asked;
-    expect(twice).toBeGreaterThan(once);
-    expect(await reads()).toBe(twice);
-    w.phone.nip44Decrypt = nip44Decrypt;
-    expect(await w.orders.check(ORDER_ID)).toBe('');
-    expect(w.step).toBe('cancelled');
-  });
-
-  it('news that can’t be noted down takes the code away too', async () => {
-    const w = await invoiced();
-    w.now += 5;
-    await w.shopSays(says(w, 'cancelled'));
-    w.storageFull = true;
-    await w.orders.check();
-    expect(w.step).toBe('unread');
-    w.storageFull = false;
-    await w.orders.check();
-    expect(w.step).toBe('cancelled');
   });
 
   it('an agreed request without an invoice goes on from what is stored, without a new message', async () => {
@@ -2092,6 +2125,9 @@ describe('order records', () => {
     h.remove('p');
     expect(h.records).toHaveLength(1);
     expect(opened({ v: 3, orders: [{ orderId: 'x' }, 3], intents: 'no' }).records).toEqual([]);
+    // One damaged invoice: that order needs checking, and the others load as they were.
+    const fine = { ...kept, orderId: 'q', mode: 'live' };
+    expect(opened({ v: 3, orders: [{ ...kept, mode: 'live', attempts: [null] }, fine] }).records).toEqual([kept, fine]);
     // A test version of v3 kept a deadline on the invoice: it is read without it.
     const attempt = { hash: 'h', invoice: 'lnbc1', amountSats: 5, expiresAt: 9, offeredAt: 1, payee: 'p' };
     expect(opened({ v: 3, orders: [{ ...kept, mode: 'live', attempts: [{ ...attempt, showUntil: 8 }] }] }).records[0]!.attempts).toEqual([attempt]);

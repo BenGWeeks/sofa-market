@@ -137,9 +137,6 @@ export const localHistoryStore = (key = 'sofa-market:orders'): HistoryStore => (
 
 // --- where an order is ----------------------------------------------------------------------------
 
-/** How long the shop's messages count as just read. A code to pay is only shown while they do. */
-export const READ_FRESH_S = 75;
-
 export const agreedOf = (r: OrderRecord): number => r.agreedSats ?? r.totalSats;
 export const provenOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => a.provenAt);
 /** Invoices nobody can say are done with: not proven paid, and the buyer hasn't said they weren't. Time alone never ends this. */
@@ -170,15 +167,15 @@ export type Step =
   | 'paid' | 'paid-other'
   | 'sending' | 'moved-on' | 'reported'
   // There is an unresolved invoice, and no other is offered until it is resolved:
-  | 'ran-out' | 'telling' | 'superseded' | 'unread' | 'pay'
+  | 'ran-out' | 'telling' | 'superseded' | 'pay'
   // There is none:
   | 'new-price' | 'declined' | 'stuck' | 'answered' | 'waiting';
 
 /**
- * What an order is waiting for: one answer, in order of importance. A code to pay is shown in
- * exactly one of them, 'pay'. `readAt`: when the shop's messages were last read to the end.
+ * What an order is waiting for: one answer, in order of importance. A code to pay can be shown in
+ * exactly one of them, 'pay', and then only right after the inbox has been read (orders.show).
  */
-export function stepOf(r: OrderRecord, now: number, readAt: number): Step {
+export function stepOf(r: OrderRecord, now: number): Step {
   if (r.mode !== 'live') return r.mode === 'unclear' ? 'unclear' : 'practice';
   const proven = provenOf(r), a = unresolvedOf(r)[0], reported = !!a && !!(a.saidPaidAt || a.settledAt);
   if (r.cancelled) return proven.length ? 'cancelled-paid' : reported ? 'cancelled-reported' : 'cancelled';
@@ -190,7 +187,7 @@ export function stepOf(r: OrderRecord, now: number, readAt: number): Step {
     if (a.expiresAt <= now) return 'ran-out';
     if (untold(r, a.hash)) return 'telling';
     if (!wanted(r, a) || (r.request?.expiresAt ?? Infinity) <= now) return 'superseded';
-    return Math.abs(now - readAt) <= READ_FRESH_S ? 'pay' : 'unread'; // abs: a TV's clock can jump back
+    return 'pay';
   }
   if (r.request && r.request.answer !== 'agreed') return r.request.answer ? 'declined' : 'new-price';
   if (r.problem) return 'stuck';
@@ -203,12 +200,12 @@ const LABELS: Record<Step, string> = {
   cancelled: 'Cancelled', 'cancelled-reported': 'Payment reported after cancellation', 'cancelled-paid': 'Cancelled, but paid',
   paid: 'Paid', 'paid-other': 'Paid, but not the agreed amount',
   sending: 'Not delivered yet', 'moved-on': 'The shop has answered', reported: 'Payment reported',
-  'ran-out': 'The invoice has run out', telling: 'Telling the shop', superseded: 'Don’t pay now', unread: 'Check before paying', pay: 'Ready to pay',
+  'ran-out': 'The invoice has run out', telling: 'Telling the shop', superseded: 'Don’t pay now', pay: 'Waiting for payment',
   'new-price': 'New price from the shop', declined: 'Waiting for new terms', stuck: 'No invoice yet', answered: 'The shop has answered', waiting: 'Waiting for the shop',
 };
 /** Where an order is, in a few words for the list and the order's own page. */
-export function progress(r: OrderRecord, now = Date.now() / 1000, readAt = 0): string {
-  const step = stepOf(r, now, readAt);
+export function progress(r: OrderRecord, now = Date.now() / 1000): string {
+  const step = stepOf(r, now);
   if (step === 'cancelled' && r.cancelled === 'shop') return 'Cancelled by the shop';
   // Once it is paid, or the shop has gone on, what the shop says about it is the news.
   const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
@@ -218,11 +215,11 @@ export function progress(r: OrderRecord, now = Date.now() / 1000, readAt = 0): s
 /** May an invoice be fetched now? Only if none is unresolved and the shop's latest word is agreed to. */
 export const wantsInvoice = (r: OrderRecord, now: number, unasked: boolean): boolean =>
   // And not before the shop has been told that the buyer didn't pay the last one after all.
-  !r.attempts.some((a) => a.correction === 'pending') && ['answered', 'waiting'].includes(stepOf(r, now, now)) && (!!r.request || (r.pays === 'lightning-address' && (!!r.answered || unasked)));
+  !r.attempts.some((a) => a.correction === 'pending') && ['answered', 'waiting'].includes(stepOf(r, now)) && (!!r.request || (r.pays === 'lightning-address' && (!!r.answered || unasked)));
 
 /** Not once it is paid or may have been, or the shop has gone on with an order it sent an invoice for. */
 export const canCancel = (r: OrderRecord, now: number): boolean => {
-  const step = stepOf(r, now, now);
+  const step = stepOf(r, now);
   return r.mode === 'live' && !r.cancelled && !['paid', 'paid-other', 'reported'].includes(step) && !(step === 'moved-on' && r.attempts.length > 0);
 };
 
@@ -260,6 +257,11 @@ export function recordFromDraft(d: OrderDraft, mode: 'dry-run' | 'live', pays: O
   };
 }
 
+const isAttempt = (a: unknown): boolean => {
+  const x = a as PaymentAttempt;
+  return !!x && typeof x === 'object' && typeof x.hash === 'string' && typeof x.invoice === 'string' && typeof x.amountSats === 'number' && typeof x.expiresAt === 'number';
+};
+
 /**
  * Records of earlier versions didn't keep every invoice, so there is nothing safe to go on with. A
  * practice order stays one. A live one is kept, for the buyer to check with the shop and their wallet.
@@ -267,7 +269,8 @@ export function recordFromDraft(d: OrderDraft, mode: 'dry-run' | 'live', pays: O
 function revive(v: unknown, version: number): OrderRecord | null {
   const r = v as OrderRecord;
   if (!r || typeof r !== 'object' || typeof r.orderId !== 'string' || typeof r.merchant !== 'string' || typeof r.buyer !== 'string' || !Array.isArray(r.lines) || typeof r.totalSats !== 'number') return null;
-  if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts)) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
+  // Anything damaged in it, and it is kept the same way: there is nothing safe to go on with.
+  if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts) || !r.attempts.every(isAttempt) || !r.outbox.every((o) => !!o?.wrap)) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
   // A test version of this one also kept a request's deadline on its invoices: without it, they are just older invoices.
   return { ...Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))), attempts: r.attempts.map((a) => Object.fromEntries(Object.entries(a).filter(([k]) => ATTEMPT_FIELDS.has(k)))) } as unknown as OrderRecord;
 }

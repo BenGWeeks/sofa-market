@@ -26,13 +26,15 @@
   let messages = $state.raw<OrderMessage[]>([]);
 
   const live = $derived(record?.mode === 'live');
-  /** When the shop's messages were last read: no code to pay is shown without that. */
-  const readAt = $derived((app.historyTick, app.orders.readAt));
-  const step = $derived(record ? stepOf(record, now, readAt) : 'waiting');
+  const step = $derived(record ? stepOf(record, now) : 'waiting');
   const proven = $derived(record ? provenOf(record) : []);
   /** The one invoice to be done with before there can be another. */
   const invoice = $derived(record && live ? unresolvedOf(record)[0] : undefined);
-  const onScreen = $derived(step === 'pay' || step === 'unread');
+  /** The code to pay, after "Show code to pay" read the inbox: until when, and for which invoice. */
+  let shown = $state.raw<{ hash: string; until: number } | null>(null);
+  const showing = $derived(!!shown && step === 'pay' && invoice?.hash === shown.hash && now < shown.until);
+  const secondsLeft = $derived(shown ? Math.max(0, Math.ceil(shown.until - now)) : 0);
+  let revealing = $state(false);
   const request = $derived(record?.request);
   /** This TV can fetch an invoice itself; otherwise the shop has to send a new request. */
   const canRetry = $derived(!!record && (request ? !!request.lightning && !looksLikeInvoice(request.lightning) && (request.expiresAt ?? Infinity) > now : record.pays === 'lightning-address'));
@@ -40,7 +42,6 @@
   const said = $derived(messages.filter((m) => m.note).at(-1)?.note ?? '');
   /** Every invoice a proof could still turn up for, also those said not to be paid. */
   const unproven = $derived(record && live ? record.attempts.filter((a) => !a.provenAt && !untold(record, a.hash)) : []);
-  const minutesLeft = $derived(invoice ? Math.max(1, Math.round((Math.min(invoice.expiresAt, request?.expiresAt ?? Infinity) - now) / 60)) : 0);
   const clock = (s: number) => new Date(s * 1000).toLocaleString('en-GB', s - now > 12 * 3600 ? { dateStyle: 'medium', timeStyle: 'short' } : { timeStyle: 'short' });
 
   /** In place of a code to pay: where this order is, in words. */
@@ -64,7 +65,7 @@
       case 'ran-out': return { title: 'Did you pay?', lines: [`The invoice for ${app.satsWithFiat(invoice!.amountSats)} has run out. Don’t pay it any more.`, 'Look in your wallet before you answer. Until you do, this TV shows no other invoice.'] };
       case 'telling': return { title: 'Telling the shop first', lines: ['The invoice is ready, but the shop doesn’t know about it yet. It appears here once the shop’s inbox relay has the message. Nothing to pay until then.'] };
       case 'superseded': return { title: 'Don’t pay the last code', lines: [request && request.amountSats !== invoice!.amountSats ? `The shop now asks for ${app.satsWithFiat(request.amountSats)} instead of ${app.satsWithFiat(invoice!.amountSats)}.` : (request?.expiresAt ?? Infinity) <= now ? 'The shop’s request has run out.' : 'The shop has sent a newer payment request.', `A wallet that scanned the code can still pay it until ${clock(invoice!.expiresAt)}. After that, this TV asks you whether you did, and shows no other code until you answer. If you have paid it, say so now.`] };
-      case 'unread': return { title: trouble ? 'Check with the shop first' : 'Checking with the shop', lines: ['The code appears once the shop’s latest messages have been read, in case it has changed or cancelled the order.', ...(trouble ? [trouble] : [])] };
+      case 'pay': return { title: 'Ready to pay', lines: [app.satsWithFiat(invoice!.amountSats), 'Press “Show code to pay”. This TV first reads the shop’s latest messages, in case it has changed or cancelled the order, and then shows the code for up to 90 seconds.', ...(trouble ? [trouble] : [])] };
       case 'new-price': return { title: 'The shop has another price', lines: [`You agreed to ${agreed}.`, `It asks for ${app.satsWithFiat(request!.amountSats)}.`] };
       case 'declined': return { title: 'You said no to the new price', lines: [`It was ${app.satsWithFiat(request!.amountSats)}. This TV waits for a new request from the shop. You can also cancel.`] };
       case 'stuck': return { title: 'No invoice to pay', lines: [r.problem!] };
@@ -96,13 +97,12 @@
   }
   const ACCEPTED = 'The shop’s inbox relay accepted it';
 
-  /** `itself`: not because of a button. */
-  async function check(quiet = false, itself = false) {
+  async function check(quiet = false) {
     if (!live || checking) return;
     const same = app.samePerson();
     checking = true;
     try {
-      trouble = await app.orders.check(orderId, itself);
+      trouble = await app.orders.check(orderId);
       if (!same()) return;
       const r = app.myOrder(orderId);
       messages = r ? app.orders.conversation(orderId) : [];
@@ -116,17 +116,34 @@
     }
   }
 
+  /** Read everything, then show the code for a short while. Nothing is read while it is up. */
+  async function reveal() {
+    if (revealing) return;
+    const same = app.samePerson();
+    revealing = true;
+    try {
+      const r = await app.orders.show(orderId);
+      if (!same()) return;
+      messages = app.myOrder(orderId) ? app.orders.conversation(orderId) : [];
+      trouble = 'problem' in r ? r.problem : '';
+      if ('until' in r) shown = r;
+      else if (r.problem) app.toast(r.problem, 'error');
+    } catch (e) {
+      if (same()) app.toast((e as Error).message, 'error');
+    } finally {
+      revealing = false;
+    }
+  }
+  // Once it is gone, it stays gone until it is asked for again.
+  $effect(() => { if (shown && !showing) shown = null; });
+
   let polling = false;
   async function poll() {
-    if (polling || !onScreen || !invoice?.verifyUrl) return;
+    if (polling || step !== 'pay' || !invoice?.verifyUrl) return;
     polling = true;
     try { if (await app.orders.pollPayment(orderId)) app.toast('Paid, and proven', 'ok'); } catch { /* asked again in a moment */ } finally { polling = false; }
   }
-  const timers = [
-    setInterval(() => { now = Date.now() / 1000; }, 1000), setInterval(() => void poll(), 5000),
-    // While there is a code to pay, keep asking whether the shop still wants it paid.
-    setInterval(() => { if (onScreen) void check(true, true); }, 30_000),
-  ];
+  const timers = [setInterval(() => { now = Date.now() / 1000; }, 1000), setInterval(() => void poll(), 5000)];
   const closed = app.orders.pageOpen();
   onMount(() => { if (live && app.signer) void check(true); });
   onDestroy(() => { timers.forEach(clearInterval); closed(); });
@@ -185,11 +202,13 @@
     <h1>Order {record.orderId.slice(0, 8)}</h1>
     <div class="cols">
       <div class="pay">
-        {#if step === 'pay' && invoice}
+        {#if showing && invoice}
           <QrCode text={invoiceCode(invoice.invoice)} size="28rem" />
           <p class="price big">{app.satsWithFiat(invoice.amountSats)}</p>
+          <p data-key="countdown">The code hides in {secondsLeft} {secondsLeft === 1 ? 'second' : 'seconds'}.</p>
+          <p class="warn">If the shop cancels while this is showing, this TV can’t take the code back.</p>
           <p class="small">{invoice.provider ? `Paid to ${invoice.provider.host}, the provider the shop chose. It calls this payment “${invoice.provider.description}”.` : `Invoice sent by the shop, made by the Lightning node ${invoice.payee.slice(0, 8)}…${invoice.payee.slice(-6)}.`} This TV can’t prove that the money reaches the shop.</p>
-          <p class="muted">Scan with your phone’s Lightning wallet to pay. {invoice.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'} About {minutesLeft} {minutesLeft === 1 ? 'minute' : 'minutes'} left.</p>
+          <p class="muted">Scan with your phone’s Lightning wallet to pay. {invoice.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'}</p>
         {:else}
           <div class="placeholder" class:good={view.good}><strong>{view.title}</strong>{#each view.lines as l (l)}<span>{l}</span>{/each}</div>
         {/if}
@@ -199,13 +218,13 @@
         <p><ShopName pubkey={record.merchant} /></p>
         {#each record.lines as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         <p>Total <span class="price">{app.satsWithFiat(agreedOf(record))}</span></p>
-        <p>Status: <strong>{progress(record, now, readAt)}</strong></p>
+        <p>Status: <strong>{progress(record, now)}</strong></p>
         {#if record.orderStatus && record.shippingStatus}<p class="small muted">The shop’s word on the order: {statusLabel(record.orderStatus)}</p>{/if}
         {#if shipping?.tracking}<p>Tracking: {shipping.carrier ? `${shipping.carrier} ` : ''}{shipping.tracking}</p>{/if}
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
         {#if said}<p class="muted">Shop says: “{said}”</p>{/if}
-        {#if live}<p class="small muted" data-key="read-at">{readAt ? `Shop’s messages last read at ${new Date(readAt * 1000).toLocaleTimeString('en-GB')}` : 'Shop’s latest messages not read'}</p>{/if}
         <div class="row">
+          {#if step === 'pay' && !showing}<button class="btn primary" data-focusable data-key="show" disabled={busy || revealing} onclick={reveal}>{revealing ? 'Reading the shop’s messages…' : 'Show code to pay'}</button>{/if}
           {#if step === 'new-price' && request}
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'declined'))}>Don’t accept</button>
@@ -237,4 +256,5 @@
   .placeholder strong { font-size: 2.6rem; color: var(--dry); }
   .placeholder.good strong { color: var(--fg); }
   .big { font-size: 2.4rem; }
+  .warn { color: var(--warn); }
 </style>

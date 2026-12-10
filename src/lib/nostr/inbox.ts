@@ -5,7 +5,7 @@
  * messages and clients shouldn't try." So there is no fallback to any other relay here.
  */
 import type { NostrEvent } from 'nostr-tools/core';
-import { isPublicHost } from '../market/parse';
+import { isPublicHost, supersedes } from '../market/parse';
 import { believable, type Answers, type Mailbox } from './mailbox';
 import { parseRelays } from './relays';
 
@@ -37,7 +37,8 @@ export function inboxRelays(urls: string[]): { relays: string[]; unread: string[
 
 /** Read an answer that included `{ kinds: [10050], authors: [pubkey] }`. */
 export function inboxFrom(answers: Answers, pubkey: string): Inbox {
-  const list = answers.events.filter((e) => e.kind === DM_RELAYS_KIND && e.pubkey === pubkey).sort((a, b) => b.created_at - a.created_at)[0];
+  // The newest; of two from the same second, the one with the lower id (NIP-01).
+  const list = answers.events.filter((e) => e.kind === DM_RELAYS_KIND && e.pubkey === pubkey).reduce<NostrEvent | undefined>((best, e) => (!best || supersedes({ at: e.created_at, id: e.id }, { at: best.created_at, id: best.id }) ? e : best), undefined);
   if (!list) return { state: believable(answers) ? 'none' : 'unreadable' };
   return inboxOf({ id: list.id, at: list.created_at, urls: urlsOf(list) });
 }
@@ -51,7 +52,8 @@ export function inboxOf(list: KnownList): Inbox {
 export interface ListStore { load(buyer: string): unknown; save(buyer: string, list: KnownList): void }
 export const localListStore = (key = 'sofa-market:inbox-list'): ListStore => ({
   load: (buyer) => { try { return JSON.parse(localStorage.getItem(`${key}:${buyer}`) ?? 'null'); } catch { return null; } },
-  save: (buyer, list) => { try { localStorage.setItem(`${key}:${buyer}`, JSON.stringify(list)); } catch { /* then it is only kept until the TV restarts */ } },
+  /** Throws if it can't: then no code is shown, as a restart would forget the list. */
+  save: (buyer, list) => localStorage.setItem(`${key}:${buyer}`, JSON.stringify(list)),
 });
 export const isKnownList = (v: unknown): v is KnownList => {
   const l = v as KnownList;

@@ -83,56 +83,78 @@ const shopSays = async (host: string, t: EventTemplate) => { relays[host]!.event
 const asks = (preimage?: string) => paymentRequest({ order: ORDER_ID, to: phone.pubkey, at: at(), sats: TOTAL, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: at(), preimage })]] });
 
 describe('a code to pay, on screen', () => {
-  const showing = async () => {
+  /** The order's page, with an invoice from the shop ready: no code yet. */
+  const ready = async () => {
     await shopSays('my-inbox.example', asks());
     await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order()));
-    await until(() => expect(code()).not.toBeNull());
-  };
-
-  it('goes when one of the two inbox relays goes quiet, and comes back when both have answered', async () => {
-    await showing();
-    relays['my-second.example']!.after = 'down';
-    await pass(45_000);
+    await until(() => expect(button('show')).toBeTruthy());
     expect(code()).toBeNull();
-    expect(page()).toMatch(/Check with the shop first/);
-    expect(page()).toMatch(/no full answer from my-second\.example\. .*remove it from your message relays/);
-    expect(page()).toMatch(/Status: Check before paying/);
-    expect(page()).toMatch(/latest messages not read/);
-    relays['my-second.example']!.after = 5;
-    await press('check');
-    await until(() => expect(code()).not.toBeNull());
-  });
+  };
+  const showing = async () => { await press('show'); await until(() => expect(code()).not.toBeNull()); };
 
-  it('never shows while that relay is dead from the start, though the other one has the invoice', async () => {
-    relays['my-second.example']!.after = 'down';
-    await shopSays('my-inbox.example', asks());
-    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order()));
-    for (let i = 0; i < 8; i++) { await pass(5000); expect(code()).toBeNull(); }
-    expect(app.history.get(ORDER_ID)!.attempts).toEqual([]);
-    // A cancellation counts all the same.
-    await shopSays('my-inbox.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'cancelled' }));
-    await press('check');
+  it('shows only after "Show code to pay" has read everything, counts down from 90 seconds, then hides', async () => {
+    await ready();
+    expect(page()).toMatch(/Ready to pay.*Press “Show code to pay”/);
+    await showing();
+    expect(page()).toMatch(/The code hides in 9\d seconds/);
+    expect(page()).toMatch(/If the shop cancels while this is showing, this TV can’t take the code back\./);
+    // Nothing is read while it is up: a cancellation now isn't seen, as the screen says.
+    await pass(2000);
+    await shopSays('my-second.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'cancelled' }));
+    await pass(60_000);
+    expect(code()).not.toBeNull();
+    expect(page()).toMatch(/The code hides in [1-3]\d seconds/);
+    await pass(30_000);
+    expect(code()).toBeNull();
+    expect(button('show')).toBeTruthy();
+    // The next time, it is read first.
+    await press('show');
     await until(() => expect(page()).toMatch(/The shop cancelled this order/));
+    expect(code()).toBeNull();
   });
 
-  it('goes when the shop sends another invoice for the same amount, and the new one waits', async () => {
+  it('a cancellation that arrives during the read means no code at any moment', async () => {
+    await ready();
+    relays['my-second.example']!.after = 3000;
+    const { nip44Decrypt } = phone;
+    phone.nip44Decrypt = async (peer, text) => { await new Promise((r) => setTimeout(r, 1500)); return nip44Decrypt(peer, text); };
+    await press('show');
+    await shopSays('my-second.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'cancelled' }));
+    for (let i = 0; i < 30; i++) { await pass(500); expect(code()).toBeNull(); }
+    expect(page()).toMatch(/The shop cancelled this order/);
+  });
+
+  it('no code while one of the two inbox relays doesn’t answer, and it says which', async () => {
+    await ready();
+    relays['my-second.example']!.after = 'down';
+    await press('show');
+    for (let i = 0; i < 8; i++) { await pass(5000); expect(code()).toBeNull(); }
+    expect(everything()).toMatch(/no full answer from my-second\.example\. .*remove it from your message relays/);
+    relays['my-second.example']!.after = 5;
+    await showing();
+  });
+
+  it('a newer invoice for the same amount: the old one isn’t shown again, and the new one waits for an answer about it', async () => {
+    await ready();
     await showing();
     const first = code()!.innerHTML;
-    await pass(2000);
+    await pass(91_000);
     await shopSays('my-second.example', asks('33'.repeat(32)));
-    await pass(35_000);
+    await press('show');
+    await until(() => expect(page()).toMatch(/Don’t pay the last code.*The shop has sent a newer payment request.*shows no other code until you answer/));
     expect(code()).toBeNull();
-    expect(page()).toMatch(/Don’t pay the last code.*The shop has sent a newer payment request.*shows no other code until you answer/);
     await pass(3_600_000);
     expect(page()).toMatch(/Did you pay\?/);
     await press('not-paid');
     await shopSays('my-inbox.example', asks('34'.repeat(32)));
     await press('I haven’t paid');
-    await until(() => expect(code()).not.toBeNull());
+    await until(() => expect(button('show')).toBeTruthy());
+    await showing();
     expect(code()!.innerHTML).not.toBe(first);
   });
 
   it('when the shop has moved on, the buyer can still write to it, prove a payment, or say there was none', async () => {
+    await ready();
     await showing();
     await pass(2000);
     await shopSays('my-inbox.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'processing' }));

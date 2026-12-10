@@ -6,6 +6,7 @@
  *   work      finish whatever a timeout or a restart left half-done (safe to call at any time)
  *   check     read the shop's answers, then fetch an invoice if history.wantsInvoice says so: the
  *             only place that does, so there never is one without the shop's latest word
+ *   show      read everything, then show the code to pay for a short while, and never otherwise
  *   prove     a receipt to the shop, only with the proof, retried until a relay in its inbox list has it
  *   cancel    a `cancelled` status; an invoice that was shown is still watched, and can still be proven
  *
@@ -30,7 +31,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, hasWork, isNewer, provenOf, recordFromDraft, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, hasWork, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -84,9 +85,8 @@ const PHONE_REST_S = 15 * 60;
 const FOLLOW_S = 90 * 24 * 3600;
 /** An invoice can be paid in its last second and settle later. Its provider is asked by ourselves for this long after. */
 export const WATCH_S = 24 * 3600;
-/** What the shop said that takes away a code to pay: a cancellation, or a newer payment request. */
-const news = (r: OrderRecord, messages: OrderMessage[]): boolean => messages.some((m) => (m.type === 'status' && m.status === 'cancelled' && !r.cancelled)
-  || (m.type === 'payment-request' && isNewer([m.at, m.id], r.request && [r.request.at, r.request.id])));
+/** How long a code to pay stays on screen after the inbox was read. Nothing is read while it does. */
+export const SHOW_S = 90;
 const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
 /** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
 const personal = (d: OrderDraft): string => JSON.stringify([d.delivery, d.note, d.shipping?.coord ?? '']);
@@ -112,16 +112,12 @@ export class Orders {
   private readonly net: FetchDeps;
   private busy = new Map<string, Promise<unknown>>();
   private phoneRest = new Map<string, number>();
-  /** When the shops' messages were last read, all of them (Unix seconds). In memory only, so a restart always reads before it shows a code. */
-  readAt = 0;
-  /** Why the inbox isn't read by itself any more, or '': reading on would keep asking the phone for something. */
-  private paused = '';
   private pagesOpen = 0;
   /** Orders being placed right now, by shop: one at a time with each. */
   private placing = new Map<string, { orderId: string; buyer: string }>();
   private ownInbox: { pubkey: string; at: number; inbox: Inbox } | null = null;
   /** The newest inbox list seen of each buyer's: kept through a failed read and a restart. */
-  private lists = new Map<string, KnownList>();
+  private lists = new Map<string, { list: KnownList; saved: boolean }>();
 
   constructor(private readonly d: OrderDeps) {
     this.now = d.now ?? (() => Date.now() / 1000);
@@ -165,8 +161,6 @@ export class Orders {
   forget(): void {
     this.reader?.inbox.close();
     this.reader = null;
-    this.paused = '';
-    this.readAt = 0;
     this.ownInbox = null;
     this.phoneRest.clear();
   }
@@ -201,7 +195,7 @@ export class Orders {
     let inbox = await findInbox(this.d.mailbox, [...new Set([...this.d.directories, ...this.d.relays])], pubkey);
     const known = this.knownList(pubkey), found = inbox.state === 'ok' || inbox.state === 'unusable' ? inbox.list : undefined;
     if (found && (!known || found.id === known.id || supersedes(found, known))) {
-      if (found.id !== known?.id) { this.lists.set(pubkey, found); this.d.listStore?.save(pubkey, found); }
+      if (found.id !== known?.id) this.lists.set(pubkey, { list: found, saved: false });
     } else if (known && inbox.state !== 'unreadable') {
       // An older list, or none, from relays that haven't heard of the newer one: only a newer list takes a relay off.
       inbox = inboxOf(known);
@@ -213,9 +207,16 @@ export class Orders {
   private knownList(pubkey: string): KnownList | undefined {
     if (!this.lists.has(pubkey)) {
       const stored = this.d.listStore?.load(pubkey);
-      if (isKnownList(stored)) this.lists.set(pubkey, stored);
+      if (isKnownList(stored)) this.lists.set(pubkey, { list: stored, saved: true });
     }
-    return this.lists.get(pubkey);
+    return this.lists.get(pubkey)?.list;
+  }
+  /** Is the newest list on disk, so that it holds after a restart too? Tried again every time it is asked. */
+  private listSaved(pubkey: string): boolean {
+    const k = this.lists.get(pubkey);
+    if (!k || k.saved || !this.d.listStore) return true;
+    try { this.d.listStore.save(pubkey, k.list); k.saved = true; } catch { /* asked again next time */ }
+    return k.saved;
   }
 
   // --- checkout -------------------------------------------------------------------------------
@@ -420,63 +421,59 @@ export class Orders {
   /**
    * Read the buyer's inbox, act on what the shops said, and fetch an invoice where one is due.
    * Returns a problem to show, or ''. `about`: an order to include however old it is.
-   * `itself`: nobody pressed anything. Then only what can be new is read, the phone isn't asked to
-   * log in, and once the phone has to be asked again for what it didn't do, it waits for the buyer.
    */
-  check(about = '', itself = false): Promise<string> {
-    return this.locked('', async () => {
-      if (itself && this.paused) return this.paused;
-      this.paused = '';
-      const account = this.d.account(), at = this.now();
-      if (!account) return 'Sign in with your phone to read the shop’s answer.';
-      const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
-      if (!mine.length) return '';
-      const inbox = await this.myInbox(account.pubkey), listProblem = buyerInboxProblem(inbox);
-      // From here on: any gap, and what was read before no longer counts. Only what wasn't read may say "cancelled".
-      if (listProblem) this.gap();
-      if (inbox.state !== 'ok') return listProblem;
-      const reader = this.readerFor(account.pubkey), oldest = Math.min(...mine.map((r) => r.createdAt));
-      const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: itself ? Math.max(oldest, this.readAt) : oldest, login: !itself }).catch((e: unknown) => { this.gap(); throw e; });
-      this.rest();
-      // Somebody else's turn by now? Then this is none of their business.
-      if (this.d.account()?.pubkey !== account.pubkey) return '';
-      const phone = result.loginNeeded ? 'Your phone would have to approve reading your inbox again.'
-        : result.phoneSilent ? 'Your phone did not answer, so there may be more to read.'
-        : result.phoneRefused ? 'Your phone wouldn’t open some messages, so there may be more to read.' : '';
-      if (phone) this.paused = `${phone} Press “Check for an answer” to go on.`;
-      let problem = this.paused ? this.paused
-        : result.missing.length ? `Couldn’t read all of your inbox: no full answer from ${relayNames(result.missing)}. Try again in a moment. If it stays that way, remove it from your message relays in your Nostr app.`
-        : result.left ? `There are ${result.left} more messages in your inbox to look through. Check again to go on.`
-        : result.cut ? 'Your inbox holds more messages than this TV can look through, so an older answer may be missing. Your Nostr app shows them all.' : listProblem;
-      const all = !problem, unnoted = new Set(this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey).map((r) => r.orderId));
-      let noted = true;
-      if (!all) this.gap();
-      // Cancelled, or asked for something else? Then the code goes now, not once this order is free again.
-      if (this.readAt && mine.some((m) => { const r = this.d.history.get(m.orderId); return !!r && news(r, reader.about(r, at)); })) {
-        this.readAt = 0;
-        this.d.onChange?.();
-      }
-      for (const { orderId } of mine) {
-        await this.locked(orderId, async () => {
-          try { this.take(orderId, reader.about(this.own(orderId), this.now())); } catch (e) { noted = false; throw e; }
-          unnoted.delete(orderId);
-          if (all) await this.offer(orderId);
-        }).catch((e) => { problem ||= messageOf(e); });
-      }
-      reader.tidy(unnoted);
-      // What couldn't be noted down might have been a cancellation.
-      if (!noted) this.gap();
-      else if (all && this.d.account()?.pubkey === account.pubkey) this.readAt = at;
-      this.d.onChange?.();
-      return problem;
-    });
+  check(about = ''): Promise<string> {
+    return this.locked('', () => this.read(about, ''));
   }
 
-  /** Something of the buyer's inbox couldn't be read: no code to pay is shown until all of it has been. And they may be told to change the list. */
-  private gap(): void {
-    this.readAt = 0;
-    this.ownInbox = null;
+  /**
+   * "Show code to pay": the whole inbox is read and taken in while nothing else can change this
+   * order, and only then, if it is still to be paid, is there a code. It is shown until `until`
+   * and then hidden again; nothing is read while it is up. Otherwise `problem` says why not ('' if
+   * the order itself now says it, such as a cancellation).
+   */
+  show(orderId: string): Promise<{ hash: string; until: number } | { problem: string }> {
+    return this.locked('', () => this.locked(orderId, async () => {
+      const problem = await this.read(orderId, orderId);
+      const r = this.own(orderId), a = unresolvedOf(r)[0], now = this.now();
+      if (problem || !a || stepOf(r, now) !== 'pay') return { problem };
+      return { hash: a.hash, until: Math.min(now + SHOW_S, a.expiresAt, r.request?.expiresAt ?? Infinity) };
+    }));
+  }
+
+  /** `held`: an order whose lock the caller has already. */
+  private async read(about: string, held: string): Promise<string> {
+    const account = this.d.account(), at = this.now();
+    if (!account) return 'Sign in with your phone to read the shop’s answer.';
+    const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
+    if (!mine.length) return '';
+    const inbox = await this.myInbox(account.pubkey);
+    const listProblem = buyerInboxProblem(inbox) || (this.listSaved(account.pubkey) ? '' : 'This TV couldn’t save which relays your inbox is on, so it can’t be sure to read them all. Free some space on the TV, then check again.');
+    if (inbox.state !== 'ok') { this.ownInbox = null; return listProblem; }
+    const reader = this.readerFor(account.pubkey), oldest = Math.min(...mine.map((r) => r.createdAt));
+    const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: oldest });
+    this.rest();
+    // Somebody else's turn by now? Then this is none of their business.
+    if (this.d.account()?.pubkey !== account.pubkey) return '';
+    let problem = result.phoneSilent ? 'Your phone did not answer, so there may be more to read.'
+      : result.phoneRefused ? 'Your phone wouldn’t open some messages, so there may be more to read.'
+      : result.missing.length ? `Couldn’t read all of your inbox: no full answer from ${relayNames(result.missing)}. Try again in a moment. If it stays that way, remove it from your message relays in your Nostr app.`
+      : result.left ? `There are ${result.left} more messages in your inbox to look through. Check again to go on.`
+      : result.cut ? 'Your inbox holds more messages than this TV can look through, so an older answer may be missing. Your Nostr app shows them all.' : listProblem;
+    // Whatever wasn't read may say "cancelled", so an invoice is only fetched after a complete reading.
+    const all = !problem, unnoted = new Set(this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey).map((r) => r.orderId));
+    if (!all) this.ownInbox = null; // the list may have changed: looked up again next time
+    for (const { orderId } of mine) {
+      const job = async () => {
+        this.take(orderId, reader.about(this.own(orderId), this.now()));
+        unnoted.delete(orderId);
+        if (all) await this.offer(orderId);
+      };
+      await (orderId === held ? job() : this.locked(orderId, job)).catch((e: unknown) => { problem ||= messageOf(e); });
+    }
+    reader.tidy(unnoted);
     this.d.onChange?.();
+    return problem;
   }
 
   /**
@@ -567,19 +564,24 @@ export class Orders {
       const before = find();
       if (!before) throw new Error('There is no such invoice on this order.');
       if (before.expiresAt > this.now()) throw new Error('That invoice can still be paid. Wait until it has run out.');
-      await this.poll(orderId, [before]);
-      const a = find()!;
-      if (a.settledAt && !before.settledAt) throw new Error('The payment provider has just said that it was paid. Look in your wallet again.');
-      if (a.provenAt) return '';
+      if (before.provenAt) return '';
       const r = this.own(orderId), queued = r.outbox.some((o) => o.what === 'paid' && o.to === 'shop' && o.hash === hash);
       // "I've paid" was sent, or a relay may have taken it without our knowing: then the shop is owed a correction.
-      const owed = queued || a.notice === 'sent';
-      // Taken back first, in one write: whatever the phone says next, "I've paid" never goes out again.
+      const owed = queued || before.notice === 'sent';
+      // Taken back first, in one write: whatever happens next, also a restart, "I've paid" never goes out again.
       this.update(orderId, {
         problem: undefined,
-        attempts: r.attempts.map((x) => (x === a ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true as const, ...(owed ? { correction: 'pending' as const } : {}) } : x)),
+        attempts: r.attempts.map((x) => (x.hash === hash ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true as const, ...(owed ? { correction: 'pending' as const } : {}) } : x)),
         outbox: r.outbox.filter((o) => o.what !== 'paid' || o.hash !== hash || (o.to === 'me' && !queued)),
       });
+      // Then the provider has the last word.
+      await this.poll(orderId, [before]);
+      const a = find()!;
+      if (a.provenAt) return '';
+      if (a.settledAt && !before.settledAt) {
+        this.patchAttempt(orderId, hash, { correction: undefined });
+        throw new Error('The payment provider has just said that it was paid. Look in your wallet again.');
+      }
       if (!owed) return '';
       return this.tellAboutPayments(orderId).catch((e: unknown) => `${messageOf(e)} The shop still has to hear that you didn’t pay: this TV asks your phone again later, or press “Send again now”.`);
     });
@@ -671,7 +673,9 @@ export class Orders {
 
   /** Proven, with the receipt owed, in one write: whatever happens next, the shop will get it. */
   private settle(orderId: string, hash: string, preimage: string): void {
-    if (this.own(orderId).attempts.find((a) => a.hash === hash)?.provenAt) return;
-    this.patchAttempt(orderId, hash, { provenAt: Math.floor(this.now()), preimage, receipt: 'pending', notice: undefined, notPaid: undefined }, { problem: undefined });
+    const r = this.own(orderId);
+    if (r.attempts.find((a) => a.hash === hash)?.provenAt) return;
+    // Paid after all: whatever said otherwise isn't sent any more.
+    this.patchAttempt(orderId, hash, { provenAt: Math.floor(this.now()), preimage, receipt: 'pending', notice: undefined, notPaid: undefined, correction: undefined }, { problem: undefined, outbox: r.outbox.filter((o) => o.what !== 'unpaid' || o.hash !== hash) });
   }
 }
