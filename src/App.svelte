@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { app, shortKey } from './lib/app.svelte';
   import type { Tab } from './lib/nav/router.svelte';
-  import { focusEl, focusables, focusInitial, moveFocus, preferred, topScope } from './lib/nav/focus';
+  import { bringBack, focusEl, focusables, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
   import PairDialog from './components/PairDialog.svelte';
@@ -55,10 +55,16 @@
     const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
     const target = byKey ?? preferred(list);
     if (!target) return;
-    if (target !== active) focusEl(target);
+    if (target !== active) focusEl(target, true);
     pending.placed = target;
     if (byKey) pending = null;
   }
+
+  // A new page starts at its top. (The scrolling element outlives the page inside it.)
+  $effect(() => {
+    void screen;
+    if (content) scrollPane(content, 0, true);
+  });
 
   // After every navigation, put focus somewhere sensible (restored if we came back).
   $effect(() => {
@@ -97,6 +103,8 @@
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     pending = null;
     if (moveFocus(e.key)) { e.preventDefault(); return; }
+    // OK never presses something that has been scrolled out of sight: it shows it first.
+    if ((e.key === 'Enter' || e.key === ' ') && bringBack()) { e.preventDefault(); return; }
     if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Backspace') {
       e.preventDefault();
       app.router.back();

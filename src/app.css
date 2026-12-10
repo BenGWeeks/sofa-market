@@ -73,7 +73,7 @@ p { margin: 0; }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: none; text-align: inherit; }
 
 /* Anything the remote can land on. */
-[data-focusable] { outline: none; scroll-margin: 4rem 5rem; transition: transform 140ms ease, background-color 140ms ease, box-shadow 140ms ease; }
+[data-focusable] { outline: none; transition: transform 140ms ease, background-color 140ms ease, box-shadow 140ms ease; }
 [data-focusable]:focus { outline: 0.3rem solid var(--accent); outline-offset: 0.3rem; box-shadow: var(--glow); }
 
 .btn {

@@ -126,7 +126,7 @@
   .info h1 { font-size: 2.8rem; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .big { font-size: 3rem; }
   .summary { font-size: 1.8rem; }
-  .desc { white-space: pre-line; max-height: 30rem; overflow: hidden; }
+  .desc { white-space: pre-line; overflow-wrap: anywhere; }
   .specs { display: grid; grid-template-columns: auto 1fr; gap: 0.6rem 2rem; margin: 0; }
   dt { color: var(--muted); }
   dd { margin: 0; }
