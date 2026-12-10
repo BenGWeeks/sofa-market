@@ -80,11 +80,16 @@ alike, the row stays empty, in its place.
   phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
 - **It stays on this TV**, in the browser's IndexedDB (database `sofa-market`, key `looked-at`), with
   "Not interested": at most 200 of each, for 90 days. Not in localStorage, so however much was looked at,
-  it never takes the room last time's shelf, the filters, saved shops or shop names need. A copy an
-  earlier version left in localStorage is moved there, and deleted from localStorage only once IndexedDB
-  has it. Home never waits for it: it is read alongside, and "Recently viewed" fills its place when it
-  comes. If IndexedDB doesn't answer within 1.5 s, what you look at is kept for that run only. "Clear
-  viewing history" says it is done only once IndexedDB and the model's helper both have it so. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
+  it never takes the room last time's shelf, the filters, saved shops or shop names need. (Only
+  development builds ever kept it in localStorage; anything they left there is deleted unread.) Home never
+  waits for it: it is read alongside, and "Recently viewed" fills its place when it comes. Suggestions are
+  worked out only once it has been read (so a saved "off" is known) and only while Home is showing;
+  leaving Home stops them. If IndexedDB doesn't answer within 1.5 s, what you look at is kept for that
+  session only, and Settings says so. "Clear viewing history" says it is done only once IndexedDB and the
+  model's helper both have it so.
+- **Focus never goes into these rows by itself.** When a page opens, comes back, or loses the card it
+  was on, focus goes to something everybody's Home has, never to a card about you: you reach these rows
+  only by pressing towards them. So one OK does the same whatever was looked at. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
   and shops this TV opens, as they must to answer, but nothing is asked of them because of what you looked
   at earlier. So "Recently viewed" has only what is among the listings Home reads for everybody: something
   older shows again once you open it.
@@ -96,7 +101,8 @@ alike, the row stays empty, in its place.
 - **Suggestions** are worked out from the newest 500 of the listings Home read for everybody, the same
   whatever was looked at; only what you looked at among those counts. Nothing else about you reaches
   the model.
-- **You decide:** "Not interested" under each card, and in Settings "Suggestions: on/off" (off means nothing
+- **You decide:** "Not interested" under each card, and in Settings (once what is kept has been read;
+  until then both say "Loading…") "Suggestions: on/off" (off means nothing
   is recorded, and "Recently viewed" goes too) and "Clear viewing history". Clearing also deletes the
   listings kept for next time and everything the model worked out, and says so if that couldn't be done.
   Anything worked out from before the clear is thrown away. After an update from an earlier version,

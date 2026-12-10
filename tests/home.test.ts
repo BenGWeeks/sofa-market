@@ -857,6 +857,48 @@ describe('suggestions', () => {
     expect(suggested()).toBeUndefined();
   });
 
+  /** Three things looked at, as kept on this TV. */
+  const three = (on = true) => ({ on, refused: [], looks: [1, 2, 3].map((i) => { const e = events.find((x) => x.tags[0]![1] === `food ${i}`)!; return { address: `30402:${e.pubkey}:food ${i}`, id: e.id, title: `food ${i}`, text: `food ${i}. Food & Drink`, at: Date.now() - i * 1000, how: 2 }; }) });
+  const idb = () => indexedDB as unknown as { delay: number };
+  afterEach(() => { idb().delay = 0; });
+
+  it('aren’t worked out before it is known whether they are wanted, nor once Home is left', async () => {
+    // Saved as off, and slow to read: nothing is worked out meanwhile, nor after.
+    remembered(three(false)); idb().delay = 800; server();
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000); suggested(); await pass(5000);
+    expect([asked, suggested()]).toEqual([0, undefined]);
+    // On, and slow to read; Home is left before it comes: nothing until Home is back.
+    remembered(three()); server();
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(9000);
+    expect(asked).toBe(0);
+    app.router.tabTo({ name: 'home' }); await pass(9000); suggested(); await pass(5000);
+    expect(asked).toBeGreaterThan(0);
+  });
+
+  it('can’t be switched or cleared in Settings until it is known what is kept, and says when it is for this session only', async () => {
+    remembered(three()); idb().delay = 800; server();
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(100);
+    const button = (key: string) => document.querySelector<HTMLButtonElement>(`[data-key="${key}"]`)!;
+    expect([button('suggestions').disabled, button('clear-looks').disabled, button('clear-looks').textContent]).toEqual([true, true, 'Loading…']);
+    await pass(1000);
+    expect([button('suggestions').disabled, button('suggestions').textContent]).toEqual([false, 'Suggestions: on']);
+    // A store that doesn't answer: for this session only, and nothing is cleared from it.
+    idb().delay = 60_000;
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(2000);
+    expect(button('suggestions').textContent).toBe('Suggestions: on (this session only)');
+    expect(document.querySelector('.warn')!.textContent).toMatch(/lasts for this session only/);
+    click('clear-looks'); await pass(300);
+    [...document.querySelector('[role="dialog"]')!.querySelectorAll('button')].find((b) => b.textContent === 'Clear it')!.click();
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    await pass(300);
+    expect(app.toasts.map((t) => t.text)).toEqual(['This TV’s storage isn’t available right now, so nothing was cleared from it.']);
+    expect(localStorage.getItem('fake-idb:sofa-market:kv:looked-at')).toMatch(/food 3/);
+  });
+
   it('says so when what was looked at couldn’t be cleared from this TV’s storage', async () => {
     server();
     await start({ [PLEB]: { after: 10, events } });

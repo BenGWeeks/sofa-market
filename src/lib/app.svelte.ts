@@ -197,11 +197,15 @@ export class AppState {
    * When it comes, the rows about the viewer fill their places, and nothing else changes.
    */
   async remember(): Promise<void> {
-    this.looks = new Looks(await openHistory());
+    const store = await openHistory();
+    this.looks = new Looks(store);
+    this.looksStore = store.kept ? 'kept' : 'session';
     this.looksTick++;
     const visit = this.#visit;
-    if (visit) { visit.recall(); void this.suggest(visit); }
+    if (visit && !visit.leftAt) { visit.recall(); void this.suggest(visit); }
   }
+  /** Where what was looked at is kept: not read yet, on this TV, or (its storage unavailable) for this session only. */
+  looksStore = $state<'loading' | 'kept' | 'session'>('loading');
   /** Bumped when that, or the setting, changes. */
   looksTick = $state(0);
   get remembering(): boolean { void this.looksTick; return this.looks.on; }
@@ -215,6 +219,8 @@ export class AppState {
 
   /** Work out the row for this visit, if it has none yet. Home is usable all along. */
   async suggest(visit: Visit): Promise<void> {
+    // Only on Home, and only once whether suggestions are wanted is known.
+    if (this.looksStore === 'loading' || visit.leftAt) return;
     if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops)) return;
     this.#stopSuggesting();
     const mine = this.#suggesting = { visit, stop: new AbortController() }, { signal } = mine.stop;
@@ -233,13 +239,15 @@ export class AppState {
   looked(p: Product, ms: number): void { this.looks.looked(p, ms); this.looksTick++; }
   isRefused(p: Product): boolean { void this.looksTick; return this.looks.refused.some((r) => r.address === p.address); }
   toggleRefused(p: Product): void { if (this.isRefused(p)) this.looks.unrefuse(p.address); else this.looks.refuse(p); this.looksTick++; }
-  setSuggestions(on: boolean): void { this.looks.set(on); this.looksTick++; this.#forgetSuggested(); }
+  setSuggestions(on: boolean): void { if (this.looksStore === 'loading') return; this.looks.set(on); this.looksTick++; this.#forgetSuggested(); }
   /** Also what was worked out from it, and last time's shelf, which is made anew from what is read next. */
   async clearLooks(): Promise<void> {
-    const kept = this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
+    if (this.looksStore === 'loading') return;
+    const session = this.looksStore === 'session', kept = this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
     // Said only once both are done: the history's own store, and what the model worked out from it.
     const [gone, forgotten] = await Promise.all([kept, this.#suggester.forget()]);
-    if (!gone) this.toast('Viewing history couldn’t be cleared from this TV’s storage. Try again.', 'error');
+    if (session) this.toast('This TV’s storage isn’t available right now, so nothing was cleared from it.', 'error');
+    else if (!gone) this.toast('Viewing history couldn’t be cleared from this TV’s storage. Try again.', 'error');
     else if (!forgotten) this.toast('Viewing history cleared, but what was worked out from it couldn’t be deleted. Try again.', 'error');
     else this.toast('Viewing history cleared.');
   }
