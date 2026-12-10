@@ -307,9 +307,14 @@ invoice again leaves it. The old invoice still has to be done with before the ne
 **The shop's latest word.** A code shows, and an invoice is fetched, only if your inbox was read completely in the
 last 75 seconds: a full answer from **every** relay on your list, with no message left unopened. So never straight
 after a restart. While a code is on screen the inbox is read again every 30 seconds, and the code goes away at
-once if the shop cancelled or asks for something else, or if anything couldn't be read. A cancellation counts
-even when the rest couldn't be read. The screen says when the inbox was last read, and which relay didn't answer.
+once if the shop cancelled or asks for something else, or if anything couldn't be read. A cancellation or a new
+request takes the code away as soon as it is read, even while the order is busy with something else, and the code
+only comes back once it has been taken in. A cancellation counts even when the rest couldn't be read. The screen
+says when the inbox was last read, and which relay didn't answer. A relay that ends a page with messages all from
+the same second counts as not read to the end, as this TV can't know how many more that second holds.
 If that relay is gone for good, take it off your message relays in your Nostr app: until then no code shows.
+The newest inbox list this TV has seen is kept, also through a restart, and only a newer list takes a relay off
+it: an older one that a relay still has, or none at all, changes nothing.
 
 **Known limit:** anybody who knows your public key can put a message in your inbox that your phone can't open. It
 might be a cancellation, so no code shows for as long as it is there. The screen says that your phone wouldn't open
@@ -326,9 +331,12 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 
 - **Fresh at checkout.** The listing, stock, shipping option and exchange rate are read again, when checkout opens
   and when you place the order. Every marketplace's relay has to answer about the listing and the delivery price,
+  and about deletions of the delivery options, by address and by event,
   or there is no order: the one that is silent may be the only one that knows of a change. An
   exchange rate older than ten minutes is refused, and so is a shipping option that doesn't clearly cover the
-  country.
+  country. If a delivery option or its collection runs out while your phone is asked, the order isn't saved or sent.
+- **What you confirmed is what is sent.** Your details are copied when you press "Place order", and can't be
+  changed until it has gone through or failed. If they differ from what you confirmed, nothing is sent.
 - **The price of delivery** is the shipping option's own price, plus what the listing adds for that option. It is
   taken from the newest version the relays have, unless the shop has deleted it or it has run out. A price or extra
   cost that isn't a plain number is refused, not read as nothing. Only one that was left out is nothing.
@@ -342,7 +350,8 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 - **One order, once.** It is saved as "sending" before anything leaves, so a timeout or a restart
   carries on with the same order instead of making a second one. The same filled cart can't be ordered
   twice. While an order is being placed with a shop, "Buy from the shop" shows that one. Afterwards only the cart
-  that was ordered is emptied: if you changed it meanwhile, it stays.
+  that was ordered is emptied: if you changed it meanwhile, it stays. Somebody else who signs in meanwhile and
+  tries the same shop is only asked to try again in a moment.
 - **One window.** Only one window of the app reads, shows or changes the cart, the checkout, orders and payments. Any
   other says "Sofa Market is already open" there.
 - **Each account has its own live orders.** Signing out, or in with another key, hides them, stops their messages,
@@ -351,7 +360,8 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 - **Shared by everybody who uses this TV:** the cart, favourite shops, and practice orders made without signing in.
 - **Never stuck with an invoice.** You can enter a proof of payment for any invoice of an order at any time, also
   after "I didn't pay it", and write to the shop from any live order. If you take "I've paid" back, that message
-  isn't sent any more, and if it may have gone the shop is told that it was wrong.
+  is dropped at once and never sent. If it may have gone, the shop is owed a correction: it is sent when your
+  phone approves it, tried again if it doesn't, and no other invoice is shown until it has been.
 - **Cancel** before paying sends the shop a `cancelled` status. A cancellation stays on screen whatever
   shipping message comes later.
 - **Orders from an older version** of this code show as "Needs checking" if they were live: it didn't keep

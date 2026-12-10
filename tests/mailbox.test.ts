@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { createRumor, giftWrap, unwrap } from '../src/lib/nostr/giftwrap';
 import { believable, makeMailbox } from '../src/lib/nostr/mailbox';
-import { findInbox, inboxRelays } from '../src/lib/nostr/inbox';
+import { findInbox, inboxRelays, urlsOf } from '../src/lib/nostr/inbox';
 import { OrderingOffError } from '../src/lib/ordering';
 import { MERCHANT, MERCHANT_SK, fakeSigner, signed } from './helpers/fakes';
 import { conversationKey, open44, openIndependently, schnorrOk } from './helpers/independent';
@@ -68,10 +68,10 @@ describe('asking relays', () => {
     expect(await findInbox(box(), [A, B, C], MERCHANT)).toEqual({ state: 'none' });
     expect(await findInbox(box(), [A, C, 'wss://elsewhere.example'], MERCHANT)).toEqual({ state: 'unreadable' });
     a.events.push(list);
-    expect(await findInbox(box(), [A, B, C], MERCHANT)).toEqual({ state: 'ok', relays: ['wss://inbox.example'], unread: [] });
+    expect(await findInbox(box(), [A, B, C], MERCHANT)).toMatchObject({ state: 'ok', relays: ['wss://inbox.example'], unread: [], list: { id: list.id, at: list.created_at, urls: ['wss://inbox.example'] } });
     // What else is in the list is named, not passed over: the shop may write there too.
     const mixed = signed(MERCHANT_SK, 10050, ['wss://inbox.example/', 'ws://plain.example', 'wss://192.168.1.5', 'WSS://Inbox.example', 'not a relay', ...Array.from({ length: 6 }, (_, i) => `wss://r${i}.example`)].map((r) => ['relay', r]));
-    expect(inboxRelays(mixed)).toEqual({ relays: ['wss://inbox.example', ...Array.from({ length: 5 }, (_, i) => `wss://r${i}.example`)], unread: ['ws://plain.example', 'wss://192.168.1.5', 'wss://r5.example'] });
+    expect(inboxRelays(urlsOf(mixed))).toEqual({ relays: ['wss://inbox.example', ...Array.from({ length: 5 }, (_, i) => `wss://r${i}.example`)], unread: ['ws://plain.example', 'wss://192.168.1.5', 'wss://r5.example'] });
   });
 
   it('doesn’t wait long for one silent relay, and doesn’t count it as an answer', async () => {
@@ -87,8 +87,8 @@ describe('asking relays', () => {
   });
 
   it('reads a long inbox to the end, page by page, and says when it had to stop', async () => {
-    const a = await net.relay(A, { page: 3 });
-    // Ten messages, four of them in the same second: more than fit in one page with their neighbours.
+    const a = await net.relay(A, { page: 4 });
+    // Ten messages, three of them in the same second: more than fit in one page with their neighbours.
     const times = [50, 40, 40, 40, 30, 20, 20, 10, 9, 8];
     a.events.push(...times.map((at, i) => signed(generateSecretKey(), 1059, [['p', buyer.pubkey]], String(i), at)));
     const filter = [{ kinds: [1059], '#p': [buyer.pubkey] }], login = (t: Parameters<typeof buyer.signEvent>[0]) => buyer.signEvent(t);
@@ -96,12 +96,16 @@ describe('asking relays', () => {
     expect(r.events.map((e) => e.content).sort()).toEqual(times.map((_, i) => String(i)));
     expect(r.cut).toBe(false);
     expect((await box({ maxEvents: 5 }).ownInbox().read([A], filter, login))).toMatchObject({ cut: true, events: { length: 5 } });
-    expect((await box().ask([A], filter)).events).toHaveLength(3); // only your own inbox is worth that
+    expect((await box().ask([A], filter)).events).toHaveLength(4); // one page: only your own inbox is worth that
   });
 
   it('says so when one second holds more messages than a page: the rest of them is out of reach', async () => {
     const a = await net.relay(A, { page: 5 }), at = (n: number, t: number) => a.events.push(...Array.from({ length: n }, () => signed(generateSecretKey(), 1059, [['p', buyer.pubkey]], '', t)));
-    const read = () => box({ smallestPage: 5 }).ownInbox().read([A], [{ kinds: [1059], '#p': [buyer.pubkey] }], null);
+    const read = () => box().ownInbox().read([A], [{ kinds: [1059], '#p': [buyer.pubkey] }], null);
+    // As this TV is built: it doesn't know the relay's page size.
+    at(6, 40);
+    expect(await read()).toMatchObject({ cut: true, events: { length: 5 } });
+    a.events.length = 0;
     at(5, 40); at(3, 30);
     expect(await read()).toMatchObject({ cut: true });
     a.events.splice(0, 1); // one that fits
@@ -111,6 +115,9 @@ describe('asking relays', () => {
     a.events.length = 0;
     at(3, 40); at(6, 30);
     expect(await read()).toMatchObject({ cut: false, events: { length: 9 } });
+    a.events.length = 0;
+    at(1, 30);
+    expect(await read()).toMatchObject({ cut: false, events: { length: 1 } });
   });
 
   it('drops forged events', async () => {

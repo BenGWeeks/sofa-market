@@ -217,6 +217,29 @@ describe('"Buy from the shop" pressed again while the order is being placed', ()
     expect(app.cart.revision(MERCHANT)).toBe(rev);
   });
 
+  it('sends what was confirmed: the details can’t be changed meanwhile, and a change made anyway isn’t sent', async () => {
+    await slowCheckout();
+    const change = button('change') as HTMLButtonElement;
+    expect(change.disabled).toBe(true);
+    // As if the remote pressed it all the same.
+    change.disabled = false;
+    await press('change');
+    await until(() => expect(button('f-email')).toBeTruthy());
+    await press('f-email');
+    const typed = dialog();
+    if (typed?.kind !== 'keyboard') throw new Error('no keyboard');
+    await app.router.closeDialog();
+    await typed.onSubmit('other@mail.example');
+    await settle();
+    expect(page()).toMatch(/other@mail\.example/);
+    approve();
+    await until(() => expect(orders()).toHaveLength(1));
+    await pass(2000);
+    const sent = await atTheShop();
+    expect(sent.map((m) => m.rumor.kind)).toEqual([16]);
+    expect(sent[0]!.rumor.tags.filter((t) => t[0] === 'email')).toEqual([['email', 'buyer@mail.example']]);
+  });
+
   it('what was added to the cart meanwhile is still there afterwards', async () => {
     await slowCheckout();
     app.router.push({ name: 'product', address: PEN });

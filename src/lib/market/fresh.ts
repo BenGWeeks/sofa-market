@@ -9,7 +9,7 @@
 import type { NostrEvent } from 'nostr-tools/core';
 import { expiryOf } from '../nostr/giftwrap';
 import { inboxFrom, SHOP_INBOX_PROBLEM } from '../nostr/inbox';
-import { believable, type Mailbox } from '../nostr/mailbox';
+import { believable, type Answers, type Mailbox } from '../nostr/mailbox';
 import { parseRelays } from '../nostr/relays';
 import { Cart, MAX_QTY, type CartLine } from './cart';
 import type { Checked } from './catalog';
@@ -37,6 +37,8 @@ export interface Checkup {
   route: Route;
   /** The shop's inbox relays (kind 10050); empty if there is a blocker about them. */
   inbox: string[];
+  /** When a listing (by address) or a shipping option (by coordinate) runs out, if it says. Checked again right before an order is saved. */
+  expiry: Map<string, number>;
 }
 
 export interface FreshDeps {
@@ -119,7 +121,8 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
 
   // --- what is for sale ---
   const lines: CartLine[] = [], unclear: string[] = [];
-  const refs = new Map<string, ShippingRef[]>(), unreadable = new Set<string>();
+  const refs = new Map<string, ShippingRef[]>(), unreadable = new Set<string>(), expiry = new Map<string, number>();
+  const ends = (key: string, at: number | null | undefined) => { if (at) expiry.set(key, Math.min(at, expiry.get(key) ?? Infinity)); };
   for (const [i, line] of cart.entries()) {
     const ev = newest.get(line.address), now = forSale[i]!;
     // One marketplace that didn't answer may be the only one that knows it was changed, sold or taken down.
@@ -136,6 +139,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
     if (quantity < line.quantity) changes.push(`“${p.title}”: only ${quantity} left.`);
     if (p.price.amount !== line.price.amount || p.price.currency !== line.price.currency) changes.push(`“${p.title}” now costs ${formatListed(p.price)} (it was ${formatListed(line.price)}).`);
     refs.set(line.address, p.shipping);
+    ends(line.address, expiryOf(ev));
     // Left out, there is no extra cost. Written in a way we can't read, there is one we don't know.
     for (const [, coord, extra] of ev.tags.filter((t) => t[0] === 'shipping_option')) if (extra && !isAmount(extra)) unreadable.add(coord!);
     const format = formatOf(ev);
@@ -147,18 +151,22 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
 
   // --- how to get it there: direct options, and those of the collections a listing points at ---
   const coords = [...new Set([...refs.values()].flat().map((r) => r.coord))].map(parseAddress).filter((a): a is NonNullable<typeof a> => !!a);
-  const at = deps.now?.() ?? Date.now() / 1000;
+  const complete = (a: Answers | null) => !a || (believable(a) && !a.cut && deps.marketRelays.every((url) => a.answered.includes(url)));
   const byCoord = async (kind: number, list: { pubkey: string; d: string }[]) => {
     if (!list.length) return null;
     const authors = [...new Set(list.map((c) => c.pubkey))];
     const answers = await mailbox.ask(relays, [
       { kinds: [kind], authors, '#d': [...new Set(list.map((c) => c.d))] },
       { kinds: [KIND.DELETION], authors, '#a': list.map((c) => `${kind}:${c.pubkey}:${c.d}`) },
-      { kinds: [KIND.DELETION], authors, limit: 500 },
     ], deps.marketRelays);
+    const latest = newestByAddress(answers.events.filter((e) => e.kind === kind));
+    // A deletion may name only the event's id.
+    const byId = latest.size ? await mailbox.ask(relays, [{ kinds: [KIND.DELETION], authors, '#e': [...latest.values()].map((e) => e.id) }], deps.marketRelays) : null;
+    const deletions = [...answers.events, ...(byId?.events ?? [])], at = deps.now?.() ?? Date.now() / 1000;
     // The newest of each, unless that one was taken back or has run out. An older one doesn't count again.
-    const newest = [...newestByAddress(answers.events.filter((e) => e.kind === kind))].filter(([, ev]) => (expiryOf(ev) ?? Infinity) > at && !deleted(ev, answers.events));
-    return { newest: new Map(newest), sure: believable(answers) && !answers.cut && deps.marketRelays.every((url) => answers.answered.includes(url)) };
+    const newest = [...latest].filter(([, ev]) => (expiryOf(ev) ?? Infinity) > at && !deleted(ev, deletions));
+    for (const [address, ev] of newest) ends(address, expiryOf(ev));
+    return { newest: new Map(newest), sure: complete(answers) && complete(byId) };
   };
   const collections = await byCoord(KIND.COLLECTION, coords.filter((c) => c.kind === KIND.COLLECTION));
   const inCollection = new Map([...(collections?.newest ?? [])].map(([a, ev]) => [a, ev.tags.filter((t) => t[0] === 'shipping_option' && /^30406:[0-9a-f]{64}:.+/.test(t[1] ?? '')).map((t) => t[1]!)]));
@@ -170,6 +178,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
       if (merged.has(c)) continue;
       merged.set(c, r.extraCost);
       if (unreadable.has(r.coord)) unreadable.add(c);
+      ends(c, expiry.get(r.coord)); // the collection that names it may run out first
     }
     line.shipping = [...merged].map(([coord, extraCost]) => ({ coord, extraCost }));
   }
@@ -211,7 +220,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   const route = routeFor(preferences);
   if (route.kind === 'unsupported') notFrom(route.reason);
 
-  return { lines, changes, blockers, shopCant, unstated: unclear[0] ?? '', options, shopName: (profile ? parseProfile(profile)?.name : '') || '', preferences, route, inbox: inbox.state === 'ok' ? inbox.relays : [] };
+  return { lines, changes, blockers, shopCant, unstated: unclear[0] ?? '', options, shopName: (profile ? parseProfile(profile)?.name : '') || '', preferences, route, inbox: inbox.state === 'ok' ? inbox.relays : [], expiry };
 }
 
 /** Just the shop's payment wishes, read again right before paying its lightning address. */

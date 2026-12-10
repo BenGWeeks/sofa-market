@@ -11,21 +11,25 @@ import { parseRelays } from './relays';
 
 export const DM_RELAYS_KIND = 10050;
 
+/** One kind 10050 list, as signed: which one it is, when it was made, and every relay it names. */
+export interface KnownList { id: string; at: number; urls: string[] }
+
 export type Inbox =
   /** `unread`: in the list as well, but not for this TV (no wss://, not a public host, or one too many). */
-  | { state: 'ok'; relays: string[]; unread: string[] }
+  | { state: 'ok'; relays: string[]; unread: string[]; list?: KnownList }
   /** Enough relays answered, and none has a list. */
   | { state: 'none' }
-  /** There is a list, but nothing in it that this TV can use (wss:// on a public host). */
-  | { state: 'unusable' }
+  /** There is a list, but nothing in it that this TV can use (wss:// on a public host). `unread`: what it names. */
+  | { state: 'unusable'; unread: string[]; list?: KnownList }
   /** Too few relays answered to know. */
   | { state: 'unreadable' };
 
 /** NIP-17 suggests 1-3 relays; a few more are fine, hundreds are not. */
 export const MAX_INBOX_RELAYS = 6;
 
-export function inboxRelays(list: NostrEvent): { relays: string[]; unread: string[] } {
-  const urls = list.tags.filter((t) => t[0] === 'relay' && typeof t[1] === 'string').map((t) => t[1]!);
+export const urlsOf = (list: NostrEvent): string[] => list.tags.filter((t) => t[0] === 'relay' && typeof t[1] === 'string').map((t) => t[1]!);
+
+export function inboxRelays(urls: string[]): { relays: string[]; unread: string[] } {
   const relays = parseRelays(urls, 50).filter((u) => isPublicHost(new URL(u).hostname)).slice(0, MAX_INBOX_RELAYS);
   const named = urls.map((u) => parseRelays([u])[0] ?? u.trim()).filter((u) => /^wss?:\/\/./i.test(u));
   return { relays, unread: [...new Set(named)].filter((u) => !relays.includes(u)) };
@@ -35,9 +39,24 @@ export function inboxRelays(list: NostrEvent): { relays: string[]; unread: strin
 export function inboxFrom(answers: Answers, pubkey: string): Inbox {
   const list = answers.events.filter((e) => e.kind === DM_RELAYS_KIND && e.pubkey === pubkey).sort((a, b) => b.created_at - a.created_at)[0];
   if (!list) return { state: believable(answers) ? 'none' : 'unreadable' };
-  const { relays, unread } = inboxRelays(list);
-  return relays.length ? { state: 'ok', relays, unread } : { state: 'unusable' };
+  return inboxOf({ id: list.id, at: list.created_at, urls: urlsOf(list) });
 }
+
+export function inboxOf(list: KnownList): Inbox {
+  const { relays, unread } = inboxRelays(list.urls);
+  return relays.length ? { state: 'ok', relays, unread, list } : { state: 'unusable', unread, list };
+}
+
+/** The newest inbox list of a buyer's seen on this TV, so that an older one a relay still has can't take a relay off it. */
+export interface ListStore { load(buyer: string): unknown; save(buyer: string, list: KnownList): void }
+export const localListStore = (key = 'sofa-market:inbox-list'): ListStore => ({
+  load: (buyer) => { try { return JSON.parse(localStorage.getItem(`${key}:${buyer}`) ?? 'null'); } catch { return null; } },
+  save: (buyer, list) => { try { localStorage.setItem(`${key}:${buyer}`, JSON.stringify(list)); } catch { /* then it is only kept until the TV restarts */ } },
+});
+export const isKnownList = (v: unknown): v is KnownList => {
+  const l = v as KnownList;
+  return !!l && typeof l.id === 'string' && typeof l.at === 'number' && Array.isArray(l.urls) && l.urls.every((u) => typeof u === 'string');
+};
 
 export async function findInbox(mailbox: Mailbox, lookupRelays: string[], pubkey: string): Promise<Inbox> {
   return inboxFrom(await mailbox.ask(lookupRelays, [{ kinds: [DM_RELAYS_KIND], authors: [pubkey] }]), pubkey);
@@ -60,5 +79,6 @@ export const relayNames = (urls: string[]): string => {
   return names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
 };
 /** Why this TV can't count on reading everything the shop sends the buyer, or ''. */
-export const buyerInboxProblem = (i: Inbox): string => (i.state !== 'ok' ? BUYER_INBOX_PROBLEM[i.state]
+export const buyerInboxProblem = (i: Inbox): string => (i.state === 'unusable' && i.unread.length ? `Your message inbox list names only ${relayNames(i.unread)}, which this TV can’t read, so it couldn’t read the shop’s answer. Add a relay that starts with wss:// in your Nostr app first.`
+  : i.state !== 'ok' ? BUYER_INBOX_PROBLEM[i.state]
   : i.unread.length ? `Your message inbox list names ${relayNames(i.unread)}, which this TV can’t read, so it could miss what the shop says. Remove it from the list in your Nostr app first.` : '');

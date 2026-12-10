@@ -220,7 +220,10 @@
     });
   }
 
-  async function send(d: OrderDraft, same = app.samePerson()) {
+  /** Exactly what the buyer confirmed, apart from the screen: editing it, or leaving, changes nothing that is sent. */
+  const frozen = (): OrderForm => ({ ...form, delivery: { ...form.delivery } });
+
+  async function send(d: OrderDraft, confirmed: OrderForm, same = app.samePerson()) {
     if (!same()) return;
     busy = true;
     const rev = app.cart.revision(merchant);
@@ -232,7 +235,7 @@
       return true;
     };
     try {
-      const r = await app.orders.place(form, d, cart, orHere);
+      const r = await app.orders.place(confirmed, d, cart, orHere);
       // It is spent, whoever is here now. What was changed in it meanwhile stays.
       const kept = r.state === 'placed' && !app.cart.clearOrdered(merchant, rev);
       if (r.state === 'placed') app.cartChanged();
@@ -261,16 +264,16 @@
 
   function place() {
     if (!('ok' in draft)) return;
-    const d = draft.ok;
+    const d = draft.ok, confirmed = frozen();
     const same = app.samePerson();
     if (app.mode === 'live') {
       if (!app.signer) { app.router.openDialog({ kind: 'pair' }); return; }
       app.router.openDialog({
         kind: 'confirm', danger: true, title: 'Place a real order?',
         body: `This sends a real order for ${app.satsWithFiat(d.totalSats)} straight to the shop. Your phone will ask you to approve it, up to four times.\nYou pay later, with your phone wallet. The TV never pays anything itself.`,
-        confirmLabel: 'Place real order', onConfirm: () => send(d, same),
+        confirmLabel: 'Place real order', onConfirm: () => send(d, confirmed, same),
       });
-    } else void send(d);
+    } else void send(d, confirmed);
   }
 </script>
 
@@ -422,7 +425,7 @@
       <aside class="stack">
         <button class="btn primary" data-focusable data-autofocus data-key="place" disabled={busy} onclick={place}>{busy ? (app.mode === 'live' ? 'Approve it on your phone…' : 'Checking…') : app.mode === 'live' ? 'Place order' : 'Place order (dry run)'}</button>
         <button class="btn" data-focusable data-key="message" onclick={() => showMessage(d)}>Show the message</button>
-        <button class="btn" data-focusable data-key="change" onclick={() => (step = 'details')}>Change details</button>
+        <button class="btn" data-focusable data-key="change" disabled={busy} onclick={() => (step = 'details')}>Change details</button>
         {#if app.mode === 'live' && !app.userPubkey}<p class="warn">Sign in with your phone to place a live order.</p>{/if}
         <h3>Who can see what</h3>
         <p class="small muted">This order and {d.physical ? 'your delivery details' : 'your email address'} are private between you and the shop. They go straight to the shop, and not through a marketplace. Only your own phone also sees them, to lock them.</p>

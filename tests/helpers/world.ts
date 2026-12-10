@@ -156,10 +156,11 @@ export class World {
     });
     this.check = (address) => catalog.check(address, Date.now(), 0);
     const skip = { load: (who: string) => JSON.parse(this.disk.get(`skip:${who}`) ?? '[]') as unknown, save: (who: string, ids: string[]) => { this.disk.set(`skip:${who}`, JSON.stringify(ids)); } };
+    const listStore = { load: (who: string) => JSON.parse(this.disk.get(`list:${who}`) ?? 'null') as unknown, save: (who: string, list: unknown) => { this.disk.set(`list:${who}`, JSON.stringify(list)); } };
     this.history = new OrderHistory(store).open({ held: true });
     this.dispatcher = new Dispatcher(true, { now: () => this.now });
     this.deps = {
-      dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, marketRelays: [MARKET], directories: [DIRECTORY], fetch: this.fetch, skipStore: skip,
+      dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, marketRelays: [MARKET], directories: [DIRECTORY], fetch: this.fetch, skipStore: skip, listStore,
       check: this.check,
       account: () => (this.signedIn ? { signer: this.phone, pubkey: this.phone.pubkey } : null),
       rates: () => this.rates,

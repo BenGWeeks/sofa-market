@@ -24,7 +24,7 @@ import type { OrderDraft } from './order';
 
 /** A sealed, gift-wrapped message on its way out. */
 export interface Outgoing {
-  what: 'order' | 'payment-request' | 'receipt' | 'paid' | 'cancel' | 'message';
+  what: 'order' | 'payment-request' | 'receipt' | 'paid' | 'unpaid' | 'cancel' | 'message';
   to: 'shop' | 'me';
   wrap: NostrEvent;
   /** The invoice it is about (its payment hash). */
@@ -76,6 +76,8 @@ export interface PaymentAttempt {
   receipt?: 'pending' | 'sent';
   /** The ordinary message saying "I've paid" (kind 14). */
   notice?: 'pending' | 'sent';
+  /** "I didn't pay it" after "I've paid" may have reached the shop: the message that puts it right (kind 14). */
+  correction?: 'pending' | 'sent';
 }
 
 export interface OrderRecord {
@@ -215,7 +217,8 @@ export function progress(r: OrderRecord, now = Date.now() / 1000, readAt = 0): s
 
 /** May an invoice be fetched now? Only if none is unresolved and the shop's latest word is agreed to. */
 export const wantsInvoice = (r: OrderRecord, now: number, unasked: boolean): boolean =>
-  ['answered', 'waiting'].includes(stepOf(r, now, now)) && (!!r.request || (r.pays === 'lightning-address' && (!!r.answered || unasked)));
+  // And not before the shop has been told that the buyer didn't pay the last one after all.
+  !r.attempts.some((a) => a.correction === 'pending') && ['answered', 'waiting'].includes(stepOf(r, now, now)) && (!!r.request || (r.pays === 'lightning-address' && (!!r.answered || unasked)));
 
 /** Not once it is paid or may have been, or the shop has gone on with an order it sent an invoice for. */
 export const canCancel = (r: OrderRecord, now: number): boolean => {
@@ -224,7 +227,7 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 };
 
 /** Something is still to be sent, without the buyer doing anything. */
-export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending'));
+export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
 
 /** Orders belong to the key that placed them. Practice orders made before signing in are everybody's. */
 export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string): OrderRecord[] =>
@@ -237,7 +240,7 @@ const FIELDS = new Set<string>([
   'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
-  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice',
+  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction',
 ] satisfies (keyof PaymentAttempt)[]);
 
 function assertSafe(r: OrderRecord): void {
@@ -265,7 +268,8 @@ function revive(v: unknown, version: number): OrderRecord | null {
   const r = v as OrderRecord;
   if (!r || typeof r !== 'object' || typeof r.orderId !== 'string' || typeof r.merchant !== 'string' || typeof r.buyer !== 'string' || !Array.isArray(r.lines) || typeof r.totalSats !== 'number') return null;
   if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts)) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
-  return Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))) as unknown as OrderRecord;
+  // A test version of this one also kept a request's deadline on its invoices: without it, they are just older invoices.
+  return { ...Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))), attempts: r.attempts.map((a) => Object.fromEntries(Object.entries(a).filter(([k]) => ATTEMPT_FIELDS.has(k)))) } as unknown as OrderRecord;
 }
 
 /** Only practice orders ever make room for new ones. */

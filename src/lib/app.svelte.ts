@@ -24,6 +24,7 @@ import { Router } from './nav/router.svelte';
 import { ORDERING } from './ordering';
 import { phoneLink } from './market/phone';
 import { makeMailbox } from './nostr/mailbox';
+import { localListStore } from './nostr/inbox';
 import { publishToRelays, queryRelays, warmUp } from './nostr/relays';
 import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
 
@@ -87,6 +88,7 @@ export class AppState {
     // Asked again for every order, never the answer from a moment ago.
     check: (address) => this.catalog.check(address, Date.now(), 0),
     skipStore: localSkipStore(),
+    listStore: localListStore(),
     fetch: (input, init) => fetch(input, init),
     account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
     rates: () => ({ rates: this.rates, at: this.ratesAt }),

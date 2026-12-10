@@ -20,7 +20,7 @@
  * Every order belongs to the key that placed it. `own` is the first thing every action does, and
  * `update` does it again before every write, as somebody may sign out while we wait for a relay.
  */
-import { buyerInboxProblem, findInbox, inboxFrom, DM_RELAYS_KIND, relayNames, SHOP_INBOX_PROBLEM, type Inbox } from '../nostr/inbox';
+import { buyerInboxProblem, findInbox, inboxFrom, inboxOf, isKnownList, DM_RELAYS_KIND, relayNames, SHOP_INBOX_PROBLEM, type Inbox, type KnownList, type ListStore } from '../nostr/inbox';
 import type { Mailbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { checkInvoice, InvoiceError, looksLikeInvoice, preimageMatches, tidyInvoice } from '../pay/bolt11';
@@ -32,6 +32,7 @@ import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type Fres
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
 import { agreedOf, canCancel, hasWork, isNewer, provenOf, recordFromDraft, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
+import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
 import type { Rates } from './price';
 import { ReplyReader, type SkipStore } from './updates';
@@ -47,6 +48,7 @@ export interface OrderDeps extends FreshDeps {
   rates(): RatesNow;
   refreshRates(): Promise<RatesNow>;
   skipStore?: SkipStore;
+  listStore?: ListStore;
   /** Unix seconds. */
   now?: () => number;
   lud16Payment?: typeof LUD16_PAYMENT;
@@ -82,7 +84,12 @@ const PHONE_REST_S = 15 * 60;
 const FOLLOW_S = 90 * 24 * 3600;
 /** An invoice can be paid in its last second and settle later. Its provider is asked by ourselves for this long after. */
 export const WATCH_S = 24 * 3600;
+/** What the shop said that takes away a code to pay: a cancellation, or a newer payment request. */
+const news = (r: OrderRecord, messages: OrderMessage[]): boolean => messages.some((m) => (m.type === 'status' && m.status === 'cancelled' && !r.cancelled)
+  || (m.type === 'payment-request' && isNewer([m.at, m.id], r.request && [r.request.at, r.request.id])));
 const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
+/** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
+const personal = (d: OrderDraft): string => JSON.stringify([d.delivery, d.note, d.shipping?.coord ?? '']);
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? 'Your phone did not answer.' : 'Your phone said no, or couldn’t do it.');
 /**
@@ -113,6 +120,8 @@ export class Orders {
   /** Orders being placed right now, by shop: one at a time with each. */
   private placing = new Map<string, { orderId: string; buyer: string }>();
   private ownInbox: { pubkey: string; at: number; inbox: Inbox } | null = null;
+  /** The newest inbox list seen of each buyer's: kept through a failed read and a restart. */
+  private lists = new Map<string, KnownList>();
 
   constructor(private readonly d: OrderDeps) {
     this.now = d.now ?? (() => Date.now() / 1000);
@@ -189,9 +198,24 @@ export class Orders {
   async myInbox(pubkey: string, fresh = false): Promise<Inbox> {
     const c = this.ownInbox;
     if (!fresh && c && c.pubkey === pubkey && c.inbox.state === 'ok' && this.now() - c.at < INBOX_CACHE_S) return c.inbox;
-    const inbox = await findInbox(this.d.mailbox, [...new Set([...this.d.directories, ...this.d.relays])], pubkey);
+    let inbox = await findInbox(this.d.mailbox, [...new Set([...this.d.directories, ...this.d.relays])], pubkey);
+    const known = this.knownList(pubkey), found = inbox.state === 'ok' || inbox.state === 'unusable' ? inbox.list : undefined;
+    if (found && (!known || found.id === known.id || supersedes(found, known))) {
+      if (found.id !== known?.id) { this.lists.set(pubkey, found); this.d.listStore?.save(pubkey, found); }
+    } else if (known && inbox.state !== 'unreadable') {
+      // An older list, or none, from relays that haven't heard of the newer one: only a newer list takes a relay off.
+      inbox = inboxOf(known);
+    }
     if (this.d.account()?.pubkey === pubkey) this.ownInbox = { pubkey, at: this.now(), inbox };
     return inbox;
+  }
+
+  private knownList(pubkey: string): KnownList | undefined {
+    if (!this.lists.has(pubkey)) {
+      const stored = this.d.listStore?.load(pubkey);
+      if (isKnownList(stored)) this.lists.set(pubkey, stored);
+    }
+    return this.lists.get(pubkey);
   }
 
   // --- checkout -------------------------------------------------------------------------------
@@ -226,7 +250,9 @@ export class Orders {
    * is read again first. `orHere`: the buyer chose to go on although the shop recommends an app.
    */
   async place(form: OrderForm, agreed: OrderDraft, cart: CartLine[], orHere = false): Promise<PlaceResult> {
-    if (this.placing.has(form.merchant)) return { state: 'refused', reason: 'An order with this shop is already being placed. Wait for that one.' };
+    const under = this.placing.get(form.merchant);
+    // Somebody else's order is nobody's business: they only hear "not now".
+    if (under) return { state: 'refused', reason: under.buyer === agreed.buyer ? 'An order with this shop is already being placed. Wait for that one.' : 'Try again in a moment.' };
     this.placing.set(form.merchant, { orderId: form.orderId, buyer: agreed.buyer });
     this.d.onChange?.();
     try { return await this.placeNow(form, agreed, cart, orHere); } finally {
@@ -260,9 +286,13 @@ export class Orders {
         draft = this.draft(form, checkup, await this.ratesFor([...checkup.lines, ...(option ? [option] : [])]), agreed.buyer);
       } catch (e) { return refuse(messageOf(e)); }
       if (agreedTerms(draft) !== agreedTerms(agreed)) return { state: 'changed', checkup };
+      if (personal(draft) !== personal(agreed)) return refuse('Your details aren’t the ones you confirmed. Check the order again.');
+      /** An offer in it may run out while the phone is asked: checked again right before the order is saved. */
+      const ended = () => [...draft.lines.map((l) => l.address), draft.shipping?.coord ?? ''].some((k) => (checkup.expiry.get(k) ?? Infinity) <= this.now());
       const pays = paysFor(checkup.preferences);
 
       if (mode !== 'live') {
+        if (ended()) return refuse('Something in this order has just run out at the shop. Check the order again.');
         history.add(recordFromDraft(draft, 'dry-run', pays, cartRev));
         this.d.onChange?.();
         return { state: 'practice', messages: [redact(orderMessage(draft))] };
@@ -280,6 +310,7 @@ export class Orders {
         wraps = await dispatcher.wrap(orderMessage(draft), { buyer: draft.buyer, shop: draft.merchant }, account!.signer, mode);
       } catch (e) { return refuse(phoneProblem(e)); }
       if (this.d.account()?.pubkey !== draft.buyer) return refuse('You signed out, or in with another account, before it was sent.');
+      if (ended()) return refuse('Something in this order has just run out at the shop. Check the order again.');
       // From here on the order exists: saved first, then sent, then resumed for as long as it takes.
       try {
         history.add(recordFromDraft(draft, 'live', pays, cartRev, [{ what: 'order', to: 'shop', wrap: wraps.shop }, { what: 'order', to: 'me', wrap: wraps.me }]));
@@ -333,7 +364,7 @@ export class Orders {
         if (item.to === 'me') continue;
         return 'None of the shop’s inbox relays took the message yet. This TV keeps trying.';
       }
-      if (item.to === 'shop' && item.hash && (item.what === 'receipt' || item.what === 'paid')) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', preimage: undefined } : { notice: 'sent' }, drop());
+      if (item.to === 'shop' && item.hash && ['receipt', 'paid', 'unpaid'].includes(item.what)) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', preimage: undefined } : item.what === 'paid' ? { notice: 'sent' } : { correction: 'sent' }, drop());
       else this.update(orderId, { ...drop(), ...(item.to === 'shop' && item.what === 'order' ? { stage: 'sent' } : {}), ...(item.to === 'shop' && item.what === 'cancel' ? { cancelNotice: 'sent' } : {}) });
     }
     return '';
@@ -370,6 +401,8 @@ export class Orders {
         waiting = queued('receipt') ? await this.flush(orderId) : await this.post(orderId, 'receipt', receiptMessage({ ...about, invoice: a.invoice, preimage: a.preimage, at: a.provenAt }), hash);
       } else if (a.notice === 'pending' && a.saidPaidAt) {
         waiting = queued('paid') ? await this.flush(orderId) : await this.post(orderId, 'paid', paidMessage({ ...about, paymentHash: hash, at: a.saidPaidAt }), hash);
+      } else if (a.correction === 'pending') {
+        waiting = queued('unpaid') ? await this.flush(orderId) : await this.post(orderId, 'unpaid', unpaidMessage({ shop: r.merchant, orderId, paymentHash: hash, at: this.now() }), hash);
       }
     }
     return waiting;
@@ -418,6 +451,11 @@ export class Orders {
       const all = !problem, unnoted = new Set(this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey).map((r) => r.orderId));
       let noted = true;
       if (!all) this.gap();
+      // Cancelled, or asked for something else? Then the code goes now, not once this order is free again.
+      if (this.readAt && mine.some((m) => { const r = this.d.history.get(m.orderId); return !!r && news(r, reader.about(r, at)); })) {
+        this.readAt = 0;
+        this.d.onChange?.();
+      }
       for (const { orderId } of mine) {
         await this.locked(orderId, async () => {
           try { this.take(orderId, reader.about(this.own(orderId), this.now())); } catch (e) { noted = false; throw e; }
@@ -534,14 +572,16 @@ export class Orders {
       if (a.settledAt && !before.settledAt) throw new Error('The payment provider has just said that it was paid. Look in your wallet again.');
       if (a.provenAt) return '';
       const r = this.own(orderId), queued = r.outbox.some((o) => o.what === 'paid' && o.to === 'shop' && o.hash === hash);
-      const undone = (): Partial<OrderRecord> => ({
-        problem: undefined, attempts: r.attempts.map((x) => (x === a ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true } : x)),
+      // "I've paid" was sent, or a relay may have taken it without our knowing: then the shop is owed a correction.
+      const owed = queued || a.notice === 'sent';
+      // Taken back first, in one write: whatever the phone says next, "I've paid" never goes out again.
+      this.update(orderId, {
+        problem: undefined,
+        attempts: r.attempts.map((x) => (x === a ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true as const, ...(owed ? { correction: 'pending' as const } : {}) } : x)),
         outbox: r.outbox.filter((o) => o.what !== 'paid' || o.hash !== hash || (o.to === 'me' && !queued)),
       });
-      // "I've paid" was sent, or a relay may have taken it without our knowing: then it is put right, or nothing changes.
-      if (queued || a.notice === 'sent') return this.post(orderId, 'message', unpaidMessage({ shop: r.merchant, orderId, paymentHash: hash, at: this.now() }), undefined, undone);
-      this.update(orderId, undone());
-      return '';
+      if (!owed) return '';
+      return this.tellAboutPayments(orderId).catch((e: unknown) => `${messageOf(e)} The shop still has to hear that you didn’t pay: this TV asks your phone again later, or press “Send again now”.`);
     });
     return (await this.check(orderId)) || waiting;
   }
@@ -560,7 +600,7 @@ export class Orders {
     return this.locked(orderId, async () => {
       const a = this.own(orderId).attempts.find((x) => x.hash === hash);
       if (!a) throw new Error('There is no such invoice on this order.');
-      if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined });
+      if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined, correction: undefined });
       return this.tellAboutPayments(orderId);
     });
   }
