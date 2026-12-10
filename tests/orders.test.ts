@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { canCancel, hasWork, ownSay, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { canCancel, claimStands, hasWork, ownSay, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -2353,7 +2353,7 @@ describe('one open order at a time', () => {
     expect([shop.length, mine.map((r) => r.id)]).toEqual([1, [shop[0]!.rumor.id]]);
   });
 
-  it('the reviewer’s case: a refused correction, then the provider says paid, then “I’ve paid”: the shop gets only “I’ve paid”', async () => {
+  it('the reviewer’s case: a refused correction, then the provider says paid, then “I’ve paid”: the shop already has the claim, so nothing new is sent', async () => {
     const w = await invoiced(), { hash, expiresAt } = w.due!;
     await w.orders.sayPaid(ORDER_ID, hash);
     const before = (await shopGot(w)).length;
@@ -2365,10 +2365,11 @@ describe('one open order at a time', () => {
     await w.orders.pollPayment(ORDER_ID);
     expect(w.current!.settledAt).toBeTruthy();
     for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
-    await w.orders.sayPaid(ORDER_ID, hash);
+    // The first claim was taken and no correction got anywhere: it is withdrawn here, and nothing new goes.
+    expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe('The shop already has your message that you’ve paid, so nothing more is sent.');
     await w.orders.work();
     const got = (await shopGot(w)).slice(before);
-    expect([got.length, got.includes('unpaid'), w.record.outbox, w.current!.notice]).toEqual([1, false, [], 'sent']);
+    expect([got.length, w.record.outbox, w.current!.notice, w.current!.reopened, w.current!.correction]).toEqual([0, [], 'sent', undefined, undefined]);
     expect((await mineGot(w)).some((r) => /I haven’t paid/.test(r.content))).toBe(false);
   });
 
@@ -2477,8 +2478,9 @@ describe('one open order at a time', () => {
     const w = await invoiced(), { hash, expiresAt } = w.due!;
     await w.orders.sayPaid(ORDER_ID, hash); // the first claim: the shop has it
     w.now = expiresAt;
-    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true; // the correction may have arrived: the claim isn't sure any more
     await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    for (const u of SHOP_INBOX) Object.assign(w.relay(u), { unanswered: false, refuses: 'blocked: not now' });
     Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
     await w.orders.work(); // the provider reopens the question
     await w.orders.sayPaid(ORDER_ID, hash).catch(() => {}); // a renewed claim, refused by every relay
@@ -2490,17 +2492,18 @@ describe('one open order at a time', () => {
     await w.orders.work();
     const claims = (await mineGot(w)).filter((r) => /I’ve paid/.test(r.content)), corrections = (await mineGot(w)).filter((r) => /I haven’t paid/.test(r.content));
     const shopClaims = (await w.shopReads()).filter((m) => /I’ve paid/.test(m.rumor.content)).map((m) => m.rumor.id);
-    expect([claims.map((r) => r.id), corrections.length, (await shopGot(w)).filter((x) => x === 'unpaid').length]).toEqual([shopClaims, 1, 1]);
+    // Corrections: the buyer keeps the copy of the first (it may have reached the shop), and has the one that did.
+    expect([claims.map((r) => r.id), corrections.length, (await shopGot(w)).filter((x) => x === 'unpaid').length]).toEqual([shopClaims, 2, 1]);
     expect(shopClaims.length).toBe(1);
   });
 
   it.each([
-    ['the claim taken, the correction stored with its answer lost', 'taken', 'unanswered', false],
+    ['the claim taken, the correction stored with its answer lost', 'taken', 'ackLost', false],
     ['the claim never stored, the correction refused', 'unanswered', 'refused', false],
     ['the claim taken, the correction refused', 'taken', 'refused', true],
   ] as const)('the reviewer’s case: “I’ve paid” on a finished order says the shop has it only when that is sure (%s)', async (_name, claim, correction, sure) => {
     const w = await invoiced(), { hash, expiresAt } = w.due!;
-    const set = (how: 'taken' | 'unanswered' | 'refused' | 'ok') => { for (const u of SHOP_INBOX) Object.assign(w.relay(u), { unanswered: how === 'unanswered', refuses: how === 'refused' ? 'blocked: not now' : undefined }); };
+    const set = (how: 'taken' | 'unanswered' | 'ackLost' | 'refused' | 'ok') => { for (const u of SHOP_INBOX) Object.assign(w.relay(u), { unanswered: how === 'unanswered', ackLost: how === 'ackLost', refuses: how === 'refused' ? 'blocked: not now' : undefined }); };
     set(claim);
     await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
     w.now = expiresAt;
@@ -2511,6 +2514,7 @@ describe('one open order at a time', () => {
     await w.orders.work(); // the provider reopens the question
     await w.shopSays(says(w, 'cancelled'));
     await w.orders.check(); // and the order is finished
+    if (correction === 'ackLost') expect((await shopGot(w)).filter((x) => x === 'unpaid')).toEqual(['unpaid']); // really stored
     const before = (await w.shopReads()).length;
     expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe(sure ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
       : 'This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
@@ -2526,8 +2530,9 @@ describe('one open order at a time', () => {
     await w.orders.sayPaid(ORDER_ID, hash); // the first claim: the shop has it, the buyer's copy is owed
     const first = (await w.shopReads()).find((m) => /I’ve paid/.test(m.rumor.content))!.rumor.id;
     w.now = expiresAt;
-    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true; // the correction may have arrived: the claim isn't sure any more
     await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    for (const u of SHOP_INBOX) Object.assign(w.relay(u), { unanswered: false, refuses: 'blocked: not now' });
     Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
     await w.orders.work(); // reopened
     w.relay(MY_INBOX).down = true;
@@ -2554,13 +2559,44 @@ describe('one open order at a time', () => {
     await w.orders.sayPaid(ORDER_ID, hash);
     const first = (await w.shopReads()).find((m) => /I’ve paid/.test(m.rumor.content))!.rumor.id;
     w.now = expiresAt;
-    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true; // the correction may have arrived: the claim isn't sure any more
     await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    for (const u of SHOP_INBOX) Object.assign(w.relay(u), { unanswered: false, refuses: 'blocked: not now' });
     Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
     await w.orders.work();
     mineAllowed = 1;
     await w.orders.sayPaid(ORDER_ID, hash).catch(() => {}); // the renewed claim is stuck; the first claim's copy isn't
     expect([(await mineGot(w)).filter((r) => /I’ve paid/.test(r.content)).map((r) => r.id), w.record.outbox.filter((o) => o.what === 'paid').map((o) => o.to)]).toEqual([[first], ['shop']]);
+  });
+
+  it.each(['taken', 'refused'] as const)('the reviewer’s case: A said unpaid, B claimed (%s), A proven, B run out: B can still be taken back, and a queued claim never goes', async (how) => {
+    const w = await invoiced(), a = w.due!;
+    w.now = a.expiresAt;
+    await w.orders.sayNotPaid(ORDER_ID, a.hash); // A: not paid; B comes
+    const b = w.record.attempts.find((x) => x.hash !== a.hash)!;
+    if (how === 'refused') for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.sayPaid(ORDER_ID, b.hash).catch(() => {});
+    const claimed = () => (w.record.attempts.find((x) => x.hash === b.hash)!);
+    expect(claimed().notice).toBe(how === 'taken' ? 'sent' : 'pending');
+    w.provider.invoices[0]!.settled = true;
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {}); // A was paid after all
+    w.now = b.expiresAt;
+    w.restart();
+    expect([stepOf(w.record, w.now), claimStands(claimed())]).toEqual(['paid', true]); // the page offers “I didn’t pay it” for B
+    const before = (await shopGot(w)).filter((x) => x.startsWith('I’ve paid')).length;
+    await w.orders.sayNotPaid(ORDER_ID, b.hash);
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    for (let i = 0; i < 2; i++) { w.restart(); await w.orders.work(); }
+    const got = await shopGot(w);
+    // Taken: the correction goes. Refused: the claim never reached the shop, and never will.
+    expect([got.filter((x) => x.startsWith('I’ve paid')).length, got.filter((x) => x === 'unpaid').length, claimed().correction]).toEqual(how === 'taken' ? [before, 1, 'sent'] : [before, 0, undefined]);
+  });
+
+  it('a claim stored with its answer lost says delivery isn’t confirmed, never that it isn’t in the shop’s inbox', async () => {
+    const w = await invoiced(), { hash } = w.due!;
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = true;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    expect([(await shopGot(w)).some((x) => x.startsWith('I’ve paid')), w.current!.notice, ownSay(w.record, 'paid', hash)]).toEqual([true, 'tried', { text: 'Delivery hasn’t been confirmed. This TV keeps trying.', ok: false }]);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

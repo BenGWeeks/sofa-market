@@ -299,8 +299,11 @@ export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outb
  * from the rest of the queue. `ok`: the shop's inbox relay took it. null: nothing of its own to say.
  */
 export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): { text: string; ok: boolean } | null {
-  const later = 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
   if (!r) return null;
+  // Tried at a relay with no answer: it may well be there. Never tried, or clearly refused: it isn't.
+  const tried = what === 'paid' ? r.attempts.find((x) => x.hash === hash)?.notice === 'tried'
+    : r.outbox.some((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || o.hash === hash) && o.tried);
+  const later = tried ? 'Delivery hasn’t been confirmed. This TV keeps trying.' : 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
   // With the shop; the buyer's own copy may still be to be signed.
   const copyOwed = !!r.copiesOwed?.some((c) => c.what === (what === 'paid' || what === 'unpaid' || what === 'receipt' ? what : 'cancel') && (what === 'cancel' || c.hash === hash));
   const took = copyOwed ? 'Sent to the shop; your own copy will follow.' : 'The shop’s inbox relay accepted it.';
@@ -313,12 +316,21 @@ export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'u
   if (what === 'receipt') {
     const a = r.attempts.find((x) => x.hash === hash);
     if (!a?.receipt) return null;
-    return a.receipt === 'sent' ? { text: `That’s right. ${took}`, ok: true } : { text: `That’s right. The receipt isn’t in the shop’s inbox yet. This TV keeps trying.`, ok: false };
+    return a.receipt === 'sent' ? { text: `That’s right. ${took}`, ok: true } : { text: `That’s right. ${tried ? 'Delivery of the receipt hasn’t been confirmed. This TV keeps trying.' : 'The receipt isn’t in the shop’s inbox yet. This TV keeps trying.'}`, ok: false };
   }
   const a = r.attempts.find((x) => x.hash === hash), state = what === 'paid' ? a?.notice : a?.correction;
   if (state === 'sent') return { text: took, ok: true };
   return what === 'paid' && state ? { text: later, ok: false } : null;
 }
+/**
+ * "I've paid" again, about an invoice the provider reopened, changes nothing at the shop: it is only taken back
+ * here. On a finished order nothing more is sent; and when a relay took the claim and no correction has been
+ * tried since, the shop's latest word is the claim already.
+ */
+export const quietWithdrawal = (r: OrderRecord, a: PaymentAttempt): boolean => !!a.reopened && (finished(r) || !!a.paidAccepted);
+/** A claim of payment stands for this unproven invoice (sent, tried or queued): it can be taken back. */
+export const claimStands = (a: PaymentAttempt): boolean => !a.provenAt && !!a.saidPaidAt && !a.correction;
+
 /** "I've paid" may have reached the shop: it went to a relay, whether or not the relay said so. */
 export const mayHaveTold = (a: PaymentAttempt): boolean => !!a.toldPaid || a.notice === 'tried' || a.notice === 'sent';
 

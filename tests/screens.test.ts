@@ -463,26 +463,80 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
       await press(label);
     }
   });
-  it.each(STATES)('can be answered “I’ve paid” when the order is %s: the correction is withdrawn', async (_name, over, otherProven) => {
+  const confirmBody = async () => { await press('reopened-paid'); const d = dialog(); return d?.kind === 'confirm' ? d.body : ''; };
+  it.each(STATES)('“I’ve paid” when the order is %s and the shop surely has the claim: withdrawn here, nothing sent, and the dialog says so', async (_name, over, otherProven) => {
     await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven)));
     await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
-    const before = relays['shop-inbox.example']!.events.length;
-    await press('reopened-paid');
+    const before = relays['shop-inbox.example']!.events.length, body = await confirmBody();
+    expect(body).toContain('This withdraws your “I didn’t pay” here.');
+    expect(body).toContain(otherProven ? 'The shop already has your message that you’ve paid, so nothing new is sent.' : 'The TV won’t send the shop anything more on a finished order.');
+    expect(body).not.toContain('The shop gets a message');
     await press('Yes, I’ve paid');
     await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
-    expect([app.history.get(ORDER_ID)!.attempts[0]!.correction, page()]).toEqual([undefined, expect.not.stringMatching(/Did you pay this invoice\?/)]);
-    // A finished order sends nothing more: the shop already has "I've paid". An open one says it again.
-    if (otherProven) await until(() => expect(relays['shop-inbox.example']!.events.length).toBe(before + 1));
-    else expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['The shop already has your message that you’ve paid, so nothing more is sent.']]);
+    await pass(2000);
+    expect([app.history.get(ORDER_ID)!.attempts[0]!.correction, page(), relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)])
+      .toEqual([undefined, expect.not.stringMatching(/Did you pay this invoice\?/), before, ['The shop already has your message that you’ve paid, so nothing more is sent.']]);
   });
-  it.each(STATES.filter(([, , open]) => !open))('on a finished order (%s), "I’ve paid" doesn’t claim the shop has it when that isn’t sure', async (_name, over) => {
-    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, false, false)));
+  it.each(STATES)('“I’ve paid” when the order is %s and that isn’t sure: an open order says it again; a finished one says the shop may not have it', async (_name, over, otherProven) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven, false)));
     await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
-    const before = relays['shop-inbox.example']!.events.length;
-    await press('reopened-paid');
+    const before = relays['shop-inbox.example']!.events.length, body = await confirmBody();
+    if (otherProven) expect(body).toContain('The shop gets a message from you');
+    else expect([body.includes('The TV won’t send the shop anything more on a finished order.'), body.includes('The shop gets a message')]).toEqual([true, false]);
     await press('Yes, I’ve paid');
     await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
-    expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.']]);
+    if (otherProven) await until(() => expect(relays['shop-inbox.example']!.events.length).toBe(before + 1));
+    else expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.']]);
+  });
+  it('“Send again now” with only the held correction left says to answer the question first', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened({ closedAt: NOW - 100 })));
+    await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
+    const { hash } = app.history.get(ORDER_ID)!.attempts[0]!;
+    await press('resend');
+    await until(() => expect(app.toasts.map((t) => t.text)).toContain(`Answer the question about invoice ${hash.slice(0, 6)}…${hash.slice(-6)} (${app.satsWithFiat(TOTAL)}) first.`));
+  });
+});
+
+describe('a claim of payment that stands can be taken back, invoice by invoice', () => {
+  // A was said unpaid, B was claimed, then A was proven: the order is paid, and B has run out.
+  const paidWithClaim = (notice: 'sent' | 'pending') => {
+    const a = makeInvoice({ sats: TOTAL, at: NOW - 9000, preimage: '45'.repeat(32) }), i = checkInvoice(a, { sats: TOTAL, now: NOW - 8900 });
+    const b = makeInvoice({ sats: TOTAL, at: NOW - 7200 }), j = checkInvoice(b, { sats: TOTAL, now: NOW - 7100 });
+    return order({ answered: true, attempts: [
+      { hash: i.paymentHash, invoice: a, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 9000, payee: i.payee, provenAt: NOW - 100, receipt: 'sent' },
+      { hash: j.paymentHash, invoice: b, amountSats: TOTAL, expiresAt: j.expiresAt, offeredAt: NOW - 7200, payee: j.payee, saidPaidAt: NOW - 7000, notice },
+    ] });
+  };
+  it.each(['sent', 'pending'] as const)('on a paid order, “I didn’t pay it” is offered for the other invoice’s claim (%s), and taking it back does what it should', async (notice) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(paidWithClaim(notice)));
+    const b = app.history.get(ORDER_ID)!.attempts[1]!, short = `${b.hash.slice(0, 6)}…${b.hash.slice(-6)}`;
+    await until(() => expect([...document.querySelectorAll('button')].some((x) => x.textContent!.trim() === 'I didn’t pay it')).toBe(true));
+    const before = relays['shop-inbox.example']!.events.length;
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find((x) => x.textContent!.trim() === 'I didn’t pay it')!.click();
+    await settle();
+    expect(dialog()).toMatchObject({ kind: 'confirm', body: expect.stringContaining(short) });
+    await press('I haven’t paid');
+    await until(() => expect(app.history.get(ORDER_ID)!.attempts[1]).toMatchObject({ notPaid: true }));
+    await pass(3000);
+    // Sent: the shop is owed a correction, and gets it. Never sent: nothing goes, the claim included.
+    expect([relays['shop-inbox.example']!.events.length, app.history.get(ORDER_ID)!.attempts[1]!.correction]).toEqual(notice === 'sent' ? [before + 1, 'sent'] : [before, undefined]);
+  });
+  it('with two claims standing, each has its own “I didn’t pay it”, naming its own invoice', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => {
+      const r = paidWithClaim('sent'), c = makeInvoice({ sats: TOTAL, at: NOW - 5000, preimage: '46'.repeat(32) }), k = checkInvoice(c, { sats: TOTAL, now: NOW - 4900 });
+      app.history.add({ ...r, attempts: [...r.attempts, { hash: k.paymentHash, invoice: c, amountSats: TOTAL, expiresAt: k.expiresAt, offeredAt: NOW - 5000, payee: k.payee, saidPaidAt: NOW - 4800, notice: 'sent' }] });
+    });
+    const claims = app.history.get(ORDER_ID)!.attempts.slice(1).map((a) => `${a.hash.slice(0, 6)}…${a.hash.slice(-6)}`);
+    const takeBack = () => [...document.querySelectorAll<HTMLButtonElement>('button')].filter((x) => x.textContent!.trim() === 'I didn’t pay it');
+    await until(() => expect(takeBack()).toHaveLength(2));
+    const named: string[] = [];
+    for (const i of [0, 1]) {
+      takeBack()[i]!.click(); await settle();
+      const d = dialog();
+      named.push(claims.find((h) => d?.kind === 'confirm' && d.body.includes(h)) ?? '');
+      await press('Go back');
+    }
+    expect(named.sort()).toEqual([...claims].sort());
   });
 });
 

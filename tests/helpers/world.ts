@@ -31,7 +31,7 @@ export const SHIP = `30406:${MERCHANT}:post`;
 export const MUG = `30402:${MERCHANT}:mug`;
 export const ORDER_ID = '7c1f2f0e-0000-4000-8000-000000000001';
 
-export interface RelayDouble { events: NostrEvent[]; down?: boolean; /** Nobody reads here without a login. */ wantsLogin?: boolean; /** Has more than this TV will read. */ cut?: boolean; refuses?: string; /** Takes it in, but its answer never comes: it may or may not have it. */ unanswered?: boolean; asked: unknown[]; received: NostrEvent[] }
+export interface RelayDouble { events: NostrEvent[]; down?: boolean; /** Nobody reads here without a login. */ wantsLogin?: boolean; /** Has more than this TV will read. */ cut?: boolean; refuses?: string; /** Takes it in, but its answer never comes, and it doesn't keep it. */ unanswered?: boolean; /** Keeps it, but its answer is lost on the way back. */ ackLost?: boolean; asked: unknown[]; received: NostrEvent[] }
 
 export const listing = (tags: string[][] = [], d = 'mug', at = NOW - 1000): NostrEvent => signed(MERCHANT_SK, 30402, [
   ['d', d], ['title', 'Hand-thrown mug'], ['price', '21000', 'SATS'], ['type', 'simple', 'physical'], ['stock', '5'], ['shipping_option', SHIP, '500'], ...tags,
@@ -145,6 +145,7 @@ export class World {
         if (!ready()) { refused.push({ url, reason: 'stopped' }); continue; }
         r.received.push(wrap);
         if (r.unanswered) { refused.push({ url, reason: 'publish timed out', unclear: true }); continue; }
+        if (r.ackLost) { if (!r.events.some((e) => e.id === wrap.id)) r.events.push(wrap); refused.push({ url, reason: 'publish timed out', unclear: true }); continue; }
         if (r.refuses) { refused.push({ url, reason: r.refuses }); continue; }
         if (!r.events.some((e) => e.id === wrap.id)) r.events.push(wrap);
         accepted.push(url);

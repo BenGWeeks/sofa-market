@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, ownSay, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, claimStands, ownSay, quietWithdrawal, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type OrderRecord, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -167,7 +167,12 @@
   const resend = () => act(async () => {
     await app.orders.work(orderId);
     const r = app.myOrder(orderId);
-    return r && hasWork(r) ? 'Not through yet. This TV keeps trying.' : '';
+    if (!r || !hasWork(r)) return '';
+    // Only a correction held for the buyer's answer is left: sending again can't help, answering can.
+    const held = r.attempts.filter((a) => a.reopened && a.correction === 'pending'), heldHash = new Set(held.map((a) => a.hash));
+    const rest: OrderRecord = { ...r, outbox: r.outbox.filter((o) => !(o.what === 'unpaid' && heldHash.has(o.hash!))), attempts: r.attempts.filter((a) => !heldHash.has(a.hash)) };
+    if (held.length && !hasWork(rest)) return `Answer the question about invoice ${shortHash(held[0]!)} (${app.satsWithFiat(held[0]!.amountSats)}) first.`;
+    return 'Not through yet. This TV keeps trying.';
   }, 'Nothing is waiting to be sent any more'); // accepted, or no longer needed
 
   /** Enough of the payment hash to tell two invoices for the same amount apart in a wallet. */
@@ -176,10 +181,16 @@
 
   // Each dialog is about the invoice that was on screen when it opened, whatever arrives meanwhile.
   function sayPaid(a: PaymentAttempt) {
+    // Where nothing new goes to the shop, it says so: no promise of a message.
+    const quiet = !!record && quietWithdrawal(record, a);
+    const what = !quiet ? 'The shop gets a message from you, not a receipt, and checks its own wallet.'
+      : over ? 'This withdraws your “I didn’t pay” here. The TV won’t send the shop anything more on a finished order.'
+        : 'This withdraws your “I didn’t pay” here. The shop already has your message that you’ve paid, so nothing new is sent.';
     app.router.openDialog({
       kind: 'confirm', title: 'Have you paid?',
-      body: `Say yes only if your wallet shows that the payment of ${which(a)} went through. The shop gets a message from you, not a receipt, and checks its own wallet. If your wallet shows a proof of payment, you can enter that instead.`,
-      confirmLabel: 'Yes, I’ve paid', cancelLabel: 'Not yet', onConfirm: () => act(() => app.orders.sayPaid(orderId, a.hash), () => ownSay(app.history.get(orderId), 'paid', a.hash)),
+      body: `Say yes only if your wallet shows that the payment of ${which(a)} went through. ${what} If your wallet shows a proof of payment, you can enter that instead.`,
+      // Withdrawn here only: what the TV says about it is the toast, not a delivery status.
+      confirmLabel: 'Yes, I’ve paid', cancelLabel: 'Not yet', onConfirm: () => act(() => app.orders.sayPaid(orderId, a.hash), quiet ? '' : () => ownSay(app.history.get(orderId), 'paid', a.hash)),
     });
   }
   function enterProof(list: PaymentAttempt[]) {
@@ -264,6 +275,13 @@
               </div>
             </div>
           {/each}
+          <!-- Each claim of payment that stands can be taken back, whatever the order's step or state. -->
+          {#each record.attempts.filter((x) => claimStands(x) && x.expiresAt <= now && x.hash !== invoice?.hash) as a (a.hash)}
+            <div class="stack" data-key="claimed">
+              <p>You said you’ve paid the invoice for {which(a)}.</p>
+              <div class="row"><button class="btn" data-focusable data-key="claim-not-paid" disabled={busy} onclick={() => notPaid(a)}>I didn’t pay it</button></div>
+            </div>
+          {/each}
         {/if}
         <div class="row">
           {#if step === 'pay' && !showing}<button class="btn primary" data-focusable data-key="show" disabled={busy || revealing} onclick={reveal}>{revealing ? 'Reading the shop’s messages…' : 'Show code to pay'}</button>{/if}
@@ -271,7 +289,7 @@
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'declined'))}>Don’t accept</button>
           {/if}
-          {#if invoice && !invoice.reopened && invoice.expiresAt <= now && (over ? mayHaveTold(invoice) && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
+          {#if invoice && !invoice.reopened && invoice.expiresAt <= now && (claimStands(invoice) || (over ? mayHaveTold(invoice) && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step)))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
           {#if step === 'stuck' && canRetry}<button class="btn primary" data-focusable data-key="retry" disabled={busy} onclick={() => act(() => app.orders.retry(orderId))}>Try again</button>
           {:else if step === 'stuck'}<button class="btn primary" data-focusable data-key="ask-again" disabled={busy} onclick={askForAnother}>Ask the shop for a new one</button>{/if}
           {#if invoice && !invoice.reopened && !over && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}

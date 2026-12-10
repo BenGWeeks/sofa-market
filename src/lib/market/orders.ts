@@ -33,7 +33,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, isOpen, isNewer, mayHaveTold, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -819,11 +819,12 @@ export class Orders {
     return this.locked(orderId, async () => {
       const a = this.own(orderId).attempts.find((x) => x.hash === hash), r = this.own(orderId);
       if (!a) throw new Error('There is no such invoice on this order.');
-      if (finished(r)) {
-        if (!a.reopened) throw new Error(FINISHED);
-        // The question the provider reopened is answered on a finished order too. The shop already has "I've paid"
-        // (that is why there is a correction): the correction is withdrawn, and nothing new is sent.
-        this.patchAttempt(orderId, hash, { correction: undefined, reopened: undefined, notPaid: undefined }, { outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
+      if (finished(r) && !a.reopened) throw new Error(FINISHED);
+      if (quietWithdrawal(r, a)) {
+        // The question the provider reopened, answered "I've paid" where nothing new should go: on a finished order,
+        // or when the shop has the claim for sure. The correction is withdrawn here, and the claim stands again
+        // (sent if a relay took it; otherwise it may have arrived), so it can be taken back once more.
+        this.patchAttempt(orderId, hash, { correction: undefined, reopened: undefined, notPaid: undefined, saidPaidAt: Math.floor(this.now()), notice: a.paidAccepted ? 'sent' : 'tried' }, { outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
         // Only said for sure when a relay took the claim and no correction has been tried since.
         return a.paidAccepted ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
           : 'This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
