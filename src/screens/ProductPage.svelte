@@ -112,14 +112,18 @@
 <style>
   .product { display: grid; grid-template-columns: 1.15fr 1fr; gap: 4rem; padding-bottom: 6rem; align-items: start; }
   .gallery { display: grid; gap: 1.4rem; position: sticky; top: 0; }
-  .main { aspect-ratio: 4 / 3; border-radius: calc(var(--radius) * 1.6); overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
-  .main img { width: 100%; height: 100%; object-fit: contain; background: #050a09; }
+  /* The picture is fitted inside a fixed 4:3 frame, whatever its own shape. */
+  .main { position: relative; aspect-ratio: 4 / 3; border-radius: calc(var(--radius) * 1.6); overflow: hidden; background: var(--ink); display: grid; place-items: center; }
+  .main img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   .ph { color: var(--muted); }
   .thumbs { display: flex; gap: 1rem; overflow-x: auto; scrollbar-width: none; padding: 0.6rem; }
-  .thumb { flex: none; width: 9rem; height: 7rem; border-radius: var(--radius); overflow: hidden; opacity: 0.6; }
-  .thumb.on, .thumb:focus { opacity: 1; }
+  .thumb { position: relative; flex: none; width: 9rem; height: 7rem; border-radius: var(--radius); overflow: hidden; opacity: 0.6; }
+  .thumb.on { opacity: 1; }
+  .thumb.on::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 0.5rem; background: var(--accent); }
+  .thumb:focus { opacity: 1; transform: scale(1.06); }
   .thumb img { width: 100%; height: 100%; object-fit: cover; }
-  .info { display: grid; gap: 1.8rem; align-content: start; }
+  .info { display: grid; gap: 1.8rem; align-content: start; min-width: 0; }
+  .info h1 { font-size: 2.8rem; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .big { font-size: 3rem; }
   .summary { font-size: 1.8rem; }
   .desc { white-space: pre-line; max-height: 30rem; overflow: hidden; }
