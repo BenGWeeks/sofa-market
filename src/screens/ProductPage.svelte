@@ -85,14 +85,16 @@
   }
   onMount(load);
   // What buyers say about it. Asked for by this listing's address alone, as soon as the page opens.
-  let reviews = $state.raw<Review[] | null>(null), comments = $state.raw<Comment[]>([]), reviewsFailed = $state(false);
+  // Each read has its own outcome: one failing never makes the other look empty.
+  let reviews = $state.raw<Review[] | null>(null), comments = $state.raw<Comment[] | null>(null), reviewsFailed = $state(false), commentsFailed = $state(false);
   onMount(() => {
     let gone = false;
     void Promise.allSettled([app.catalog.reviewsOf([address]), app.catalog.commentsOn(address)]).then(([r, c]) => {
       if (gone) return;
-      reviews = r.status === 'fulfilled' ? r.value : [];
-      comments = c.status === 'fulfilled' ? c.value : [];
+      reviews = r.status === 'fulfilled' ? r.value : null;
       reviewsFailed = r.status === 'rejected';
+      comments = c.status === 'fulfilled' ? c.value : null;
+      commentsFailed = c.status === 'rejected';
     });
     return () => { gone = true; };
   });
@@ -218,7 +220,7 @@
       {/if}
     </div>
   </section>
-  <Reviews {reviews} {comments} failed={reviewsFailed} />
+  <Reviews {reviews} {reviewsFailed} {comments} {commentsFailed} />
 {/if}
 
 <style>

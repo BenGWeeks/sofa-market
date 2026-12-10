@@ -11,7 +11,7 @@ import type { NostrEvent } from 'nostr-tools/core';
 import { Bounded } from '../bounded';
 import { RelaysDownError, type Query, type QueryOptions } from '../nostr/query';
 import { KIND, parseAddress, type Collection, type Market, type MerchantProfile, type Product, type ShippingOption } from './model';
-import { MAX_COMMENTS, MAX_REVIEWS, COMMENT_KIND, REVIEW_KIND, newestComments, newestPerAuthor, parseComment, parseReview, reviewTag, type Comment, type Review } from './reviews';
+import { COMMENT_INGRESS, MAX_COMMENTS, MAX_REVIEWS, COMMENT_KIND, REVIEW_INGRESS, REVIEW_KIND, newestComments, newestPerAuthor, parseComment, parseReview, reviewTag, type Comment, type Review } from './reviews';
 import { addressOf, Deletions, latestByAddress, matchesQuery, parseCollection, parseMuteList, parseProduct, parseProfile, parseShippingOption, supersedes } from './parse';
 
 export interface CatalogOptions {
@@ -469,15 +469,17 @@ export class Catalog {
     const listings = new Set(addresses.slice(0, MAX_REVIEWED));
     if (!listings.size) return [];
     await this.loadMuted();
-    const found = await this.q({ kinds: [REVIEW_KIND], '#d': [...listings].map(reviewTag), limit: MAX_REVIEWS });
-    return newestPerAuthor(found.slice(0, MAX_REVIEWS * 4).flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseReview(ev, listings) ?? [])));
+    const found = await this.q({ kinds: [REVIEW_KIND], '#d': [...listings].map(reviewTag), limit: MAX_REVIEWS }, { ingress: REVIEW_INGRESS });
+    // Everything that came (already bounded, before it was read) is weighed: the newest per author
+    // wins wherever it arrived, and only then is the list cut to length.
+    return newestPerAuthor(found.flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseReview(ev, listings) ?? [])));
   }
 
   /** NIP-22 comments whose root is this listing. */
   async commentsOn(address: string): Promise<Comment[]> {
     await this.loadMuted();
-    const found = await this.q({ kinds: [COMMENT_KIND], '#A': [address], limit: MAX_COMMENTS });
-    return newestComments(found.slice(0, MAX_COMMENTS * 4).flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseComment(ev, address) ?? [])));
+    const found = await this.q({ kinds: [COMMENT_KIND], '#A': [address], limit: MAX_COMMENTS }, { ingress: COMMENT_INGRESS });
+    return newestComments(found.flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseComment(ev, address) ?? [])));
   }
 
   /** Read a merchant's lightning address fresh (just before asking for an invoice). */

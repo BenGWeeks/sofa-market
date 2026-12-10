@@ -64,13 +64,14 @@ describe('reviews on a product', () => {
     await start({ [PLEB]: relay(events) });
     await open();
     const s = section()!;
-    expect(s.querySelector('.summary')!.textContent).toBe('50% positive · 1 positive, 1 negative · 2 reviews');
+    // Gamma scores: (1 + 0.9) / 2 = 0.95 and (0 + 0.4) / 2 = 0.2; their average 0.575, shown once rounded.
+    expect(s.querySelector('.summary')!.textContent).toBe('Score 58% · 1 thumbs up, 1 thumbs down · 2 reviews');
     expect([...s.querySelectorAll('.chip')].map((c) => c.textContent)).toEqual(['Value 60%', 'Quality 100%']);
     const items = [...s.querySelectorAll('article')];
     expect(items.map((a) => a.querySelector('.head strong')!.textContent)).toEqual(['Ann', 'Bob', expect.stringMatching(/^npub1/)]);
     expect(items[0]!.textContent).toContain('Lovely glaze.');
-    expect(items[0]!.textContent).toContain('Recommends');
-    expect(items[1]!.textContent).toContain('Doesn’t recommend');
+    expect(items[0]!.textContent).toContain('Thumbs up');
+    expect(items[1]!.textContent).toContain('Thumbs down');
     expect(s.textContent).not.toMatch(/older, replaced|about the jug|bad d/);
     expect(items[0]!.querySelector('img')!.getAttribute('src')).toBe('https://pics.example/ann.jpg');
     expect(items[1]!.querySelector('img')).toBeNull(); // http: not shown; the initial instead
@@ -102,8 +103,61 @@ describe('reviews on a product', () => {
     for (let i = 0; i < 20 && at() !== 'reviews-all'; i++) press('ArrowDown');
     expect(at()).toBe('reviews-all');
     expect(document.querySelector('.content')!.contains(document.activeElement)).toBe(true);
+    const pane = document.querySelector<HTMLElement>('.content')!;
+    const scrolled = vi.spyOn(pane, 'scrollTo');
     (document.activeElement as HTMLElement).click(); flush();
-    expect(section()!.querySelectorAll('article')).toHaveLength(10);
+    const items = [...section()!.querySelectorAll<HTMLElement>('article')];
+    expect(items).toHaveLength(10);
+    // Focus stays where the button was: on the first review it brought in, which is scrolled to.
+    expect(document.activeElement).toBe(items[8]);
+    await pass(1000);
+    expect(document.activeElement).toBe(items[8]); // not taken back up to the listing's buttons
+    expect(scrolled.mock.calls.map(([o]) => (o as ScrollToOptions).top)).not.toContain(0);
+    // Down carries on from there: the page scrolls on down through the rest.
+    Object.defineProperties(pane, { clientHeight: { value: 600 }, scrollHeight: { value: 5000 } });
+    document.querySelectorAll<HTMLElement>('.content [data-focusable]').forEach((b, i) => { b.getBoundingClientRect = () => ({ left: 400, right: 700, top: -2000 + i * 120, bottom: -1920 + i * 120, width: 300, height: 80 }) as DOMRect; }); // scrolled past, above
+    items[8]!.getBoundingClientRect = () => ({ left: 400, right: 700, top: 300, bottom: 400, width: 300, height: 100 }) as DOMRect;
+    pane.getBoundingClientRect = () => ({ left: 350, right: 9000, top: 0, bottom: 600, width: 8650, height: 600 }) as DOMRect;
+    scrolled.mockClear();
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[8]);
+    expect((scrolled.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.top).toBeGreaterThan(pane.scrollTop);
+  });
+
+  it('says which of reviews and comments couldn’t be read, showing whatever could', async () => {
+    const events = [listing('vase'), review(0, VASE, '1', 'Lovely glaze.'), signed(people[4]!, 1111, [['A', VASE], ['K', '30402']], 'Does it come in green?', NOW + 5)];
+    const silentFor = (kind: number) => { const r = relay(events, (f) => (f.kinds?.includes(kind) ? 'silent' : 10)); return new Proxy({}, { get: () => r }) as Record<string, FakeRelay>; };
+    await start(silentFor(31555));
+    await open(); await pass(20_000);
+    let text = section()!.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Reviews couldn’t be loaded right now.');
+    expect(text).not.toContain('No reviews yet');
+    expect(text).toContain('Does it come in green?');
+    await start(silentFor(1111));
+    await open(); await pass(20_000);
+    text = section()!.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Score 100%');
+    expect(text).toContain('Lovely glaze.');
+    expect(text).toContain('Comments couldn’t be loaded right now.');
+  });
+
+  it('asks about its reviewers the same way on a TV that has seen them before as on a new one', async () => {
+    const events = [listing('vase'), listing('jug'), review(0, VASE, '1', 'Nice'), review(0, JUG, '1', 'Also nice'), review(1, JUG, '0', 'Leaks'), named(0, 'Ann'), named(1, 'Bob')];
+    const profiles = () => asked.filter((f) => f.kinds?.includes(0) && f.authors?.some((a) => people.some((p) => getPublicKey(p) === a))).map((f) => JSON.stringify(f));
+    // A new TV opens the jug.
+    await start({ [PLEB]: relay(events) });
+    await open(JUG);
+    const cold = profiles();
+    expect(cold.length).toBeGreaterThan(0);
+    // This TV opened the vase first (so knows Ann), then the jug: the same question about the jug's reviewers.
+    asked = [];
+    await start({ [PLEB]: relay(events) });
+    await open(VASE);
+    expect(app.face(getPublicKey(people[0]!)).status).toBe('known');
+    app.router.back(); await pass(1000);
+    asked = [];
+    await open(JUG);
+    expect(profiles()).toEqual(cold);
   });
 
   it('asks the same of the relays, whatever this TV has seen before', async () => {
@@ -124,11 +178,31 @@ describe('reviews on a product', () => {
 });
 
 describe('a shop’s reviews', () => {
+  it('belong to the listings shown: Try again with different ones asks again, and drops the older answer', async () => {
+    const CUP = `30402:${SHOP}:cup`;
+    const events = [listing('vase'), listing('jug'), review(0, VASE, '1', 'Lovely.'), review(1, CUP, '0', 'Chipped.')];
+    let conduitUp = false;
+    const conduit: FakeRelay = { events: [listing('cup')], after: ((f: Filter) => (f.kinds?.includes(30402) && !conduitUp ? 'silent' : 10)) as never };
+    // The first question (vase and jug) is slow to answer; the second (with the cup) quick.
+    const pleb = relay(events, (f) => (f.kinds?.includes(31555) && f['#d']?.length === 2 ? 1500 : 10));
+    await start({ [PLEB]: pleb, 'relay.conduit.market': conduit });
+    app.router.push({ name: 'shop', pubkey: SHOP });
+    for (let i = 0; i < 40 && !document.querySelector('[data-key="retry"]'); i++) await pass(250);
+    expect(asked.filter((f) => f.kinds?.includes(31555)).map((f) => f['#d'])).toEqual([[`a:${JUG}`, `a:${VASE}`].sort()]);
+    conduitUp = true;
+    document.querySelector<HTMLElement>('[data-key="retry"]')!.click();
+    await pass(9000);
+    expect(asked.filter((f) => f.kinds?.includes(31555)).map((f) => f['#d'])).toEqual([[`a:${JUG}`, `a:${VASE}`].sort(), [`a:${CUP}`, `a:${JUG}`, `a:${VASE}`].sort()]);
+    const chips = [...document.querySelectorAll('.shop .chip')].map((c) => c.textContent);
+    expect(chips).toContain('Score 50% · 2 reviews');
+    expect(section()!.textContent).toContain('Chipped.');
+  });
+
   it('rates the shop from its listings’ reviews, and says which listing each is of', async () => {
     const events = [listing('vase'), listing('jug'), review(0, VASE, '1', 'Lovely.'), review(1, JUG, '0', 'Leaks.'), review(2, JUG, '1', 'Fine.')];
     await start({ [PLEB]: relay(events) });
     app.router.push({ name: 'shop', pubkey: SHOP }); await pass(9000);
-    expect([...document.querySelectorAll('.shop .chip')].map((c) => c.textContent)).toContain('67% positive · 3 reviews');
+    expect([...document.querySelectorAll('.shop .chip')].map((c) => c.textContent)).toContain('Score 67% · 3 reviews');
     const reviewsAsked = asked.filter((f) => f.kinds?.includes(31555));
     expect(reviewsAsked.map((f) => f['#d'])).toEqual([[`a:${JUG}`, `a:${VASE}`].sort()]);
     const items = [...section()!.querySelectorAll('article')].map((a) => a.textContent);
