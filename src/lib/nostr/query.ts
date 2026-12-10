@@ -140,16 +140,23 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
         if (budget && ++received > budget.total) { cut = true; finish(); return false; }
         if (++sent <= perRelay) return true;
         if (!done) {
-          // Closed here, once, and first: finish() (which this may lead to) won't close it again.
-          if (sub) { subs.delete(sub); sub.close(); }
+          // Taken out of subs first, so finish() (which this may lead to) won't close it again; and
+          // closed only after its ending is recorded, because closing calls onclose at once (the
+          // library does), which must find it already done rather than count it as a failure.
+          const mine = sub;
+          if (mine) subs.delete(mine);
           if (budget) {
             // Cut off: not an answer (so no grace for the others), just one relay fewer to wait for.
             cut = true;
             done = true;
             ended++;
             if (key.includes(url)) keysOpen--;
+            mine?.close();
             if (ended === relays.length) finish();
-          } else end(true);
+          } else {
+            end(true);
+            mine?.close();
+          }
         }
         return false;
       };

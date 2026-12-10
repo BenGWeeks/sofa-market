@@ -193,7 +193,8 @@ describe('a budget, for strangers’ content', () => {
     subscribe: (_f, on) => {
       const p = plan[url]!;
       setTimeout(() => { for (const s of p.send) s(on); if (p.eose !== false) on.oneose(); }, p.at);
-      return { close: () => { closes.push(url); } };
+      // As nostr-tools does: closing a subscription calls its onclose at once.
+      return { close: () => { closes.push(url); on.onclose?.(); } };
     },
   });
   const deliver = (id: string) => (on: RelayLikeSub[1]) => on.onevent(ev(id));
@@ -228,6 +229,28 @@ describe('a budget, for strangers’ content', () => {
     const got = await ask({ a: { at: 10, send: flood, eose: false } }, { perRelay: 3, total: 100 });
     expect(got.closes).toEqual(['a']);
     expect(got.complete).toBe(false);
+  });
+
+  it('a cut relay’s own close (which calls onclose at once) neither ends a healthy peer early nor hides the cut', async () => {
+    const flood = Array.from({ length: 5 }, (_, i) => deliver(`x${i}`));
+    // The peer answers 50 ms after the cut: still kept.
+    const later = await ask({ a: { at: 10, send: flood, eose: false }, b: { at: 60, send: [deliver('b')] } }, { perRelay: 3, total: 100 });
+    expect(later.ids).toContain('b');
+    expect(later.complete).toBe(false);
+    // The peer finished first and the last relay is cut: still not complete.
+    const before = await ask({ b: { at: 5, send: [deliver('b')] }, a: { at: 10, send: flood, eose: false } }, { perRelay: 3, total: 100 });
+    expect(before.ids).toContain('b');
+    expect(before.complete).toBe(false);
+  });
+
+  it('without a budget, a key relay sending more than asked is still a whole answer', async () => {
+    const closes: string[] = [];
+    let result: { complete?: boolean; missing?: string[] } = {};
+    const r = makeQuery(scripted({ a: { at: 10, send: [deliver('1'), deliver('2')], eose: false } }, closes))(['a'], { kinds: [1], limit: 1 }, { key: ['a'], onDone: (_a, missing, all) => { result = { complete: all, missing }; } });
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS + 1);
+    expect((await r).map((e) => e.id)).toEqual(['1']);
+    expect(result).toEqual({ complete: true, missing: [] });
+    expect(closes).toEqual(['a']);
   });
 
   const big = (i: number, chars = 250_000) => (on: RelayLikeSub[1]) => on.onevent({ ...ev(`big${i}`), content: 'x'.repeat(chars) });
