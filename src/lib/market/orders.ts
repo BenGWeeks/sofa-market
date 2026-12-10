@@ -438,6 +438,7 @@ export class Orders {
   private gap(): void {
     this.readAt = 0;
     this.ownInbox = null;
+    this.d.onChange?.();
   }
 
   /**

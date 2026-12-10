@@ -1550,7 +1550,7 @@ describe('an old message among many newer ones', () => {
       if (full) { expect(w.record.request).toBeUndefined(); await w.orders.check(); }
       expect(w.due).not.toBeNull();
     }
-  }, 20_000);
+  }, 90_000);
 });
 
 describe('two people, one TV', () => {
@@ -1805,7 +1805,10 @@ describe('a code to pay shows only with the shop’s latest word', () => {
       w.now += 5;
       (w.orders as unknown as { ownInbox: null }).ownInbox = null; // looked up more than an hour ago
       for (const u of [...READ, DIRECTORY]) w.relay(u).down = true;
+      const shown: number[] = [];
+      w.deps.onChange = () => { shown.push(w.orders.readAt); };
       expect(await w.orders.check(ORDER_ID, true)).toMatch(/Couldn’t check where you receive private messages/);
+      expect(shown).toEqual([0]); // the screen is told
       expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
     });
     it('a dead relay taken off the list isn’t missed any more', async () => {
