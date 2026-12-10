@@ -152,6 +152,22 @@ describe('what is on screen stays', () => {
     expect(app.router.current.screen.name).toBe('category');
   });
 
+  it('Home: a newer version that isn’t fit for it shows only a plain notice, in the same place, focused or not', async () => {
+    const worse = signed(shops[0]!, 30402, [['d', 'Pottery'], ['title', 'Explicit photos'], ['price', '100', 'SATS'], ['image', 'https://img.example/b.jpg'], ['t', 'kitchen']], '', NOW + 10);
+    await start({ [GENERAL]: { after: 10, events: [item('Pottery'), item('Cup', 1, NOW - 5)] }, [PLEB]: { after: 2500, events: [worse] } });
+    await pass(1800);
+    const just = () => [...document.querySelectorAll('.content .shelf')].find((s) => s.getAttribute('aria-label') === 'Just listed')!;
+    expect([...just().querySelectorAll('.card .title')].map((e) => e.textContent)).toEqual(['Pottery', 'Cup']);
+    just().querySelector<HTMLElement>('.card')!.focus();
+    await pass(6000);
+    expect([...just().querySelectorAll('.card .title')].map((e) => e.textContent)).toEqual(['No longer shown here', 'Cup']);
+    expect(page()).not.toMatch(/Explicit/);
+    expect(just().querySelector('img[src*="b.jpg"]')).toBeNull();
+    just().querySelector<HTMLElement>('.card')!.click();
+    await pass(50);
+    expect(app.router.current.screen.name).toBe('home');
+  });
+
   it('one found gone, and then back on sale, can be opened again', async () => {
     await start({ [GENERAL]: { after: 10, events: [item('Bowl')] } }, { name: 'category', tag: 'kitchen' });
     await pass(3000);

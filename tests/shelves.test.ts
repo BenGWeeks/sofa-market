@@ -115,7 +115,7 @@ describe('which shelf', () => {
   });
 
   it.each([
-    ['English', 'My virginity (postcoital)', 'Intercourse, oil on canvas', 'Sexy calendar', 'Vintage erotica', 'Lace lingerie set', 'Boudoir shots', 'Naked lady statue', 'Nudes 2026', 'Cards, 18+', 'Kama Sutra deck'],
+    ['English', 'Lap dance videos', 'Private lap dances on demand', 'Private cam show', 'Webcam strip show', 'After dark', 'Couples bundle with love egg', 'Stroker for him', 'My virginity (postcoital)', 'Intercourse, oil on canvas', 'Sexy calendar', 'Vintage erotica', 'Lace lingerie set', 'Boudoir shots', 'Naked lady statue', 'Nudes 2026', 'Cards, 18+', 'Kama Sutra deck'],
     ['Spanish', 'Juguete sexual', 'Virginidad', 'Cuadro erótico', 'Mujer desnuda', 'Lencería de encaje', 'Fotos íntimas', 'Solo para adultos', 'Preservativos x12'],
     ['Portuguese', 'Virgindade', 'Brinquedo sexual', 'Arte erótica', 'Fotos quentes', 'Mulher nua', 'Conteúdo adulto', 'Camisinhas'],
     ['Italian', 'Sesso e amore', 'Verginità', 'Foto intime', 'Nudo artistico', 'Giocattoli erotici', 'Vietato ai minori', 'Rivista erotica'],
@@ -137,7 +137,10 @@ describe('which shelf', () => {
     expect(homeworthy(item(1, 1, { title: 'Wallet', description: 'Not for shitcoins.' }), {})).toBe(true);
   });
   it('but not what only looks like it', () => {
-    for (const t of ['Extra virgin olive oil', 'Virgin Mary icon', 'Sextant', 'Essex map', 'Unisex t-shirt', 'Moby Dick, hardback', 'Analog camera', 'Peñíscola beach', 'Au sein de la guerre', 'Cockpit poster', 'Adult bicycle helmet', 'Casco para adultos', 'Fahrradhelm für Erwachsene', 'Middlesex, 1900', '1800 sats, size 18', 'Assam tea', 'Bassist mug', 'Finance for adults']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(true);
+    for (const t of ['Extra virgin olive oil', 'Virgin Mary icon', 'Sextant', 'Essex map', 'Unisex t-shirt', 'Moby Dick, hardback', 'Analog camera', 'Peñíscola beach', 'Au sein de la guerre', 'Cockpit poster', 'Adult bicycle helmet', 'Casco para adultos', 'Fahrradhelm für Erwachsene', 'Middlesex, 1900', '1800 sats, size 18', 'Assam tea', 'Bassist mug', 'Finance for adults', 'Wire strippers', 'Paint stripper', 'Concrete vibrator', 'Pussy willow cuttings', 'Ford Escort workshop manual', 'Sussex landscape print', 'Grape hyacinth bulbs']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(true);
+    // However long the description, all of it is read.
+    expect(homeworthy(item(1, 1, { title: 'Photo album', description: `${'A lovely album. '.repeat(400)}Includes explicit photos.` }), {})).toBe(false);
+    expect(sensitive(item(1, 1, { title: 'Starter kit', description: `${'Everything you need. '.repeat(320)}Home HIV test kit, for personal use.` }))).toBe(true);
     // "Not stolen", "no steroids": only what it is called counts.
     expect(homeworthy(item(1, 1, { title: 'Wallet', description: 'Useless if stolen.' }), {})).toBe(true);
   });
@@ -218,7 +221,7 @@ describe('who delivers here', () => {
     expect(list.map((p) => label(d.of(p), f(true, false, true), 'GB'))).toEqual(['Delivers to UK', 'Delivery not stated', 'Digital', 'Delivery not stated', 'Delivery not stated']);
     expect(label(d.of(list[1]!), f(false, false), 'GB')).toBe('');
     // Where the shop is, when that is what they asked for and it doesn't say.
-    expect([list[0]!, list[2]!, list[1]!, list[3]!].map((p) => label(d.of(p), f(false, true, true), 'GB'))).toEqual(['Shop location not stated', 'Shop location not stated', 'Delivery not stated', 'Delivery not stated']);
+    expect([list[0]!, list[2]!, list[1]!, list[3]!].map((p) => label(d.of(p), f(false, true, true), 'GB'))).toEqual(['Shop location not stated', 'Shop location not stated', 'Shop location not stated', '']);
     expect(label({ ...d.of(list[0]!), from: 'no' }, f(false, true), 'GB')).toBe('Shop isn’t in UK');
     expect(label({ ...d.of(list[0]!), to: 'no' }, f(true, true), 'GB')).toBe('Doesn’t deliver to UK');
     d.move('DE');
@@ -257,6 +260,16 @@ describe('who delivers here', () => {
     expect(place.label(a)).toBe('Delivers to UK');
     place.set({ to: true });
     expect(place.fits(a)).toBe(true);
+    // Remembered from another day, then everybody answers without it: the shop has retired it.
+    const heard = vi.fn(), c = item(3, 3, uses(option({ coord: 'z' })));
+    place.listen(heard);
+    place.learn([option({ coord: 'z' })], true);
+    expect(place.fits(c)).toBe(true);
+    fail = false; ask.mockImplementationOnce(async () => []);
+    place.want([c]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place.fits(c)).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(2);
     expect(saved.at(-1)).toEqual({ country: 'GB', filters: { to: true, from: false, unsaid: false } });
     expect(await place.reaching()).toHaveLength(1);
     vi.useRealTimers();
@@ -279,6 +292,8 @@ describe('what is kept for the next visit', () => {
     expect(unpack(good, now + 13 * 86_400_000).products).toHaveLength(1);
     expect(unpack(good, now + 15 * 86_400_000).products).toEqual([]);
     expect(unpack(good, now - 1000).products).toEqual([]);
+    // The earlier format put what was looked at first: it is thrown away unread.
+    expect(unpack({ ...good, v: 1 }, now).products).toEqual([]);
     const p = good.products[0] as Record<string, unknown>;
     for (const bad of [null, 5, {}, { ...p, address: 'x' }, { ...p, price: { amount: -1, currency: 'GBP' } }, { ...p, id: 'nope' }, { ...p, expires: 5 }, { ...p, contentWarning: true }]) expect(unpack({ ...good, products: [bad] }, now).products, JSON.stringify(bad)).toEqual([]);
     expect(unpack({ ...good, products: [{ ...p, images: [{ url: 'javascript:alert(1)' }] }] }, now).products[0]!.images).toEqual([]);

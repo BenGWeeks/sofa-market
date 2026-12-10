@@ -1,16 +1,23 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { inStock, type Product } from '../lib/market/model';
+  import { notForHome } from '../lib/market/unfit';
   import ShopName from './ShopName.svelte';
-  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Without its picture, which would have to come from the shop's own server. */ bare?: boolean } = $props();
-  const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone);
-  const open = () => (gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
+  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false, home = false }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Without its picture, which would have to come from the shop's own server. */ bare?: boolean; /** On Home: a newer version that isn't fit for it shows only a plain notice, in the same place. */ home?: boolean } = $props();
+  const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone), hidden = $derived(home && notForHome(product));
+  const open = () => (hidden ? app.toast('This listing is no longer shown here.', 'error') : gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
   const delivery = $derived(app.place.label(product));
   const image = $derived(bare ? '' : product.images[0]?.url ?? '');
   const price = $derived(app.priceCard(product));
   let broken = $state('');
 </script>
 
+{#if hidden}
+<button class="card gone" data-focusable data-key="{name}p-{product.address}" onclick={open}>
+  <div class="art"><span class="ph">&nbsp;</span></div>
+  <div class="meta"><p class="title">No longer shown here</p><p class="price">&nbsp;</p><p class="small muted line">&nbsp;</p>{#if shops}<p class="small muted line">&nbsp;</p>{/if}</div>
+</button>
+{:else}
 <button class="card" class:gone data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{name}p-{product.address}" onclick={open}>
   <div class="art">
     {#if image && broken !== image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => (broken = image)} />{:else}<span class="ph">{product.title.slice(0, 1)}</span>{/if}
@@ -25,6 +32,7 @@
     {#if shops}<p class="small muted line"><ShopName pubkey={product.pubkey} {ask} /></p>{/if}
   </div>
 </button>
+{/if}
 
 <style>
   /* Every card is the same shape: a fixed 3:2 picture (cropped to fit, whatever its own shape)
