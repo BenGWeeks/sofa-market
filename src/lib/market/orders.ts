@@ -33,7 +33,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, canClose, canReceive, deliveryOf, finished, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canClose, canReceive, deliveryOf, finished, stoppedRetrying, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -79,8 +79,6 @@ export type PlaceResult =
   | { state: 'refused'; reason: string };
 
 const INBOX_CACHE_S = 3600;
-/** An order that still hasn't got through by then needs the buyer to say "go on": prices and plans change. */
-const KEEP_TRYING_S = 24 * 3600;
 /** After the phone said no (or nothing), don't ask it again by ourselves for a while. */
 const PHONE_REST_S = 15 * 60;
 /** The inbox is read back to the oldest order that is still young enough to be answered. */
@@ -92,7 +90,9 @@ export const SHOW_S = 90;
 /** Less than this left, and the code isn't worth showing. */
 const MIN_SHOW_S = 10;
 type Shown = { hash: string; until: number; seconds: number };
-const FINISHED = 'This order is finished, so this TV sends the shop nothing more about it. Write to the shop from your Nostr app if you need to.';
+const FINISHED = 'This order is finished, so this isn’t sent. Write to the shop from your Nostr app if you need to.';
+/** "I've paid" on an order that finished meanwhile: nothing goes now, but a later proof's receipt still does. */
+const PAID_FINISHED = 'This order is finished. Pressing this sends the shop nothing. If a payment proof arrives later, its receipt still goes.';
 /** Notices made the same way on every try: their two wraps can be signed and saved one at a time. */
 const AGAIN: Outgoing['what'][] = ['receipt', 'paid', 'unpaid', 'cancel'];
 const FINISH_FIRST = 'Finish your current order first: this TV takes one open order at a time.';
@@ -391,13 +391,14 @@ export class Orders {
   // --- sending --------------------------------------------------------------------------------
 
   /** Seal, wrap and SAVE a follow-up message, then send what is waiting. Returns '' or why it isn't out yet. */
-  private async post(orderId: string, what: Outgoing['what'], template: EventTemplate, hash?: string, also: () => Partial<OrderRecord> = () => ({})): Promise<string> {
+  private async post(orderId: string, what: Outgoing['what'], template: EventTemplate, hash?: string, also: () => Partial<OrderRecord> = () => ({}), signed?: (shopWrap: string) => void): Promise<string> {
     const r = this.own(orderId), item = { what, ...(hash ? { hash } : {}) };
     // A notice (see tellShop) is saved one wrap at a time, as each is signed: here the shop's, with a note
     // that the buyer's copy is owed; the buyer's is asked for later, after every shop notice (makeCopies).
     // Anything else is saved whole, both wraps, or not at all, and sent at once.
     if (!AGAIN.includes(what)) {
       const shop = await this.sign(orderId, 'shop', template), me = await this.sign(orderId, 'me', template), more = also();
+      signed?.(shop.id);
       this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: shop }, { ...item, to: 'me', wrap: me, of: shop.id }] });
       return this.flush(orderId);
     }
@@ -538,7 +539,7 @@ export class Orders {
     for (const r of this.d.history.records.filter((x) => x.mode === 'live' && x.buyer === buyer && (!only || x.orderId === only))) {
       const watching = this.watched(r).length > 0;
       if (!hasWork(r) && !watching) continue;
-      if (!only && r.stage === 'sending' && !r.cancelled && this.now() - r.createdAt > KEEP_TRYING_S) continue;
+      if (!only && stoppedRetrying(r, this.now())) continue;
       // Each step on its own: one that fails, or that the phone won't sign, doesn't keep the next from its try.
       const step = (job: () => Promise<unknown>) => job().catch(() => { /* still pending; tried again next time */ });
       await this.locked(r.orderId, async () => {
@@ -719,9 +720,10 @@ export class Orders {
         ...(request.amountSats === agreedOf(r) ? { answer: 'agreed' as const } : {}),
       };
     }
-    // The shop answered about this order, so it has it: delivered, whatever a relay said. Only the shop's wrap
-    // is done with; the buyer's own copy still goes.
-    if (r.stage === 'sending') Object.assign(patch, { stage: 'sent', outbox: (patch.outbox ?? r.outbox).filter((o) => !(o.to === 'shop' && o.what === 'order')) });
+    // An order status, shipping update or payment request for it says the shop has the order: delivered, whatever
+    // a relay said. A chat doesn't: it may be to say it never came. Only the shop's wrap is done with; the
+    // buyer's own copy still goes.
+    if (r.stage === 'sending' && messages.some((m) => m.type === 'status' || m.type === 'shipping' || m.type === 'payment-request')) Object.assign(patch, { stage: 'sent', outbox: (patch.outbox ?? r.outbox).filter((o) => !(o.to === 'shop' && o.what === 'order')) });
     if (ends) Object.assign(patch, { ...(ends === 'cancelled' ? { cancelled: 'shop' as const } : {}), ...finishing({ ...r, ...patch } as OrderRecord) });
     // Completed once, completed for good: a later status doesn't undo it.
     if (!r.completedAt && (ends === 'completed' || r.orderStatus === 'completed')) patch.completedAt = Math.floor(this.now());
@@ -825,7 +827,7 @@ export class Orders {
     return this.locked(orderId, async () => {
       const a = this.own(orderId).attempts.find((x) => x.hash === hash), r = this.own(orderId);
       if (!a) throw new Error('There is no such invoice on this order.');
-      if (finished(r) && !a.reopened) throw new Error(FINISHED);
+      if (finished(r) && !a.reopened) throw new Error(PAID_FINISHED);
       if (quietWithdrawal(r, a)) {
         // The question the provider reopened, answered "I've paid" where nothing new should go: on a finished order,
         // or when the shop has the claim for sure. The correction is withdrawn here, and the claim stands again
@@ -898,7 +900,11 @@ export class Orders {
       if (!body) throw new Error('Nothing to send.');
       const r = this.own(orderId);
       if (finished(r)) throw new Error(FINISHED);
-      return this.post(orderId, 'message', generalMessage({ shop: r.merchant, orderId, text: body, at: this.now() }));
+      let mine = '';
+      await this.post(orderId, 'message', generalMessage({ shop: r.merchant, orderId, text: body, at: this.now() }), undefined, undefined, (id) => { mine = id; });
+      // What is said is about this message only, never the rest of the queue.
+      const d = deliveryOf(this.own(orderId), 'message', mine);
+      return d === 'unconfirmed' ? UNCONFIRMED : d === 'waiting' ? 'Your message isn’t in the shop’s inbox yet. This TV keeps trying.' : '';
     });
   }
 

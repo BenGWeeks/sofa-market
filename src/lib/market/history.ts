@@ -296,8 +296,15 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 
 /** Something is still to be sent, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || !!r.copiesOwed?.length || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
-/** Each message the buyer sends the shop about an order. */
-export type ToShop = 'order' | 'payment-request' | 'paid' | 'receipt' | 'unpaid' | 'cancel';
+/** Each message the buyer sends the shop about an order. A chat ('message') is named by its shop wrap's id. */
+export type ToShop = 'order' | 'payment-request' | 'paid' | 'receipt' | 'unpaid' | 'cancel' | 'message';
+/** An order that still hasn't got through by then needs the buyer to say "go on": prices and plans change. */
+export const KEEP_TRYING_S = 24 * 3600;
+/** Past that, nothing for this order is tried again by itself: only "Send again now" does. */
+export const stoppedRetrying = (r: OrderRecord, now: number): boolean => r.stage === 'sending' && !r.cancelled && now - r.createdAt > KEEP_TRYING_S;
+export const STOPPED = 'This TV has stopped retrying. Press Send again now.';
+/** "This TV keeps trying", or, once it has stopped by itself, that it has. */
+export const retrying = (text: string, stopped: boolean): string => (stopped ? text.replace(/This TV keeps trying( for a day)?\./g, STOPPED) : text);
 /**
  * Where one message to the shop is: a relay took it ('sent'); tried at a relay that never answered, so it may
  * well be there ('unconfirmed'); or never tried, or clearly refused by every relay, so it isn't ('waiting').
@@ -306,23 +313,33 @@ export type ToShop = 'order' | 'payment-request' | 'paid' | 'receipt' | 'unpaid'
  */
 export function deliveryOf(r: OrderRecord, what: ToShop, hash = ''): 'sent' | 'unconfirmed' | 'waiting' | null {
   const a = r.attempts.find((x) => x.hash === hash);
-  const queued = r.outbox.find((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || what === 'order' || o.hash === hash));
-  const state = what === 'order' ? (r.stage === 'sent' ? 'sent' : 'pending') : what === 'payment-request' ? (queued ? 'pending' : undefined)
+  const queued = r.outbox.find((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || what === 'order' || (what === 'message' ? o.wrap.id === hash : o.hash === hash)));
+  const state = what === 'order' ? (r.stage === 'sent' ? 'sent' : 'pending') : what === 'payment-request' || what === 'message' ? (queued ? 'pending' : undefined)
     : what === 'paid' ? a?.notice : what === 'receipt' ? a?.receipt : what === 'unpaid' ? a?.correction : r.cancelNotice;
   if (!state) return null;
   if (state === 'sent') return 'sent';
   return state === 'tried' || queued?.tried ? 'unconfirmed' : 'waiting';
 }
 export const UNCONFIRMED = 'Delivery hasn’t been confirmed. This TV keeps trying.';
+/**
+ * Where each message for the shop that hasn't been taken is, one by one: also one not signed yet (a receipt
+ * the phone hasn't signed is 'waiting'). `skip`: one the buyer must answer for first.
+ */
+export function undelivered(r: OrderRecord, skip: (what: ToShop, hash: string) => boolean = () => false): ('unconfirmed' | 'waiting')[] {
+  const all = [r.stage === 'sending' && !finished(r) ? deliveryOf(r, 'order') : null, deliveryOf(r, 'cancel')];
+  for (const a of r.attempts) for (const what of ['payment-request', 'paid', 'receipt', 'unpaid'] as const) if (!skip(what, a.hash)) all.push(deliveryOf(r, what, a.hash));
+  for (const o of r.outbox) if (o.to === 'shop' && o.what === 'message') all.push(deliveryOf(r, 'message', o.wrap.id));
+  return all.filter((d): d is 'unconfirmed' | 'waiting' => d === 'unconfirmed' || d === 'waiting');
+}
 /** What "I've paid" says when it only withdraws a held correction here (see quietWithdrawal). */
-export const WITHDRAWN_SURE = 'The shop already has your message that you’ve paid, so nothing more is sent.';
+export const WITHDRAWN_SURE = 'The shop already has your message that you’ve paid, so pressing this sends nothing new.';
 export const WITHDRAWN_UNSURE = 'Withdrawn here, and nothing was sent: this order is finished. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
 
 /**
  * What to say after the buyer's action, from that message's own saved status, read when it is done: never
  * from the rest of the queue. `ok`: the shop's inbox relay took it. null: nothing of its own to say.
  */
-export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): { text: string; ok: boolean } | null {
+export function ownSay(r: OrderRecord | undefined, what: Exclude<ToShop, 'order' | 'payment-request' | 'message'>, hash = ''): { text: string; ok: boolean } | null {
   if (!r) return null;
   // Tried at a relay with no answer: it may well be there. Never tried, or clearly refused: it isn't.
   const tried = deliveryOf(r, what, hash) === 'unconfirmed';

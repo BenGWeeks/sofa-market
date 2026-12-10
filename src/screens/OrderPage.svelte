@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, claimStands, deliveryOf, ownSay, quietWithdrawal, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type OrderRecord, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, claimStands, deliveryOf, ownSay, quietWithdrawal, retrying, stoppedRetrying, undelivered, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type OrderRecord, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -32,6 +32,8 @@
   const over = $derived(!!record && live && finished(record));
   const step = $derived(record ? stepOf(record, now) : 'waiting');
   const proven = $derived(record ? provenOf(record) : []);
+  /** Past a day without getting through, nothing is retried by itself: the page says so, not that it keeps trying. */
+  const stopped = $derived(!!record && stoppedRetrying(record, now));
   /** The one invoice to be done with before there can be another. */
   const invoice = $derived(record && live ? unresolvedOf(record)[0] : undefined);
   /** The code to pay, after "Show code to pay" read the inbox: until when, and for which invoice. */
@@ -51,6 +53,9 @@
   const unproven = $derived(record && live ? record.attempts.filter((a) => !a.provenAt && !untold(record, a.hash)) : []);
   const clock = (s: number) => new Date(s * 1000).toLocaleString('en-GB', s - now > 12 * 3600 ? { dateStyle: 'medium', timeStyle: 'short' } : { timeStyle: 'short' });
 
+  /** Where "I've paid" is, from its own delivery. */
+  const claimSays = (d: ReturnType<typeof deliveryOf>) => d === 'sent' ? 'Its inbox relay accepted your message.' : d === 'unconfirmed' ? `Your message went out. ${UNCONFIRMED}`
+    : d === 'waiting' ? 'Your message isn’t in its inbox yet. This TV keeps trying.' : 'You can tell it that you’ve paid.';
   /** In place of a code to pay: where this order is, in words. */
   const view = $derived.by((): { title: string; lines: string[]; good?: boolean } => {
     const other = invoice ? [`This TV also showed an invoice for ${app.satsWithFiat(invoice.amountSats)}. If you paid that too, say so here.`] : [];
@@ -78,7 +83,7 @@
       case 'moved-on': return r.orderStatus === 'confirmed'
         ? { title: 'The shop says it’s paid', lines: ['That’s the shop’s word: this TV has no proof of a payment.'], good: true }
         : { title: `The shop says: ${statusLabel(r.orderStatus!)}`, lines: ['That’s about the order, and not proof of a payment. If the shop still wants paying, it sends a payment request.'], good: true };
-      case 'reported': return { title: invoice!.settledAt ? 'The payment provider says it’s paid' : 'You said you’ve paid', good: true, lines: [app.satsWithFiat(invoice!.amountSats), `There is no proof of it here, so the shop has no receipt. ${invoice!.notice === 'sent' ? 'Its inbox relay accepted your message.' : invoice!.notice === 'tried' ? `Your message went out. ${UNCONFIRMED}` : invoice!.notice ? 'Your message isn’t in its inbox yet. This TV keeps trying.' : 'You can tell it that you’ve paid.'}`] };
+      case 'reported': return { title: invoice!.settledAt ? 'The payment provider says it’s paid' : 'You said you’ve paid', good: true, lines: [app.satsWithFiat(invoice!.amountSats), `There is no proof of it here, so the shop has no receipt. ${claimSays(deliveryOf(r, 'paid', invoice!.hash))}`] };
       case 'ran-out': return { title: 'Did you pay?', lines: [`The invoice for ${app.satsWithFiat(invoice!.amountSats)} has run out. Don’t pay it any more.`, 'Look in your wallet before you answer. Until you do, this TV shows no other invoice.'] };
       case 'telling': return { title: 'Telling the shop first', lines: [deliveryOf(r, 'payment-request', invoice!.hash) === 'unconfirmed'
         ? `The invoice is ready, and your message about it went out. ${UNCONFIRMED} It appears here once a relay confirms it. Nothing to pay until then.`
@@ -107,9 +112,9 @@
     try {
       const waiting = await job();
       if (!same()) return;
-      const own = typeof say === 'function' ? say() : null;
-      if (own) app.toast(own.text, own.ok ? 'ok' : undefined);
-      else if (waiting) app.toast(waiting);
+      const own = typeof say === 'function' ? say() : null, r = app.myOrder(orderId), off = !!r && stoppedRetrying(r, Date.now() / 1000);
+      if (own) app.toast(retrying(own.text, off), own.ok ? 'ok' : undefined);
+      else if (waiting) app.toast(retrying(waiting, off));
       else if (typeof say === 'string' && say) app.toast(say, 'ok');
     } catch (e) {
       if (same()) app.toast((e as Error).message, 'error');
@@ -182,12 +187,13 @@
     const held = r.attempts.filter((a) => a.reopened && a.correction === 'pending'), heldHash = new Set(held.map((a) => a.hash));
     const heldWraps = new Set(r.outbox.filter((o) => o.to === 'shop' && o.what === 'unpaid' && heldHash.has(o.hash!)).map((o) => o.wrap.id));
     const untried = new Set(r.outbox.filter((o) => heldWraps.has(o.wrap.id) && !o.tried).map((o) => o.wrap.id));
-    const forShop: OrderRecord = { ...r, outbox: r.outbox.filter((o) => o.to === 'shop' && !heldWraps.has(o.wrap.id)), copiesOwed: [], attempts: r.attempts.filter((a) => !heldHash.has(a.hash)) };
     const copies = r.outbox.some((o) => o.to === 'me' && !(o.of && untried.has(o.of))) || !!r.copiesOwed?.some((c) => !untried.has(c.shopWrap));
-    // From each message's own saved evidence: one tried with no answer may well be with the shop already.
-    const left = forShop.outbox, unsure = left.filter((o) => o.tried).length, notYet = left.length - unsure;
-    const status = notYet && unsure ? `Some of your messages aren’t in the shop’s inbox yet. For the rest: ${UNCONFIRMED}`
-      : notYet || (!unsure && hasWork(forShop)) ? 'Not through yet. This TV keeps trying.' : unsure ? UNCONFIRMED : '';
+    // Each message from its own saved evidence, also one not signed yet: one tried with no answer may well be
+    // with the shop already; only one never tried, or clearly refused, isn't.
+    const left = undelivered(r, (what, hash) => what === 'unpaid' && heldHash.has(hash));
+    const unsure = left.filter((d) => d === 'unconfirmed').length, notYet = left.length - unsure;
+    const status = notYet && unsure ? `${notYet === 1 ? 'One of your messages isn’t' : `${notYet} of your messages aren’t`} in the shop’s inbox yet. For ${unsure === 1 ? 'another' : `${unsure} others`}: ${UNCONFIRMED}`
+      : notYet ? 'Not through yet. This TV keeps trying.' : unsure ? UNCONFIRMED : '';
     if (!held.length) return status || (copies ? 'Your copy is being sent.' : '');
     const answer = `Answer the question about invoice ${shortHash(held[0]!)} (${app.satsWithFiat(held[0]!.amountSats)}) first.`;
     return [status, copies && !status ? 'Your copy is being sent.' : '', answer].filter(Boolean).join(' ');
@@ -277,7 +283,7 @@
           <p class="small">{invoice.provider ? `Paid to ${invoice.provider.host}, the provider the shop chose. It calls this payment “${invoice.provider.description}”.` : `Invoice sent by the shop, made by the Lightning node ${invoice.payee.slice(0, 8)}…${invoice.payee.slice(-6)}.`} This TV can’t prove that the money reaches the shop.</p>
           <p class="muted">Scan with your phone’s Lightning wallet to pay. {invoice.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'}</p>
         {:else}
-          <div class="placeholder" class:good={view.good}><strong>{view.title}</strong>{#each [...view.lines, ...corrections] as l (l)}<span>{l}</span>{/each}</div>
+          <div class="placeholder" class:good={view.good}><strong>{view.title}</strong>{#each [...view.lines, ...corrections].map((l) => retrying(l, stopped)) as l (l)}<span>{l}</span>{/each}</div>
         {/if}
       </div>
       <div class="stack">

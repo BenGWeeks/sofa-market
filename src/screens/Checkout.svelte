@@ -94,7 +94,8 @@
   const current = $derived(!busy && app.mode === 'live' ? app.openOrder() : '');
   const unheard = $derived(!busy && app.mode === 'live' && !current ? app.cancellingWith(merchant) : '');
   /** Tried with no answer: it may well be with the shop, so it isn't said not to have reached it. */
-  const unheardTried = $derived(!!unheard && !!app.history.get(unheard) && deliveryOf(app.history.get(unheard)!, 'cancel') === 'unconfirmed');
+  const unheardRecord = $derived(unheard ? app.myOrder(unheard) : undefined);
+  const unheardTried = $derived(!!unheardRecord && deliveryOf(unheardRecord, 'cancel') === 'unconfirmed');
   onMount(load);
   // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
   const keepFresh = setInterval(() => {

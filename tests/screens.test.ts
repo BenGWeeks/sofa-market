@@ -475,7 +475,7 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
     await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
     await pass(2000);
     expect([app.history.get(ORDER_ID)!.attempts[0]!.correction, page(), relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)])
-      .toEqual([undefined, expect.not.stringMatching(/Did you pay this invoice\?/), before, ['The shop already has your message that you’ve paid, so nothing more is sent.']]);
+      .toEqual([undefined, expect.not.stringMatching(/Did you pay this invoice\?/), before, ['The shop already has your message that you’ve paid, so pressing this sends nothing new.']]);
   });
   it.each(STATES)('“I’ve paid” when the order is %s and that isn’t sure: an open order says it again; a finished one says the shop may not have it', async (_name, over, otherProven) => {
     await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven, false)));
@@ -600,6 +600,64 @@ describe('a message the shop’s inbox kept, but whose answer was lost', () => {
     expect(page()).toContain(`Receipt for ${app.satsWithFiat(50)}, payment hash ${short(j.paymentHash)}: Your receipt went out, with the proof. Delivery hasn’t been confirmed. This TV keeps trying.`);
     expect(page()).not.toMatch(DENIES);
   });
+  it.each([true, false])('past a day, an order not through (tried: %s) says the TV has stopped retrying, not that it keeps trying', async (tried) => {
+    const [item] = await queued('order');
+    relays['shop-inbox.example']!.ackLost = true;
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order({ stage: 'sending', createdAt: NOW - 25 * 3600, outbox: [{ ...item!, ...(tried ? { tried: true as const } : {}) }] })));
+    await until(() => expect(page()).toMatch(/This TV has stopped retrying\. Press Send again now\./));
+    expect(page()).toContain(tried ? 'Your order went out. Delivery hasn’t been confirmed. This TV has stopped retrying. Press Send again now.'
+      : 'The shop’s inbox hasn’t taken the order so far. This TV has stopped retrying. Press Send again now.');
+    expect(page()).not.toMatch(/keeps trying/);
+    if (!tried) return;
+    // “Send again now” tries, and what it says is the same.
+    const earlier = new Set(app.toasts), again: string[] = [];
+    await press('resend');
+    for (let i = 0; i < 60 && !again.length; i++) { await pass(500); for (const t of app.toasts) if (!earlier.has(t)) again.push(t.text); }
+    expect(again).toEqual(['Delivery hasn’t been confirmed. This TV has stopped retrying. Press Send again now.']);
+  });
+
+  it('“I’ve paid” on an order the shop finishes while the dialog is open: nothing is sent, and no promise that nothing more goes', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(ranOut()));
+    await until(() => expect(button('paid')).toBeTruthy());
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('paid');
+    app.history.update(ORDER_ID, { orderStatus: 'completed', completedAt: NOW - 50 }); // the shop completes it meanwhile
+    await press('Yes, I’ve paid');
+    await pass(2000);
+    expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)])
+      .toEqual([before, ['This order is finished. Pressing this sends the shop nothing. If a payment proof arrives later, its receipt still goes.']]);
+  });
+
+  it('“Send again now” with one receipt kept with its answer lost and another the phone hasn’t signed: says both', async () => {
+    const a = makeInvoice({ sats: TOTAL, at: NOW - 9000, preimage: '4a'.repeat(32) }), i = checkInvoice(a, { sats: TOTAL, now: NOW - 8900 });
+    const b = makeInvoice({ sats: 50, at: NOW - 5000, preimage: '4b'.repeat(32) }), j = checkInvoice(b, { sats: 50, now: NOW - 4900 });
+    const wrap = await wrapFrom({ kind: 14, created_at: NOW - 100, tags: [['p', MERCHANT]], content: 'receipt' }, MERCHANT, buyerSk);
+    relays['shop-inbox.example']!.ackLost = true;
+    phone.signEvent = () => Promise.reject(new Error('Rejected on the phone')); // receipt B can't be signed
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order({ answered: true, outbox: [{ what: 'receipt', to: 'shop', wrap, hash: i.paymentHash, tried: true }], attempts: [
+      { hash: i.paymentHash, invoice: a, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 9000, payee: i.payee, provenAt: NOW - 200, receipt: 'pending', preimage: '4a'.repeat(32) },
+      { hash: j.paymentHash, invoice: b, amountSats: 50, expiresAt: j.expiresAt, offeredAt: NOW - 5000, payee: j.payee, provenAt: NOW - 100, receipt: 'pending', preimage: '4b'.repeat(32) },
+    ] })));
+    await until(() => expect(button('resend')).toBeTruthy());
+    await pass(1000);
+    const earlier = new Set(app.toasts), again: string[] = [];
+    await press('resend');
+    for (let k = 0; k < 60 && !again.length; k++) { await pass(500); for (const t of app.toasts) if (!earlier.has(t)) again.push(t.text); }
+    expect(again).toEqual(['One of your messages isn’t in the shop’s inbox yet. For another: Delivery hasn’t been confirmed. This TV keeps trying.']);
+  });
+
+  it('the checkout’s cancel-first panel follows the cancellation’s own delivery as it changes', async () => {
+    const wrap = await wrapFrom({ kind: 14, created_at: NOW - 100, tags: [['p', MERCHANT]], content: 'cancel' }, MERCHANT, buyerSk);
+    relays['shop-inbox.example']!.after = 'down'; // nothing gets there while the panel is up
+    await start({ name: 'checkout', merchant: MERCHANT }, () => app.history.add(order({ cancelled: 'buyer', cancelledAt: NOW - 100, cancelNotice: 'pending', outbox: [{ what: 'cancel', to: 'shop', wrap }] })));
+    await until(() => expect(page()).toMatch(/Your cancellation hasn’t reached the shop yet/));
+    app.history.update(ORDER_ID, { outbox: [{ what: 'cancel', to: 'shop', wrap, tried: true }] }); // tried meanwhile, with no answer
+    app.historyChanged();
+    await settle();
+    expect(page()).toMatch(/Your cancellation went out.*Delivery hasn’t been confirmed\. This TV keeps trying\./);
+    expect(page()).not.toMatch(/hasn’t reached/);
+  });
+
   it.each(SWEEP)('%s, kept with its answer lost: the page, every toast and “Send again now” say delivery isn’t confirmed', async (_name, make, act) => {
     const r = await make();
     relays['shop-inbox.example']!.ackLost = true;

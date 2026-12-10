@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { canCancel, claimStands, deliveryOf, hasWork, ownSay, UNCONFIRMED, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { canCancel, claimStands, deliveryOf, hasWork, KEEP_TRYING_S, ownSay, retrying, stoppedRetrying, UNCONFIRMED, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -2366,7 +2366,7 @@ describe('one open order at a time', () => {
     expect(w.current!.settledAt).toBeTruthy();
     for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
     // The first claim was taken and no correction got anywhere: it is withdrawn here, and nothing new goes.
-    expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe('The shop already has your message that you’ve paid, so nothing more is sent.');
+    expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe('The shop already has your message that you’ve paid, so pressing this sends nothing new.');
     await w.orders.work();
     const got = (await shopGot(w)).slice(before);
     expect([got.length, w.record.outbox, w.current!.notice, w.current!.reopened, w.current!.correction]).toEqual([0, [], 'sent', undefined, undefined]);
@@ -2516,7 +2516,7 @@ describe('one open order at a time', () => {
     await w.orders.check(); // and the order is finished
     if (correction === 'ackLost') expect((await shopGot(w)).filter((x) => x === 'unpaid')).toEqual(['unpaid']); // really stored
     const before = (await w.shopReads()).length;
-    expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe(sure ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
+    expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe(sure ? 'The shop already has your message that you’ve paid, so pressing this sends nothing new.'
       : 'Withdrawn here, and nothing was sent: this order is finished. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
     for (let i = 0; i < 2; i++) { w.restart(); await w.orders.work(); }
     expect([(await w.shopReads()).length, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual([before, []]); // nothing more is sent
@@ -2630,6 +2630,46 @@ describe('one open order at a time', () => {
     const sent = (await typesSent(w)).length;
     await w.orders.work();
     expect((await typesSent(w)).length).toBe(sent);
+  });
+
+  it('a chat from the shop isn’t its acknowledgement of the order: the order stays queued, and goes once a relay takes it', async () => {
+    const w = new World();
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true; // timed out, and not kept
+    await w.place();
+    const orders = async () => (await typesSent(w)).filter((t) => t.startsWith('16/1')).length;
+    expect([w.record.stage, await orders()]).toEqual(['sending', 0]);
+    w.now += 60;
+    // The buyer's own copy got through, so the shop can be asked: it says it never had it.
+    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, content: 'I don’t have that order. Please send it again.' }));
+    await w.orders.check();
+    expect([w.record.answered, w.record.stage, w.record.outbox.some((o) => o.to === 'shop' && o.what === 'order')]).toEqual([true, 'sending', true]);
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
+    w.restart();
+    await w.orders.work();
+    expect([await orders(), w.record.stage]).toEqual([1, 'sent']);
+  });
+
+  it('“Message the shop” says where its own message is, never the order’s', async () => {
+    const w = new World();
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = true; // the order is kept, its answer lost
+    await w.place();
+    const said = await w.orders.say(ORDER_ID, 'Hello');
+    const mine = w.record.outbox.find((o) => o.to === 'shop' && o.what === 'message')!;
+    // Behind the order, it was never tried: not "delivery hasn't been confirmed".
+    expect([said, mine.tried, deliveryOf(w.record, 'message', mine.wrap.id), deliveryOf(w.record, 'order')]).toEqual(['Your message isn’t in the shop’s inbox yet. This TV keeps trying.', undefined, 'waiting', 'unconfirmed']);
+  });
+
+  it('past a day without getting through, the background run tries nothing more, and the words say so', async () => {
+    const w = new World();
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = true;
+    await w.place();
+    w.now += KEEP_TRYING_S + 60;
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = false;
+    const asked = SHOP_INBOX.map((u) => w.relay(u).received.length);
+    w.restart();
+    await w.orders.work();
+    expect([SHOP_INBOX.map((u) => w.relay(u).received.length), stoppedRetrying(w.record, w.now), retrying(UNCONFIRMED, true)])
+      .toEqual([asked, true, 'Delivery hasn’t been confirmed. This TV has stopped retrying. Press Send again now.']);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {
