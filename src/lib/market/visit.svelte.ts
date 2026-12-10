@@ -467,7 +467,8 @@ export class Visit {
     let changed = false;
     // A newer version that isn't fit for Home stays as it was here, and its card says only that it isn't shown.
     const cards = r.cards.map((p) => { const now = this.#d.catalog.cached(p.address); if (now && now !== p && !notForHome(now)) { changed = true; return now; } return p; })
-      .filter((p) => { const stays = this.gone.has(p.address) || this.#d.place.fits(p) || this.#d.focused().endsWith(p.address); changed ||= !stays; return stays; });
+      // Only this row's own card: focus on the same listing in another row, one about the viewer above all, keeps nothing here.
+      .filter((p) => { const stays = this.gone.has(p.address) || this.#d.place.fits(p) || this.#d.focused() === `${r.id}-p-${p.address}`; changed ||= !stays; return stays; });
     const extra = r.done || cards.length >= ROW_LENGTH ? [] : spec.personal ? this.#mine(spec, cards, pool) : this.#arranger.add(cards, this.#candidates(spec, pool), spec, r.early);
     return changed || extra.length ? { ...r, cards: [...cards, ...extra] } : r;
   }

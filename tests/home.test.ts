@@ -529,9 +529,10 @@ describe('suggestions', () => {
         // Two batches of what says where shops are, 40 ms apart; the model finishes between them, for somebody who looked at things.
         app.place.learn(options.slice(0, 3));
         for (let t = 10; t <= 600; t += 10) {
+          await pass(10); // the clock is at t now: the second batch comes 40 ms after the first
           if (t === 20 && history) app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: app.visit().pool().slice(0, 6) });
           if (t === 40) app.place.learn(options.slice(3));
-          await pass(10);
+          flush();
           times.push(`${t} ${pictures()}`);
         }
         return { times, suggested: row('Suggested for you')!.cards.length, art: row('Art & Prints')?.cards.length };
@@ -542,6 +543,38 @@ describe('suggestions', () => {
       expect(none.times[0]).not.toMatch(/ordinary\.example/);
       expect(none.art).toBe(12);
       expect(some.times).toEqual(none.times);
+    });
+
+    it('when a card about the viewer has the focus, keeps no other row’s card of the same listing', { timeout: 60_000 }, async () => {
+      // Two new listings, newest of all, whose options (sent to France only) come late; and food to look at besides.
+      const keys = [new Uint8Array(32).fill(7), new Uint8Array(32).fill(8)], pks = keys.map((k) => getPublicKey(k));
+      const look = (i: number, v: number) => signed(keys[i]!, 30402, [['d', `look ${i}`], ['title', `Look ${i}`], ['price', '20', 'GBP'], ['t', 'art'], ['image', `https://look-${i}.example/${v}.jpg`], ['shipping_option', `30406:${pks[i]}:fr`]], '', NOW + 9000 + v);
+      const options = pks.map((pk) => ({ coord: `30406:${pk}:fr`, pubkey: pk, d: 'fr', title: 'Post', price: { amount: 2, currency: 'GBP' }, from: '', countries: ['FR'], service: 'standard', duration: '', place: '' }));
+      const title = (e: { tags: string[][] }) => e.tags[0]![1]!, small = [...deep.filter((e) => /^(food|art) /.test(title(e))), ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
+      async function run(first: number) {
+        localStorage.clear(); vi.setSystemTime((NOW + 2000) * 1000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
+        // "Delivers to UK", with those that don't say: the two are shown until their options say France.
+        localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
+        const looks = [look(first, 0), look(1 - first, 0), ...from('food').slice(0, 3)];
+        localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: looked(looks), refused: [] }));
+        server(false);
+        const sent = [...small, look(0, 0), look(1, 0)];
+        await start({ [PLEB]: { after: 10, events: sent } });
+        await pass(20_000); for (let i = 0; i < 8; i++) app.visit().more(); await pass(1000);
+        expect(row('Just listed')!.cards.slice(0, 2).sort()).toEqual(['Look 0', 'Look 1']);
+        // The first card of Recently viewed has the focus: Look 0 for one, Look 1 for the other.
+        const card = document.querySelector<HTMLElement>('.shelf[aria-label="Recently viewed"] .card')!;
+        card.focus(); flush();
+        expect(card.dataset.key).toBe(`viewed-p-30402:${pks[first]}:look ${first}`);
+        app.place.learn(options); await pass(1000);
+        // Then both shops change their pictures, and Home hears of it.
+        sent.push(look(0, 1), look(1, 1));
+        const heard = app.catalog.byShops(pks); await pass(3000); await heard; await pass(1000);
+        return JSON.stringify(rows().filter((r) => !/^(Recently viewed|Suggested for you)$/.test(r.label)).map((r) => [r.label, [...r.el.querySelectorAll('img')].map((i) => i.getAttribute('src'))]));
+      }
+      const a = await run(0), b = await run(1);
+      expect(a).not.toMatch(/look-/);
+      expect(b).toEqual(a);
     });
 
     it('with a shop whose one listing says Bristol, looked at or not, this visit and the next', { timeout: 120_000 }, async () => {
