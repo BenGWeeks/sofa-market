@@ -155,52 +155,81 @@ then it only practises: nothing in the interface switches real sending on yet.
 
 The rest of this section describes that code.
 
+### One order format, straight to the shop
+
+An order goes **from the TV to the shop's own key**, as the
+[Gamma Markets spec](https://github.com/GammaMarkets/market-spec) (an extension of NIP-99) says. No
+marketplace takes part. Every kind 30402 listing is treated the same, whichever site made it.
+
+| Message | Who sends it | Kind and `type` | What's in it |
+|---|---|---|---|
+| Order | buyer | 16, `1` | order number, amount in sats, items, shipping option, address, email, phone |
+| Payment request | shop (or buyer, for `lud16`) | 16, `2` | order number, amount, Lightning invoice, optional expiry |
+| Status | shop; buyer only to cancel | 16, `3` | order number, `pending` / `confirmed` / `processing` / `completed` / `cancelled` |
+| Shipping | shop | 16, `4` | order number, `processing` / `shipped` / `delivered` / `exception`, tracking |
+| Note | either | 14 | order number, plain text |
+| Receipt | buyer | 17 | order number, amount, the invoice and its proof |
+
+Each one is an unsigned message, sealed by your phone (kind 13) and put in a gift wrap (kind 1059)
+that only the shop can open. A second copy is wrapped to you. **Nothing about an order is public**, and
+the code refuses to send anything but a gift wrap.
+
+**Where it goes.** To the relays in the shop's kind 10050 list (NIP-17), and nowhere else. If the shop
+has no list, or the list can't be read, there is no order and the screen says which of the two it was.
+Answers are read from your own kind 10050 relays, so you need a list too; this app never makes one for
+you. The marketplaces' relays are used for reading listings. They carry an order only if the shop lists
+them.
+
+**Who can see what.**
+
+| Who | What they can see |
+|---|---|
+| The shop | The order, your delivery details and your public key |
+| The shop's inbox relays | That the shop received a message, roughly when, how big it was, and this TV's internet address |
+| Your own inbox relays | The same about you, and that you read your inbox |
+| The relays listings and profiles are read from | Which listings and shop this TV looked up and, asked separately, your public key (to find your inbox list) |
+| The shop's payment provider | The amount, and this TV's internet address |
+| Your signer's relay | That the TV and your phone are talking |
+
+A relay that is on both lists could guess, from the address and the timing, that you and the shop are
+in touch.
+
+### Paying
+
+The shop chooses, with `payment_preference` in its profile:
+
+- **`manual`, or nothing set:** the order is sent, and the TV waits for the shop's own payment request.
+  It never fetches an invoice by itself.
+- **`manual`, with a recommended app** (kinds 31989 and 31990): the spec says the buyer must be sent to
+  that app. The TV shows its link as a QR code and sends no order.
+- **`lud16`:** the spec lets the buyer pay the shop's Lightning address directly. Many shops' software
+  can't read these orders yet, so the TV first waits for any answer from the shop. `LUD16_PAYMENT` in
+  `src/lib/market/preferences.ts` is the one setting for this.
+- **`ecash`:** not supported yet, and the screen says so.
+
+A payment request counts only if its seal is the shop's, it names this order, and the invoice is for the
+amount it says. If that isn't the amount you agreed, both are shown and you decide. Every invoice is
+checked for its checksum, mainnet, amount and expiry.
+
+**You pay from your phone**, by scanning the QR code. If the TV can see the payment (LUD-21 `verify`, or the shop
+says so) it sends the receipt itself. If not, press "I've paid". A receipt that can't be delivered stays
+pending, is kept across restarts, and is tried again.
+
+### What else it does
+
+- **Fresh at checkout.** The listing, stock, shipping option and exchange rate are read again. An
+  exchange rate older than five minutes is refused, and so is a shipping option that doesn't cover the country.
+- **One order, once.** It is saved as "sending" before anything leaves, so a timeout or a restart
+  carries on with the same order instead of making a second one. Only ciphertext is saved.
+- **Cancel** before paying sends the shop a `cancelled` status.
 - **Cart per shop.** Each shop is a separate order and payment, as the protocol needs.
-- **Checkout.** Pick a shipping option and enter delivery details with the on-screen keyboard.
-  The details live only in the checkout screen's memory. They are wiped when the screen
-  closes, and leave the TV only inside a NIP-44 encrypted gift wrap addressed to the shop.
-  They are never stored in readable form (see "Saved addresses" below).
-- **Saved addresses, locked to your Nostr key.** At checkout you can choose "Save this address
-  on this TV". Next time, "Use a saved address" fills the form after a tap on your phone.
-  Manage them under Settings → Saved addresses.
 - **Sign in only with a NIP-46 remote signer.** Scan a `nostrconnect://` QR code with a signer
   on your phone (for example Amber), or enter a `bunker://` link. An `nsec`, `ncryptsec` or raw
   hex key is refused. Browsing works without signing in.
-- **Pay from your phone.** The shop's Lightning invoice is shown as a big QR code to scan with
-  your phone wallet. The TV holds no wallet and never pays anything itself. Payment is detected
-  through the shop's LNURL `verify` URL (LUD-21) where offered, and then the payment proof is
-  sent in the shop's format.
-- **Order status.** "Check for updates" reads the shop's replies: public events for Plebeian
-  shops, and gift wraps that your phone decrypts for Conduit shops.
-- **Buy again.** From Orders or an order's page, put the same items back in that shop's cart
-  and open the cart. Each item is read fresh from the shop's latest listing, so it has today's
-  price. Anything that's gone, out of stock, short or now at a different price is listed first.
-  It only fills the cart: you still check out and confirm as usual.
-- **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
-
-
-### How the two marketplaces differ
-
-The listing format is shared, so one catalogue reads both. The order format is not, so there
-is one adapter per dialect (`src/lib/market/adapters/`).
-
-| | Plebeian Market (Gamma spec) | Conduit Market |
-|---|---|---|
-| Products 30402, shipping 30406, profile kind 0 | Gamma spec | Gamma spec, plus a few extra tags of its own |
-| Order message | kind 16, `type` `"1"`, data in tags | kind 16, `type` `"order"`, data as JSON content |
-| Is the order public? | Yes. The order and payment request are public signed events with no personal data. Delivery details go in a separate gift wrap. | No. Every message is a NIP-17 gift wrap. |
-| Delivery address | One `address` tag, 5 lines, inside the gift wrap | `shippingAddress` in the JSON content, inside the gift wrap |
-| Payment | Buyer gets an invoice from the shop's `lud16` | The same (pay now), or the shop sends a `payment_request` |
-| Proof of payment | Public kind 17 receipt | Gift-wrapped kind 16 `payment_proof` |
-| Status values | pending / confirmed / processing / completed / cancelled | adds invoiced / paid / accepted / shipped / delivered / … |
-
-Which dialect a shop gets is decided by the NIP-89 `client` tag on its listings: Conduit's
-listings say "Conduit …". Everything else gets the Gamma dialect.
-
-**Privacy note for Plebeian-format orders:** to work with Plebeian's merchant tools, the order
-summary (items, amount, your pubkey) is public, exactly as Plebeian Market publishes it. Your
-name, address, email and phone are never in public events. `Dispatcher` refuses to publish
-any event carrying them.
+- **Buy again** puts the same items back in that shop's cart, read fresh, and lists what is gone, short
+  or now at a different price.
+- **Share** a product as a public kind 1 note, only when you press Share (dry run applies). It is the
+  only public event this code can make, and it has nothing to do with an order.
 
 ### Saved addresses: locked, on this TV
 
@@ -231,7 +260,7 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
 - **Saving is your choice, every time.** "Save this address on this TV" is off by default.
   Turning it on asks you to confirm before your phone encrypts anything. Saving works in DRY
   RUN too, because it sends nothing to a shop or relay.
-- **If your phone says no** (or doesn't answer within two minutes), nothing breaks: you type
+- **If your phone says no** (or doesn't answer within three minutes), nothing breaks: you type
   the address as before.
 - **Delete** one, or all of them, under Settings → Saved addresses.
 
@@ -242,39 +271,34 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
 - **No keys on the TV.** Signing, seal encryption and decryption all happen on your phone
   (NIP-46). The only keys here are a throwaway NIP-46 client key and a single-use gift-wrap
   key per message. Neither can act as you.
-- **No wallet on the TV.** It asks the shop's LNURL server for an invoice of exactly the order
-  total (live mode only). It refuses an invoice for any other amount and only follows https on
-  the lightning address's own domain. It shows the invoice as a QR code.
-- **Delivery details** are never logged or put in public events, and never stored in readable
-  form: a saved address is kept only as ciphertext locked to your own Nostr key. The order
-  history refuses any record carrying an address. Previews show them redacted.
+- **No wallet on the TV.** It shows an invoice as a QR code and never pays. When it asks a Lightning
+  address for one (`lud16` shops only), it sends the amount and nothing about the order, and only talks
+  https to public names.
+- **Delivery details** leave only inside a gift wrap to the shop (and your own copy). They are never
+  logged, and never stored in readable form. The order history keeps a fixed list of fields, none of
+  them an address. Previews show them redacted.
+- **`tests/capture.test.ts` checks all this** against fake relays and a fake payment server on this
+  machine: it searches every frame, request, stored value and log line for the buyer's details.
 
 ## Status: what's done, and the gaps
 
 Done: everything under "What it does", with unit tests for all of it. It builds, and `svelte-check` is
 clean. Parsing has been checked read-only against real listings on both marketplaces' relays.
 
-**No real order has been placed yet.** The first live order needs your approval, and ideally
-should go to a shop you know.
+**No real order has been placed yet,** and nothing here has been tried with a real shop, signer or
+wallet. The first live order needs your approval, and ideally should go to a shop you know.
 
 Gaps and next steps:
 
-1. **First real order with each marketplace** (one Plebeian shop, one Conduit shop) to confirm
-   that the merchant tools accept our messages end to end.
-2. **Plebeian V4V splits** (kind 30078 `v4v_share`): Plebeian's own checkout pays a share of
-   the item subtotal to other recipients with separate invoices. We currently pay the whole
-   total to the shop.
-3. **Zap-based payment** (NIP-57). Plebeian and Conduit prefer a zap invoice when the shop's
-   LNURL allows it. We use plain LNURL with LUD-21 verify. Shops without `verify` need
-   "Check for updates" or the shop's confirmation instead of automatic detection.
-4. **Product variants**: sizes and colours show on the main listing. Choosing one happens on your phone.
-5. **Shipping**: no country filtering against your address (Plebeian writes ISO alpha-3 codes,
-   Conduit alpha-2). Conduit's weight-table shipping policy is not supported, so those items
-   can't be checked out yet.
-6. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
-7. **Reviews** (kind 31555): neither marketplace shows them yet, so neither does this app.
-8. **Other Gamma-spec clients** (Shopstr listings appear on the same relays) get the Gamma
-   dialect. Their merchant tools have not been checked.
+1. **First real order**, to a shop that can read Gamma messages, to confirm them end to end.
+2. **Few shops can take one.** A shop needs a kind 10050 list, and software that reads these orders.
+3. **Splits** (a share of the price for other people) aren't paid: the shop gets the whole total.
+4. **Ways to pay:** Lightning only. Payment requests for on-chain Bitcoin or ecash are shown as not supported.
+5. **Product variants**: sizes and colours show on the main listing. Choosing one happens on your phone.
+6. **Shipping**: regions, weight and size limits aren't checked, only mentioned. Conduit's
+   weight-table shipping policy isn't supported, so those items can't be checked out.
+7. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
+8. **Reviews** (kind 31555): no marketplace shows them yet, so neither does this app.
 9. **Featured** uses a curator list only if you set `VITE_CURATOR_PUBKEY`. Otherwise it shows
    the newest listings.
 10. **Saved addresses need a signer that encrypts to your own key.** They use the
