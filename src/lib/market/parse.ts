@@ -8,7 +8,7 @@
  *  - images sorted by the 4th element when present (Plebeian writes it; Conduit writes URL only);
  *  - collections may be linked by `a` 30405 coordinates (Conduit, spec) or a bare `collection`
  *    d-tag (Plebeian);
- *  - the dialect for orders comes from the NIP-89 `client` tag (see detectMarket).
+ *  - the NIP-89 `client` tag only labels where a listing came from (see detectMarket).
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { KIND, type Collection, type Market, type MerchantProfile, type Price, type Product, type ProductImage, type ShippingOption } from './model';
@@ -32,12 +32,25 @@ export function cleanBlock(value: unknown, max = MAX_DESC): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** https only (no data:, javascript:, http: mixed content, credentials). */
+/**
+ * A name on the public internet. Listings and profiles come from strangers, and the TV fetches
+ * the addresses in them, so one must not point at the router, a NAS or the TV itself: no IP
+ * addresses (of any kind), no single-word names, no names that only exist on a home network.
+ */
+export function isPublicHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.') || h.startsWith('[') || /^[\d.]+$/.test(h)) return false;
+  // Services whose names spell out any address you like, home ones included.
+  if (/(^|\.)((nip|sslip|xip)\.io|(localtest|lvh)\.me)$/.test(h)) return false;
+  return !/\.(local|localhost|lan|home|internal|intranet|private|corp|arpa|test|invalid|onion)$/.test(h);
+}
+
+/** https only (no data:, javascript:, http: mixed content, credentials), on a public host. */
 export function safeUrl(value: unknown): string {
   if (typeof value !== 'string' || value.length > 2048) return '';
   try {
     const u = new URL(value.trim());
-    if (u.protocol !== 'https:' || u.username || u.password) return '';
+    if (u.protocol !== 'https:' || u.username || u.password || !isPublicHost(u.hostname)) return '';
     return u.href;
   } catch {
     return '';
@@ -63,7 +76,7 @@ export function parsePrice(tag: string[] | undefined): Price | null {
   return { amount, currency };
 }
 
-/** Which order dialect a merchant expects, from the app that published the listing. */
+/** The app that published the listing. For browsing only: ordering ignores it. */
 export function detectMarket(client: string): Market {
   return /conduit/i.test(client) ? 'conduit' : 'gamma';
 }

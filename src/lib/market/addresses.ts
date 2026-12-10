@@ -12,6 +12,7 @@
  * URLs or logs. Decrypted addresses are returned to the caller, which keeps them in memory only
  * (the checkout or settings screen) and wipes them when it closes.
  */
+import { looksLikeNip44 } from '../nostr/giftwrap';
 import type { RemoteSigner } from '../nostr/signer';
 import { emptyDelivery, tidyDelivery, type Delivery } from './order';
 
@@ -49,15 +50,7 @@ export class AddressBookError extends Error {}
 const isPubkey = (pk: string) => /^[0-9a-f]{64}$/.test(pk);
 const storageKey = (pubkey: string) => `${KEY_PREFIX}${pubkey}`;
 
-/**
- * Does this look like a NIP-44 v2 payload (base64, version byte 2, at least the spec's minimum
- * length)? Refusing anything else means a signer that hands back plaintext (or nothing) can
- * never get an address written to storage.
- */
-export function looksLikeNip44(ct: unknown): ct is string {
-  if (typeof ct !== 'string' || ct.length < 132 || ct.length > 100_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(ct)) return false;
-  try { return atob(ct.slice(0, 4)).charCodeAt(0) === 2; } catch { return false; }
-}
+export { looksLikeNip44 };
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

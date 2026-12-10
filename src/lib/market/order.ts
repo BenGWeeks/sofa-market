@@ -1,6 +1,6 @@
 /**
- * An order before it is sent: one merchant, integer sats throughout (both marketplaces put
- * sats in the order's `amount`), converted from listed prices with the current rate.
+ * An order before it is sent: one merchant, integer sats throughout (the Gamma spec's `amount`
+ * is in sats), converted from listed prices with a current rate.
  *
  * The delivery details (name, address, email, phone) live only in the draft object in memory
  * while checkout is open. They are never written to storage in the clear (a saved address is
@@ -8,7 +8,8 @@
  * this app only inside a NIP-44 encrypted gift wrap addressed to the merchant.
  */
 import type { CartLine } from './cart';
-import type { Market, ShippingOption } from './model';
+import { isCountry } from './countries';
+import type { ShippingOption } from './model';
 import { toSats, type Rates } from './price';
 
 export interface Delivery {
@@ -19,7 +20,7 @@ export interface Delivery {
   city: string;
   state: string;
   postcode: string;
-  /** ISO 3166-1 alpha-2, e.g. GB (Conduit requires alpha-2). */
+  /** ISO 3166-1 alpha-2, e.g. GB. */
   country: string;
   email: string;
   phone: string;
@@ -41,13 +42,15 @@ export interface OrderDraft {
   orderId: string;
   merchant: string;
   buyer: string;
-  market: Market;
   lines: DraftLine[];
+  /** Something in it has to be delivered. */
+  physical: boolean;
   shipping: { coord: string; title: string; sats: number } | null;
   subtotalSats: number;
   shippingSats: number;
   totalSats: number;
-  delivery: Delivery | null;
+  /** For a digital order only `email` (and `phone`) are filled in. */
+  delivery: Delivery;
   note: string;
   /** Unix seconds. */
   createdAt: number;
@@ -72,9 +75,17 @@ export function validateDelivery(d: Delivery): string[] {
   if (!d.street.trim()) problems.push('Street address is needed');
   if (!d.city.trim()) problems.push('Town or city is needed');
   if (!d.postcode.trim()) problems.push('Postcode is needed');
-  if (!/^[A-Z]{2}$/.test(d.country.trim().toUpperCase())) problems.push('Country must be a 2-letter code, e.g. GB');
-  if (d.email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email.trim())) problems.push('That email does not look right');
+  if (!isCountry(d.country)) problems.push('Country must be a 2-letter code, e.g. GB');
+  if (d.email.trim() && !EMAIL.test(d.email.trim())) problems.push('That email does not look right');
   return problems;
+}
+
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/** A digital order has nowhere to go but an email address. */
+export function validateContact(d: Delivery): string[] {
+  if (!d.email.trim()) return ['An email address is needed: it’s where the shop sends digital items'];
+  return EMAIL.test(d.email.trim()) ? [] : ['That email does not look right'];
 }
 
 /** Trim everything and cap lengths: what we send is exactly what the buyer saw. */
@@ -90,27 +101,31 @@ export interface DraftInput {
   lines: CartLine[];
   shippingOption: ShippingOption | null;
   rates: Rates;
-  delivery: Delivery | null;
+  /** When those rates were fetched, in Unix seconds. */
+  ratesAt: number;
+  delivery: Delivery;
   note?: string;
   now: number;
 }
 
+/** Bitcoin's price moves: an older rate than this is never used to price an order. */
+export const MAX_RATE_AGE_S = 5 * 60;
+
 export function buildDraft(input: DraftInput): OrderDraft {
   const { lines, rates, shippingOption } = input;
   if (!lines.length) throw new DraftError('The cart for this shop is empty.');
-  const market = lines[0]!.market;
   if (lines.some((l) => l.merchant !== input.merchant)) throw new DraftError('An order can only go to one shop.');
   const physical = needsDelivery(lines);
   if (physical && !shippingOption) throw new DraftError('Pick a shipping option.');
-  if (physical && !input.delivery) throw new DraftError('Delivery details are needed.');
-  if (physical && input.delivery) {
-    const problems = validateDelivery(input.delivery);
-    if (problems.length) throw new DraftError(problems.join('. '));
-  }
+  const problems = physical ? validateDelivery(input.delivery) : validateContact(input.delivery);
+  if (problems.length) throw new DraftError(problems.join('. '));
+  const needRate = [...lines.map((l) => l.price), ...(physical && shippingOption ? [shippingOption.price] : [])].some((p) => p.currency !== 'SATS' && p.currency !== 'BTC');
+  if (needRate && !(input.now - input.ratesAt <= MAX_RATE_AGE_S)) throw new DraftError('The exchange rate is out of date, so the price in sats isn’t certain. Try again in a moment.');
 
   const draftLines: DraftLine[] = lines.map((l) => {
     const unitSats = toSats(l.price, rates);
     if (unitSats === null) throw new DraftError(`No exchange rate for ${l.price.currency}, so the price in sats is unknown.`);
+    if (!unitSats && l.price.amount > 0) throw new DraftError(`“${l.title}” costs less than 1 sat, so it can’t be ordered on its own price.`);
     // A product's per-option extra cost is charged once per unit, in the product's currency.
     const extra = physical && shippingOption ? l.shipping.find((s) => s.coord === shippingOption.coord)?.extraCost ?? 0 : 0;
     const extraSats = extra ? toSats({ amount: extra * l.quantity, currency: l.price.currency }, rates) : 0;
@@ -133,14 +148,18 @@ export function buildDraft(input: DraftInput): OrderDraft {
     orderId: input.orderId,
     merchant: input.merchant,
     buyer: input.buyer,
-    market,
     lines: draftLines,
+    physical,
     shipping,
     subtotalSats,
     shippingSats,
     totalSats,
-    delivery: physical && input.delivery ? tidyDelivery(input.delivery) : null,
+    delivery: physical ? tidyDelivery(input.delivery) : { ...emptyDelivery(), email: tidyDelivery(input.delivery).email, phone: tidyDelivery(input.delivery).phone },
     note: (input.note ?? '').trim().slice(0, 500),
     createdAt: Math.floor(input.now),
   };
 }
+
+/** Everything about a draft that the buyer agrees to by placing it, apart from their own details. */
+export const agreedTerms = (d: OrderDraft): string =>
+  JSON.stringify([d.merchant, d.totalSats, d.shippingSats, d.shipping?.coord ?? '', d.lines.map((l) => [l.address, l.quantity, l.unitSats])]);

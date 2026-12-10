@@ -1,11 +1,11 @@
 /**
- * The cart, kept per merchant: an order message names exactly one merchant (both marketplaces
- * place one order per seller), so each merchant's lines check out separately.
+ * The cart, kept per merchant: an order message goes to exactly one shop, so each shop's lines
+ * check out separately.
  *
  * Persisted to local storage, but only catalogue facts (what, how many, at what listed price).
  * Shipping addresses are never part of the cart and never stored.
  */
-import type { Market, Price, Product, ShippingRef } from './model';
+import type { Price, Product, ShippingRef } from './model';
 
 export interface CartLine {
   address: string;
@@ -14,7 +14,6 @@ export interface CartLine {
   image: string;
   price: Price;
   quantity: number;
-  market: Market;
   format: 'physical' | 'digital';
   shipping: ShippingRef[];
   /** null = the listing does not say. */
@@ -56,26 +55,36 @@ export class Cart {
   add(p: Product, quantity = 1): number {
     const cap = p.visibility === 'pre-order' ? MAX_QTY : Cart.cap(p.stock);
     const existing = this.lines.find((l) => l.address === p.address);
-    if (existing) {
+    if (existing && cap === 0) {
+      this.lines = this.lines.filter((l) => l !== existing); // sold out since it was added
+    } else if (existing) {
       existing.quantity = Math.min(cap, existing.quantity + quantity);
       existing.price = p.price;
       existing.shipping = p.shipping;
-      existing.stock = p.stock;
+      existing.stock = p.visibility === 'pre-order' ? null : p.stock;
+      existing.format = p.format;
     } else if (cap > 0) {
       this.lines.push({
         address: p.address, merchant: p.pubkey, title: p.title, image: p.images[0]?.url ?? '', price: p.price,
-        quantity: Math.min(cap, quantity), market: p.market, format: p.format, shipping: p.shipping, stock: p.stock,
+        quantity: Math.min(cap, quantity), format: p.format, shipping: p.shipping, stock: p.visibility === 'pre-order' ? null : p.stock,
       });
     }
     this.persist();
     return this.lines.find((l) => l.address === p.address)?.quantity ?? 0;
   }
 
+  /** "Buy now": make sure it is in the cart, without adding another one on every press. */
+  ensure(p: Product): number {
+    const has = this.lines.find((l) => l.address === p.address)?.quantity ?? 0;
+    return this.add(p, has ? 0 : 1);
+  }
+
   setQuantity(address: string, quantity: number): void {
     const line = this.lines.find((l) => l.address === address);
     if (!line) return;
-    if (quantity <= 0) this.lines = this.lines.filter((l) => l !== line);
-    else line.quantity = Math.min(Cart.cap(line.stock) || MAX_QTY, Math.floor(quantity));
+    const most = Math.min(Cart.cap(line.stock), Math.floor(quantity));
+    if (most <= 0) this.lines = this.lines.filter((l) => l !== line);
+    else line.quantity = most;
     this.persist();
   }
 
