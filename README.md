@@ -1,6 +1,8 @@
 # Sofa Market
 
-A 10-foot client for Bitcoin shops on Nostr, for a living-room TV driven by a remote (arrows,
+<img src="assets/brand/logo.svg" alt="" width="96" align="right" />
+
+A KnowAll AI app. A 10-foot client for Bitcoin shops on Nostr, for a living-room TV driven by a remote (arrows,
 OK, Back). It runs alongside Sofa Launcher as a
 web app on `http://127.0.0.1:8742`.
 
@@ -98,6 +100,21 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
   the address as before.
 - **Delete** one, or all of them, under Settings → Saved addresses.
 
+## Brand
+
+Sofa Market is a KnowAll AI app, in KnowAll's colours: charcoal surfaces (`#0f1216`, panels
+`#1a2027` / `#232b34` / `#2d3641`), lime `#9dfe0a` for focus and actions with ink `#0d1013` text
+on it, and Mulish type, bundled from `@fontsource/mulish` (no font CDN). DRY RUN is amber and
+dashed so it is never mistaken for the brand colour. The app has its own mark (a market-stall
+awning over a sofa). KnowAll appears only as the "by" credit, in the menu and in Settings.
+
+- `assets/brand/logo.svg`: the app logo, also the favicon. `logo-512.png` is the same at 512 px.
+- `assets/brand/tile.png`: a 1280x800 tile for Sofa.
+- `assets/brand/knowall-*.png`: the KnowAll AI logo, recoloured for dark backgrounds.
+
+`npm run brand` (`scripts/brand-assets.sh`, needs `rsvg-convert` and ImageMagick) rebuilds the two
+PNGs from `logo.svg`.
+
 ## Setup (development)
 
 ```sh
@@ -119,15 +136,19 @@ can reach a relay, a wallet server or a price API.
    ```sh
    npm install && npm run build
    ```
-2. Serve `dist/` on loopback with the systemd user unit:
+2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
+   static server with no dependencies (Node 18+). It sends `index.html` with `no-cache`, so a
+   rebuild shows on the next load instead of a stale page pointing at deleted files:
    ```sh
    mkdir -p ~/.config/systemd/user
-   cp deploy/sofa-market.service ~/.config/systemd/user/   # adjust --directory if needed
+   cp deploy/sofa-market.service ~/.config/systemd/user/   # adjust the paths if needed
    systemctl --user daemon-reload
    systemctl --user enable --now sofa-market.service       # start now and at login
    curl -I http://127.0.0.1:8742/                          # should say 200 OK
    ```
-   `npm run preview` serves `dist/` on the same address for a quick try.
+   If `node` comes from fnm or nvm, systemd won't find it: put the full path from
+   `command -v node` in `ExecStart`. `npm run serve` runs the same server by hand.
+   (`npm run preview` also works for a quick try, but Vite says not to use it in production.)
 3. Add a tile to Sofa's `config.toml`:
    ```toml
    [[apps]]
@@ -162,7 +183,7 @@ After a rebuild, the service picks up the new `dist/` with no restart needed.
 
 ## Status: what's done, and the gaps
 
-Done: everything under "What it does", with 91 unit tests (parsers, prices, cart, order
+Done: everything under "What it does", with 92 unit tests (parsers, prices, cart, order
 totals, both adapters, the dispatcher's dry-run and safety rules, gift-wrap round trips,
 signer input rules, LNURL checks, checkout flow, catalogue, saved addresses and Buy again). It builds, and `svelte-check` is
 clean. Parsing has been checked read-only against real listings on both marketplaces' relays.
@@ -198,5 +219,6 @@ Gaps and next steps:
 11. **Buy again** compares prices only for orders placed after this version (older order records
     didn't keep the listed price). A listing hidden or deleted by the shop shows as "no longer
     listed".
-12. **On-screen polish**: no UI test harness yet. The screens have been compiled, but not yet
-    driven on the TV.
+12. **On-screen polish**: no UI test harness yet. Home, a product, a shop, search and Settings
+    have been checked in headless Chromium at 1920x1080 against real listings, but not yet
+    driven with the TV's remote.
