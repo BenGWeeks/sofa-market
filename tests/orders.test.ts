@@ -1011,6 +1011,7 @@ describe('checked again when placing', () => {
       () => {},
       (w) => w.publish([MARKET], signed(MERCHANT_SK, 30402, listing().tags.map((t) => (t[0] === 'price' ? ['price', '22000', 'SATS'] : t)), '', NOW)),
       (w) => w.publish([MARKET], signed(MERCHANT_SK, 5, [['a', MUG]], '', NOW)),
+      (w) => { for (const u of READ) if (u !== MARKET) w.relay(u).events = w.relay(u).events.filter((e) => e.kind !== 30402); }, // listed nowhere else
     ];
     for (const change of news) {
       expect(await changedAfterReview((w) => { change(w); w.relay(MARKET).down = true; })).toMatchObject({ state: 'refused', reason: expect.stringMatching(/Couldn’t read the shop’s listing.*Try again/) });

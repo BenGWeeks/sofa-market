@@ -176,9 +176,11 @@ describe('your own inbox, read again and again', () => {
     await inbox.read([A], filter, login);
     inbox.rest();
     await closes(a);
-    const reading = inbox.read([A], filter, login);
+    await inbox.read([A], filter, login);
+    const n = a.logins.length, reading = inbox.read([A], filter, login);
     inbox.rest();
     expect(await reading).toMatchObject({ answered: [A] });
+    expect(a.logins).toHaveLength(n); // over the same connection, to the end
     await closes(a);
     await inbox.read([A], filter, login);
     expect(a.open).toBe(1);
@@ -187,9 +189,9 @@ describe('your own inbox, read again and again', () => {
     expect((await late).answered).toEqual([]);
     await closes(a);
     // Nor does a closed one log in to anything, or stay open, however it is used.
-    const n = a.logins.length;
+    const before = a.logins.length;
     await inbox.read([A], filter, login);
-    expect(a.logins).toHaveLength(n);
+    expect(a.logins).toHaveLength(before);
     await closes(a);
   });
 

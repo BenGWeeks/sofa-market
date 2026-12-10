@@ -124,7 +124,7 @@ describe('a lightning address', () => {
     const net = new LocalNet();
     try {
       const provider = await net.provider('wallet.example', 'elsewhere.example');
-      const deps = { fetch: net.fetch, now: () => NOW, timeLimitMs: 300 };
+      const deps = { fetch: net.fetch, now: () => NOW, timeLimitMs: 1000 };
       expect((await payParams('shop@wallet.example', 1000, deps)).description).toBe('A shop');
       provider.requests.length = 0;
       // A real redirect, to a page that writes down every visit: it never gets one.

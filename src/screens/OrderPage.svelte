@@ -61,7 +61,7 @@
       case 'ran-out': return { title: 'Did you pay?', lines: [`The invoice for ${app.satsWithFiat(invoice!.amountSats)} has run out. Don’t pay it any more.`, 'Look in your wallet before you answer. Until you do, this TV shows no other invoice.'] };
       case 'telling': return { title: 'Telling the shop first', lines: ['The invoice is ready, but the shop doesn’t know about it yet. It appears here once the shop’s inbox relay has the message. Nothing to pay until then.'] };
       case 'superseded': return { title: 'Don’t pay the last code', lines: [request && request.amountSats !== invoice!.amountSats ? `The shop now asks for ${app.satsWithFiat(request.amountSats)} instead of ${app.satsWithFiat(invoice!.amountSats)}.` : 'The shop’s request has run out.', `A wallet that scanned it can still pay it until ${clock(invoice!.expiresAt)}. After that this TV goes on. If you have paid it, say so.`] };
-      case 'unread': return { title: 'Checking with the shop', lines: ['The code appears once the shop’s latest messages have been read, in case it has changed or cancelled the order.', ...(trouble ? [trouble] : [])] };
+      case 'unread': return { title: trouble ? 'Check with the shop first' : 'Checking with the shop', lines: ['The code appears once the shop’s latest messages have been read, in case it has changed or cancelled the order.', ...(trouble ? [trouble] : [])] };
       case 'new-price': return { title: 'The shop has another price', lines: [`You agreed to ${agreed}.`, `It asks for ${app.satsWithFiat(request!.amountSats)}.`] };
       case 'declined': return { title: 'You said no to the new price', lines: [`It was ${app.satsWithFiat(request!.amountSats)}. This TV waits for a new request from the shop. You can also cancel.`] };
       case 'stuck': return { title: 'No invoice to pay', lines: [r.problem!] };
@@ -189,7 +189,7 @@
         {#if shipping?.tracking}<p>Tracking: {shipping.carrier ? `${shipping.carrier} ` : ''}{shipping.tracking}</p>{/if}
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
         {#if said}<p class="muted">Shop says: “{said}”</p>{/if}
-        {#if live}<p class="small muted" data-key="read-at">{readAt ? `Shop’s messages last read at ${new Date(readAt * 1000).toLocaleTimeString('en-GB')}` : 'Shop’s messages not read yet'}</p>{/if}
+        {#if live}<p class="small muted" data-key="read-at">{readAt ? `Shop’s messages last read at ${new Date(readAt * 1000).toLocaleTimeString('en-GB')}` : 'Shop’s latest messages not read'}</p>{/if}
         <div class="row">
           {#if step === 'new-price' && request}
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
