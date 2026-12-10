@@ -90,7 +90,10 @@
 
   const coverNote = (o: CheckoutOption): string => {
     if (!o.countries.length) return 'The shop doesn’t say which countries this covers.';
-    return isCountry(delivery.country) && coversCountry(o.countries, delivery.country) === 'no' ? `Doesn’t deliver to ${delivery.country.toUpperCase()}` : '';
+    if (!isCountry(delivery.country)) return '';
+    const covers = coversCountry(o.countries, delivery.country);
+    const to = delivery.country.trim().toUpperCase();
+    return covers === 'no' ? `Doesn’t deliver to ${to}` : covers === 'unknown' ? `This TV can’t tell whether the shop delivers to ${to}.` : '';
   };
 
   type Field = { key: keyof Delivery; label: string; hint?: string; optional?: boolean };

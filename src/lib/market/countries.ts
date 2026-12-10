@@ -1,6 +1,7 @@
 /**
  * Does a shipping option cover a country? The spec has shops list ISO 3166-1 alpha-2 codes (GB),
- * but many listings carry alpha-3 ones (GBR), so both are understood.
+ * but many listings carry alpha-3 ones (GBR), so both are understood. A few write a name instead
+ * ("United Kingdom"). We don't guess at those: they make the answer 'unknown', never 'no'.
  */
 const TABLE = `
 ADAND AEARE AFAFG AGATG AIAIA ALALB AMARM AOAGO AQATA ARARG ASASM ATAUT AUAUS AWABW AXALA AZAZE BABIH BBBRB
@@ -18,12 +19,14 @@ SHSHN SISVN SJSJM SKSVK SLSLE SMSMR SNSEN SOSOM SRSUR SSSSD STSTP SVSLV SXSXM SY
 TGTGO THTHA TJTJK TKTKL TLTLS TMTKM TNTUN TOTON TRTUR TTTTO TVTUV TWTWN TZTZA UAUKR UGUGA UMUMI USUSA UYURY
 UZUZB VAVAT VCVCT VEVEN VGVGB VIVIR VNVNM VUVUT WFWLF WSWSM YEYEM YTMYT ZAZAF ZMZMB ZWZWE`;
 const ALPHA3 = new Map(TABLE.trim().split(/\s+/).map((c) => [c.slice(0, 2), c.slice(2)]));
+const CODES = new Set([...ALPHA3.keys(), ...ALPHA3.values()]);
 
 export const isCountry = (code: string): boolean => ALPHA3.has(code.trim().toUpperCase());
 
-/** 'unknown' when the option doesn't list any country, although the spec requires it to. */
+/** 'unknown' when no country is listed (the spec requires one), or one that isn't a code might be it. */
 export function coversCountry(countries: string[], alpha2: string): 'yes' | 'no' | 'unknown' {
   if (!countries.length) return 'unknown';
   const code = alpha2.trim().toUpperCase();
-  return countries.includes(code) || countries.includes(ALPHA3.get(code) ?? code) ? 'yes' : 'no';
+  if (countries.includes(code) || countries.includes(ALPHA3.get(code) ?? code)) return 'yes';
+  return countries.every((c) => CODES.has(c)) ? 'no' : 'unknown';
 }

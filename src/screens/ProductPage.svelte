@@ -128,7 +128,7 @@
           <h3>Shipping</h3>
           {#if shipping.length}
             {#each shipping as s (s.coord)}
-              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{:else} · anywhere{/if}</p>
+              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{:else} · countries not stated{/if}</p>
             {/each}
           {:else}<p class="muted">The shop hasn’t published shipping options for this item.</p>{/if}
         </div>

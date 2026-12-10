@@ -53,6 +53,8 @@ describe('buildDraft', () => {
   it('checks that the shipping option covers the country, however it is written', () => {
     const input = { orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines: linesOf({}), rates: {}, ratesAt: 1, now: 1 };
     for (const countries of [['GB'], ['GBR'], ['DE', 'GB'], []]) expect(buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery }).totalSats).toBe(3000);
+    // A name isn't a code: we can't tell, so it is never read as a "no".
+    for (const countries of [['UNITED KINGDOM'], ['DE', 'ITALIA'], ['UNI']]) expect(buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery }).totalSats).toBe(3000);
     for (const countries of [['DE'], ['DEU', 'FRA']]) expect(() => buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery })).toThrow(/doesn’t deliver to GB/);
     expect(() => buildDraft({ ...input, shippingOption: ship, delivery: { ...delivery, country: 'XX' } })).toThrow(/2-letter/);
   });

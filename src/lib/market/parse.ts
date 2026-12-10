@@ -163,7 +163,7 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
   const d = tagValue(ev, 'd');
   const price = parsePrice(ev.tags.find((t) => t[0] === 'price'));
   if (!d || !price) return null;
-  const countries = tagsNamed(ev, 'country').flatMap((t) => t.slice(1)).map((c) => clean(c, 3).toUpperCase()).filter((c) => /^[A-Z]{2,3}$/.test(c));
+  const countries = tagsNamed(ev, 'country').flatMap((t) => t.slice(1)).map((c) => clean(c, 40).toUpperCase()).filter(Boolean);
   const duration = ev.tags.find((t) => t[0] === 'duration');
   const unit: Record<string, string> = { H: 'hours', D: 'days', W: 'weeks', M: 'months', Y: 'years' };
   return {
