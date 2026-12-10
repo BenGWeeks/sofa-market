@@ -124,13 +124,17 @@ describe('reviews on a product', () => {
     expect((scrolled.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.top).toBeGreaterThan(pane.scrollTop);
   });
 
-  it('says when a relay didn’t answer in full, so there may be more', async () => {
+  it('says there may be more only when the answer was cut short, not for a slow relay', async () => {
     const events = [listing('vase'), review(0, VASE, '1', 'Lovely glaze.')];
-    await start({ [PLEB]: relay(events) });
-    await open();
-    expect(section()!.querySelector('.warn')).toBeNull();
-    // One relay never answers (one that sends too much is cut off, which says the same: see relays.test).
+    // One relay never answers: left behind as usual, which is not worth a word.
     await start({ [PLEB]: relay(events), 'nos.lol': { events: [], after: 'silent' } });
+    await open();
+    expect(section()!.textContent).toContain('Lovely glaze.');
+    expect(section()!.querySelector('.warn')).toBeNull();
+    // Cut short (a relay cut off, the total reached, or none finishing: see relays.test): it says so.
+    await start({ [PLEB]: relay(events) });
+    const real = app.catalog.reviewsOf.bind(app.catalog);
+    vi.spyOn(app.catalog, 'reviewsOf').mockImplementation(async (a) => ({ ...(await real(a)), partial: true }));
     await open();
     expect(section()!.querySelector('.warn')!.textContent).toBe('Some relays didn’t answer: there may be more.');
     expect(section()!.textContent).toContain('Lovely glaze.');

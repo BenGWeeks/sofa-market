@@ -149,14 +149,16 @@ describe('what relays are asked never depends on the order things were seen in',
 
 describe('a budget, for strangers’ content', () => {
   /** Each relay sends these, in order: an event id, or 'bad' for one the library turned away. */
-  const flood = (plan: Record<string, string[] | 'silent'>, closes: string[]): Connect => async (url) => ({
+  /** 'silent': never answers; 'endless': sends one event and never says it has finished. */
+  const flood = (plan: Record<string, string[] | 'silent' | 'endless'>, closes: string[]): Connect => async (url) => ({
     subscribe: (_f, on) => {
       const p = plan[url]!;
-      if (p !== 'silent') setTimeout(() => { for (const id of p) { if (id === 'bad') on.oninvalidevent?.({}); else on.onevent(ev(id)); } on.oneose(); }, 10);
+      if (p === 'endless') setTimeout(() => on.onevent(ev(`${url}1`)), 10);
+      else if (p !== 'silent') setTimeout(() => { for (const id of p) { if (id === 'bad') on.oninvalidevent?.({}); else on.onevent(ev(id)); } on.oneose(); }, 10);
       return { close: () => { closes.push(url); } };
     },
   });
-  const read = async (plan: Record<string, string[] | 'silent'>, budget: { perRelay: number; total: number }) => {
+  const read = async (plan: Record<string, string[] | 'silent' | 'endless'>, budget: { perRelay: number; total: number }) => {
     const closes: string[] = [];
     let complete: boolean | undefined;
     const r = makeQuery(flood(plan, closes))(Object.keys(plan), { kinds: [1] }, { budget, onDone: (_a, _m, all) => { complete = all; } });
@@ -175,8 +177,12 @@ describe('a budget, for strangers’ content', () => {
     expect(await read({ a: ['1', '2', '3'], b: ['4', '5', '6'] }, { perRelay: 10, total: 4 })).toMatchObject({ complete: false });
   });
 
-  it('is complete only when every relay answered within it', async () => {
+  it('is complete when nothing was cut short, even with a slow relay left behind as usual', async () => {
     expect((await read({ a: ['1', 'bad'], b: ['2'] }, { perRelay: 3, total: 100 })).complete).toBe(true);
-    expect((await read({ a: ['1'], b: ['2'], c: 'silent' }, { perRelay: 3, total: 100 })).complete).toBe(false); // c timed out
+    expect((await read({ a: ['1'], b: ['2'], c: 'silent' }, { perRelay: 3, total: 100 })).complete).toBe(true);
+  });
+
+  it('is cut short when no relay finished, even if something came', async () => {
+    expect(await read({ a: 'endless', b: 'silent' }, { perRelay: 3, total: 100 })).toMatchObject({ ids: ['a1'], complete: false });
   });
 });

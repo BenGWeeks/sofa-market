@@ -32,7 +32,7 @@ export const AHEAD_S = 60;
 export const REVIEW_BUDGET = { perRelay: 300, total: 1500 };
 export const COMMENT_BUDGET = { perRelay: 100, total: 500 };
 
-/** What was found, and whether it may not be all: a relay was cut off, didn't answer in time, or was down. */
+/** What was found, and whether it was cut short: a relay cut off, the total reached, or no relay finishing. */
 export interface Found<T> { items: T[]; partial: boolean }
 
 export interface Review { id: string; author: string; listing: string; thumb: number; categories: [string, number][]; text: string; at: number }

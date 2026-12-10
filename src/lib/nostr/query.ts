@@ -28,8 +28,9 @@ export interface QueryOptions {
   /**
    * For strangers' content (reviews, comments): every event a relay sends counts, rejected ones
    * too. A relay that sends more than `perRelay` is cut off (only that relay); once `total` have
-   * come from all of them, reading stops. `complete` (onDone) then says whether every relay
-   * answered in full: none cut off, none still to answer, none down.
+   * come from all of them, reading stops. `complete` (onDone) is false only if the answer was really
+   * cut short: a relay was cut off, the total was reached, or no relay finished at all. A slow relay
+   * left behind as usual (see GRACE_MS) is not that.
    */
   budget?: { perRelay: number; total: number };
   /** Wait for the `key` relays for as long as there is, not just a little longer than for the others. */
@@ -108,7 +109,7 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
       for (const s of subs) s.close();
       // Nothing found proves nothing if most relays, or all the ones that matter, never answered.
       if (!found.size && (answered * 2 < relays.length || (keys && missing.size === keys))) reject(new RelaysDownError());
-      else { onDone?.([...found.values()], [...missing], !cut && answered === relays.length); resolve([...found.values()]); }
+      else { onDone?.([...found.values()], [...missing], !cut && answered > 0); resolve([...found.values()]); }
     };
     const limit = setTimeout(finish, maxWaitMs);
 
