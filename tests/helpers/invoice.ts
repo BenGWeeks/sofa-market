@@ -45,7 +45,7 @@ export function makeInvoice({ sats = 1000, preimage = DEFAULT_PREIMAGE, metadata
   const prefix = `ln${network}${sats === null ? '' : `${sats * 10}n`}`;
   const bits = words.map((w) => w.toString(2).padStart(5, '0')).join('');
   const data = (bits.match(/.{1,8}/g) ?? []).map((b) => parseInt(b.padEnd(8, '0'), 2));
-  const digest = Buffer.from(sha256(Uint8Array.from([...Buffer.from(prefix), ...data])), 'hex');
+  const digest = bytes(sha256(Uint8Array.from([...Buffer.from(prefix), ...data])));
   const [recovery, ...signature] = secp256k1.sign(digest, bytes(node), { prehash: false, format: 'recovered' });
   return bech32.encode(prefix, [...words, ...bech32.toWords(Uint8Array.from([...signature, recovery!]))], false);
 }

@@ -3,7 +3,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { matchFilter } from 'nostr-tools/filter';
 import type { NostrEvent } from 'nostr-tools/core';
 
-export interface FakeRelay { events: NostrEvent[]; /** ms, or 'silent' (connects, never answers) or 'down'. */ after: number | 'silent' | 'down' | ((f: Filter) => number | 'silent') }
+export interface FakeRelay { events: NostrEvent[]; /** Takes messages (and keeps them in `events`). */ writable?: boolean; /** ms, or 'silent' (connects, never answers) or 'down'. */ after: number | 'silent' | 'down' | ((f: Filter) => number | 'silent') }
 
 let relays: Record<string, FakeRelay> = {};
 
@@ -23,6 +23,13 @@ export const FakeSocket = class {
     setTimeout(() => { if (this.#relay.after === 'down') { this.readyState = 3; this.onerror?.({}); this.onclose?.({}); } else { this.readyState = 1; this.onopen?.(); } }, 0);
   }
   send(text: string) {
+    const message = JSON.parse(text) as [string, NostrEvent];
+    if (message[0] === 'EVENT') {
+      const ev = message[1], ok = !!this.#relay.writable;
+      if (ok && !this.#relay.events.some((e) => e.id === ev.id)) this.#relay.events.push(ev);
+      setTimeout(() => this.onmessage?.({ data: JSON.stringify(['OK', ev.id, ok, ok ? '' : 'blocked: read only']) }), 1);
+      return;
+    }
     const [type, id, ...filters] = JSON.parse(text) as [string, string, ...Filter[]];
     if (type !== 'REQ') return;
     const { after } = this.#relay, wait = typeof after === 'function' ? after(filters[0]!) : after;

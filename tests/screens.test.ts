@@ -1,0 +1,319 @@
+// @vitest-environment jsdom
+/**
+ * The real app, mounted, in a build that can order, with pretend relays, a pretend phone and a
+ * pretend shop: what is on the screen, and what a press of a button does, while something else is
+ * still under way.
+ */
+import { generateSecretKey } from 'nostr-tools/pure';
+import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppState } from '../src/lib/app.svelte';
+import type { OrderRecord } from '../src/lib/market/history';
+import type { Screen } from '../src/lib/nav/router.svelte';
+import { fakeSigner, MERCHANT, MERCHANT_SK, signed, type FakeSigner } from './helpers/fakes';
+import { makeInvoice } from './helpers/invoice';
+import { FakeSocket, setRelays, type FakeRelay } from './helpers/relays';
+import { paymentRequest, shopOpens, statusUpdate, wrapFrom } from './helpers/shop';
+
+vi.mock('../src/lib/ordering', async (original) => ({ ...(await original<object>()), ORDERING: true }));
+
+const NOW = Math.floor(Date.now() / 1000), TOTAL = 100, ORDER_ID = '7c1f2f0e-0000-4000-8000-000000000002';
+const MARKETS = ['relay.plebeian.market', 'relay.conduit.market', 'relay.ditto.pub'];
+const book = (price = '100', at = NOW - 1000) => signed(MERCHANT_SK, 30402, [['d', 'book'], ['title', 'A quiet book'], ['price', price, 'SATS'], ['type', 'simple', 'digital'], ['stock', '5']], '', at);
+const pen = signed(MERCHANT_SK, 30402, [['d', 'pen'], ['title', 'A loud pen'], ['price', '7', 'SATS'], ['type', 'simple', 'digital'], ['stock', '5']], '', NOW - 1000);
+const BOOK = `30402:${MERCHANT}:book`, PEN = `30402:${MERCHANT}:pen`;
+const inboxOf = (sk: Uint8Array, ...hosts: string[]) => signed(sk, 10050, hosts.map((h) => ['relay', `wss://${h}`]), '', NOW - 1000);
+
+let stop: (() => void) | undefined, app: AppState, flush: () => void, relays: Record<string, FakeRelay>, buyerSk: Uint8Array, phone: FakeSigner;
+
+const signIn = (who: FakeSigner) => app.adopt(who, { clientSecret: 'ab'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: null }, userPubkey: who.pubkey });
+async function start(screen: Screen, prepare: () => void = () => {}) {
+  vi.resetModules();
+  globalThis.WebSocket = FakeSocket;
+  setRelays(relays);
+  history.replaceState(null, '', '/');
+  document.body.innerHTML = '<div id="app"></div>';
+  const { flushSync, mount, unmount } = await import('svelte');
+  ({ app } = await import('../src/lib/app.svelte'));
+  const { default: App } = await import('../src/App.svelte');
+  app.start();
+  signIn(phone);
+  app.setMode('live', true);
+  await vi.waitFor(() => expect(app.ordersHere).toBe('yes'));
+  prepare();
+  app.router.stack = [{ screen }];
+  const running = mount(App, { target: document.getElementById('app')! });
+  stop = () => void unmount(running);
+  (flush = () => flushSync())();
+}
+/** Runs the clock; the app, its relays and its timers all go by it. */
+const pass = async (ms: number) => { for (let left = ms; left > 0; left -= 500) { await vi.advanceTimersByTimeAsync(Math.min(500, left)); await settle(); } };
+/** The browser's history and the phone's encryption take real moments, which the pretend clock doesn't cover. */
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); flush(); };
+const until = async (what: () => void) => { for (let i = 0; i < 100; i++) { try { what(); return; } catch { await pass(100); } } what(); };
+const page = () => document.querySelector('.content')!.textContent!;
+const everything = () => document.body.textContent!;
+const button = (name: string) => [...document.querySelectorAll('button')].filter((b) => b.dataset.key === name || b.textContent!.trim() === name).at(-1)!;
+const press = async (name: string) => { expect(button(name), name).toBeTruthy(); button(name).click(); await settle(); await settle(); };
+const code = () => document.querySelector('.content svg[aria-label="QR code"]');
+const dialog = () => app.router.dialogs.at(-1)?.dialog;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'requestAnimationFrame', 'performance'] });
+  localStorage.clear();
+  Element.prototype.scrollTo ??= () => {};
+  globalThis.IntersectionObserver ??= class { observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
+  Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async (_n: string, _o: unknown, cb: (l: object) => unknown) => cb({}) } });
+  buyerSk = generateSecretKey();
+  phone = fakeSigner(buyerSk);
+  const shop = [book(), pen, signed(MERCHANT_SK, 0, [], JSON.stringify({ name: 'Paper shop' }), NOW - 1000), inboxOf(MERCHANT_SK, 'shop-inbox.example'), inboxOf(buyerSk, 'my-inbox.example', 'my-second.example')];
+  relays = Object.fromEntries(MARKETS.map((m) => [m, { after: 5, events: [...shop] }]));
+  for (const i of ['shop-inbox.example', 'my-inbox.example', 'my-second.example']) relays[i] = { after: 5, events: [], writable: true };
+});
+afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); });
+
+const order = (over: Partial<OrderRecord> = {}): OrderRecord => ({
+  orderId: ORDER_ID, merchant: MERCHANT, buyer: phone.pubkey, createdAt: NOW - 600, totalSats: TOTAL, lines: [{ address: BOOK, title: 'A quiet book', quantity: 1, listed: { amount: 100, currency: 'SATS' } }],
+  mode: 'live', stage: 'sent', pays: 'shop-request', outbox: [], attempts: [], ...over,
+});
+const at = () => Math.floor(Date.now() / 1000);
+const shopSays = async (host: string, t: EventTemplate) => { relays[host]!.events.push(await wrapFrom(t, phone.pubkey)); };
+const asks = (preimage?: string) => paymentRequest({ order: ORDER_ID, to: phone.pubkey, at: at(), sats: TOTAL, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: at(), preimage })]] });
+
+describe('a code to pay, on screen', () => {
+  const showing = async () => {
+    await shopSays('my-inbox.example', asks());
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order()));
+    await until(() => expect(code()).not.toBeNull());
+  };
+
+  it('goes when one of the two inbox relays goes quiet, and comes back when both have answered', async () => {
+    await showing();
+    relays['my-second.example']!.after = 'down';
+    await pass(45_000);
+    expect(code()).toBeNull();
+    expect(page()).toMatch(/Check with the shop first/);
+    expect(page()).toMatch(/no full answer from my-second\.example\. .*remove it from your message relays/);
+    expect(page()).toMatch(/Status: Check before paying/);
+    expect(page()).toMatch(/latest messages not read/);
+    relays['my-second.example']!.after = 5;
+    await press('check');
+    await until(() => expect(code()).not.toBeNull());
+  });
+
+  it('never shows while that relay is dead from the start, though the other one has the invoice', async () => {
+    relays['my-second.example']!.after = 'down';
+    await shopSays('my-inbox.example', asks());
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order()));
+    for (let i = 0; i < 8; i++) { await pass(5000); expect(code()).toBeNull(); }
+    expect(app.history.get(ORDER_ID)!.attempts).toEqual([]);
+    // A cancellation counts all the same.
+    await shopSays('my-inbox.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'cancelled' }));
+    await press('check');
+    await until(() => expect(page()).toMatch(/The shop cancelled this order/));
+  });
+
+  it('goes when the shop sends another invoice for the same amount, and the new one waits', async () => {
+    await showing();
+    const first = code()!.innerHTML;
+    await pass(2000);
+    await shopSays('my-second.example', asks('33'.repeat(32)));
+    await pass(35_000);
+    expect(code()).toBeNull();
+    expect(page()).toMatch(/Don’t pay the last code.*The shop has sent a newer payment request.*shows no other code until you answer/);
+    await pass(3_600_000);
+    expect(page()).toMatch(/Did you pay\?/);
+    await press('not-paid');
+    await shopSays('my-inbox.example', asks('34'.repeat(32)));
+    await press('I haven’t paid');
+    await until(() => expect(code()).not.toBeNull());
+    expect(code()!.innerHTML).not.toBe(first);
+  });
+
+  it('when the shop has moved on, the buyer can still write to it, prove a payment, or say there was none', async () => {
+    await showing();
+    await pass(2000);
+    await shopSays('my-inbox.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at(), status: 'processing' }));
+    await pass(3_700_000);
+    await press('check');
+    await until(() => expect(page()).toMatch(/The shop says: Being prepared/));
+    for (const key of ['write', 'proof', 'not-paid']) expect(button(key), key).toBeTruthy();
+    await press('not-paid');
+    await press('I haven’t paid');
+    await until(() => expect(app.history.get(ORDER_ID)!.attempts).toMatchObject([{ notPaid: true }]));
+    expect(button('proof')).toBeTruthy(); // it may still turn up in the wallet
+    await until(() => expect((button('write') as HTMLButtonElement).disabled).toBe(false));
+    await press('write');
+    expect(dialog()).toMatchObject({ kind: 'keyboard', title: 'Message the shop' });
+  });
+});
+
+describe('"Buy from the shop" pressed again while the order is being placed', () => {
+  let approve: () => void, deny: () => void;
+  const orders = () => app.history.records.filter((r) => r.mode === 'live');
+  const atTheShop = async () => Promise.all(relays['shop-inbox.example']!.events.map((e: NostrEvent) => shopOpens(e)));
+  /** From the listing to "Place real order", with the phone not answering yet. */
+  const slowCheckout = async () => {
+    const { signEvent } = phone, waiting: ((yes: boolean) => void)[] = [];
+    approve = () => { phone.signEvent = signEvent; waiting.forEach((answer) => answer(true)); };
+    deny = () => { waiting.forEach((answer) => answer(false)); };
+    await start({ name: 'product', address: BOOK });
+    await until(() => expect(button('Buy from the shop')).toBeTruthy());
+    await press('Buy from the shop');
+    await until(() => expect(button('f-email')).toBeTruthy());
+    await press('f-email');
+    const typed = dialog();
+    if (typed?.kind !== 'keyboard') throw new Error('no keyboard');
+    await app.router.closeDialog();
+    await typed.onSubmit('buyer@mail.example');
+    await settle();
+    await press('review');
+    phone.signEvent = async (t) => { await new Promise<void>((yes, no) => waiting.push((ok) => (ok ? yes() : no(new Error('denied'))))); return signEvent(t); };
+    await press('place');
+    await press('Place real order');
+    await until(() => expect(waiting).not.toHaveLength(0));
+  };
+  const again = async () => {
+    app.router.back();
+    await until(() => expect(button('Buy from the shop')).toBeTruthy());
+    await press('Buy from the shop');
+  };
+
+  it('shows that order instead of a second checkout, and there is only one', async () => {
+    await slowCheckout();
+    const rev = app.cart.revision(MERCHANT);
+    for (let i = 0; i < 2; i++) {
+      await again();
+      await pass(3000);
+      expect(page()).toMatch(/already on its way/);
+      expect(button('place') ?? button('review')).toBeUndefined();
+      expect(app.cart.revision(MERCHANT)).toBe(rev);
+    }
+    approve();
+    await until(() => expect(app.router.current.screen.name).toBe('order'));
+    expect(orders()).toHaveLength(1);
+    expect(app.cart.lines).toEqual([]);
+    await pass(2000);
+    expect((await atTheShop()).map((m) => m.rumor.kind)).toEqual([16]);
+    expect(page()).toMatch(/Waiting for the shop/);
+  });
+
+  it('turned down on the phone: the second screen becomes an ordinary checkout, for the same order', async () => {
+    await slowCheckout();
+    const rev = app.cart.revision(MERCHANT);
+    await again();
+    expect(page()).toMatch(/already on its way/);
+    const before = app.orders.underWay(MERCHANT, phone.pubkey);
+    deny();
+    await until(() => expect(button('f-email')).toBeTruthy());
+    expect(page()).not.toMatch(/already on its way/);
+    expect(orders()).toEqual([]);
+    expect(app.orders.intend(MERCHANT, app.cart.forMerchant(MERCHANT))).toBe(before);
+    expect(app.cart.revision(MERCHANT)).toBe(rev);
+  });
+
+  it('what was added to the cart meanwhile is still there afterwards', async () => {
+    await slowCheckout();
+    app.router.push({ name: 'product', address: PEN });
+    await until(() => expect(button('Add to cart')).toBeTruthy());
+    await press('Add to cart');
+    approve();
+    await until(() => expect(orders()).toHaveLength(1));
+    await until(() => expect(everything()).toMatch(/You changed your cart meanwhile/));
+    expect(app.cart.lines.map((l) => l.title)).toEqual(['A quiet book', 'A loud pen']);
+    expect(app.router.current.screen).toEqual({ name: 'product', address: PEN }); // and nobody is taken away from here
+  });
+});
+
+describe('what one person started isn’t finished in front of the next', () => {
+  const gone = (what: RegExp) => { expect(everything()).not.toMatch(what); expect(app.router.dialogs).toEqual([]); expect(app.cart.lines).toEqual([]); };
+  const slowShop = () => { for (const m of MARKETS) relays[m]!.after = 2000; };
+  const restock = (price: string) => { for (const m of MARKETS) relays[m]!.events = relays[m]!.events.map((e) => (e.kind === 30402 ? book(price, NOW - 10) : e)); };
+
+  it.each([['unchanged', '100'], ['at another price', '250']])('"Buy again" (%s) that is answered after a sign-out shows nothing and fills no cart', async (_name, price) => {
+    restock(price);
+    await start({ name: 'orders' }, () => app.history.add(order()));
+    slowShop();
+    await press('Buy again');
+    await pass(500);
+    await app.signOut();
+    signIn(fakeSigner());
+    await pass(12_000);
+    gone(/quiet book/);
+  });
+
+  it('nor does its question outlive the sign-out, or its answer', async () => {
+    restock('250');
+    await start({ name: 'orders' }, () => app.history.add(order()));
+    await press('Buy again');
+    await until(() => expect(everything()).toMatch(/Some things have changed.*quiet book/s));
+    const asked = dialog();
+    if (asked?.kind !== 'confirm') throw new Error('no question');
+    await app.signOut();
+    await pass(500);
+    gone(/quiet book/);
+    signIn(fakeSigner());
+    await asked.onConfirm(); // pressed in that very moment
+    await pass(500);
+    gone(/quiet book/);
+    // Back still works from here: no half-closed dialog is left in the browser's history.
+    app.router.push({ name: 'shops' });
+    app.router.back();
+    await until(() => expect(app.router.current.screen.name).toBe('home'));
+  });
+
+  it('for the same person it still fills the cart', async () => {
+    restock('250');
+    await start({ name: 'orders' }, () => app.history.add(order()));
+    await press('Buy again');
+    await until(() => expect(dialog()).toBeTruthy());
+    await press('Add to cart');
+    await until(() => expect(app.cart.lines).toMatchObject([{ title: 'A quiet book', price: { amount: 250 } }]));
+  });
+
+  describe('Settings', () => {
+    const address = { nickname: 'Cabin', delivery: { name: 'Testy McTest', street: '1 Example Way', extra: '', city: 'Testville', state: '', postcode: 'T1', country: 'GB', email: '', phone: '' } };
+    const settings = async () => {
+      await start({ name: 'settings' });
+      await app.addresses.save(phone.pubkey, phone, address);
+      app.addressesChanged();
+      await settle();
+    };
+
+    it('its question about a saved address closes on sign-out, and an answer given then deletes nothing', async () => {
+      await settings();
+      for (const key of ['Delete', 'Delete all']) {
+        if (!button(key)) continue;
+        await press(key);
+        const asked = dialog();
+        if (asked?.kind !== 'confirm') throw new Error('no question');
+        await app.signOut();
+        await pass(500);
+        expect(app.router.dialogs).toEqual([]);
+        expect(everything()).not.toMatch(/Delete/);
+        signIn(fakeSigner());
+        await asked.onConfirm();
+        signIn(phone);
+        await settle();
+        expect(app.addresses.count(phone.pubkey)).toBe(1);
+      }
+    });
+
+    it('an address the phone unlocks too late isn’t shown', async () => {
+      await settings();
+      const { nip44Decrypt } = phone;
+      let unlock = () => {};
+      phone.nip44Decrypt = async (peer, text) => { await new Promise<void>((r) => { unlock = r; }); return nip44Decrypt(peer, text); };
+      await press('Unlock');
+      await app.signOut();
+      signIn(phone); // even the same account has to ask again
+      unlock();
+      await pass(500);
+      expect(everything()).not.toMatch(/Cabin|Testville/);
+      phone.nip44Decrypt = nip44Decrypt;
+      await press('Unlock');
+      await until(() => expect(everything()).toMatch(/Cabin.*Testville/s));
+    });
+  });
+});

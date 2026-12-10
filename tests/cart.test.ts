@@ -52,6 +52,21 @@ describe('Cart', () => {
     expect(cart.lines).toHaveLength(0);
   });
 
+  it('is another version only after a real change, and only the version that was ordered is emptied', () => {
+    const cart = new Cart(), p = sampleProduct({ stock: 5 }), rev = () => cart.revision(MERCHANT);
+    cart.add(p);
+    const first = rev();
+    for (const nothing of [() => cart.ensure(p), () => cart.ensure(structuredClone(p)), () => cart.add(p, 0), () => cart.setQuantity(p.address, 1), () => cart.remove('something else')]) { nothing(); expect(rev()).toBe(first); }
+    const seen = new Set([first]);
+    for (const change of [() => cart.add(p), () => cart.setQuantity(p.address, 5), () => cart.ensure({ ...p, price: { ...p.price, amount: 1 } }), () => cart.ensure({ ...p, stock: 4 }), () => cart.add(sampleProduct({ address: `30402:${MERCHANT}:y` }))]) { change(); seen.add(rev()); }
+    expect(seen.size).toBe(6);
+    expect(new Set(cart.lines.map((l) => l.rev)).size).toBe(1);
+    expect(cart.clearOrdered(MERCHANT, first)).toBe(false);
+    expect(cart.lines).toHaveLength(2);
+    expect(cart.clearOrdered(MERCHANT, rev())).toBe(true);
+    expect(cart.lines).toEqual([]);
+  });
+
   it('persists catalogue facts only, and drops corrupt stored lines', () => {
     let saved: CartLine[] = [];
     const store = { load: () => [{ junk: true }, null], save: (l: CartLine[]) => { saved = l; } };
