@@ -37,17 +37,25 @@ export const accountName = (pubkey: string, a: Account | null | undefined): stri
 export const MAX_ACCOUNTS = 4;
 const KEY = 'sofa-market:accounts';
 
-/** `keys`: whose profiles are kept now (a lookup that found none is kept too, as an empty one). */
-export interface AccountStore { load(pubkey: string): Account | null; save(pubkey: string, a: Account): void; keys(): string[] }
-/** Kept for a key whose profile was looked for and not found, so it isn't looked for again and again. */
-export const NO_PROFILE: Account = { displayName: '', name: '', picture: '', nip05: '', about: '', at: 0 };
+/**
+ * Kept for a key whose profile was looked for and not found, so it isn't looked for again and again.
+ * Its own shape, not an empty profile: a real profile can be dated at any time, even 0.
+ */
+export interface NoProfile { miss: true }
+export const NO_PROFILE: NoProfile = Object.freeze({ miss: true });
+export type Kept = Account | NoProfile;
+export const isProfile = (k: unknown): k is Account => typeof k === 'object' && k !== null && !('miss' in k);
+
+/** `keys`: whose profiles are kept now (a lookup that found none is kept too, as NO_PROFILE). */
+export interface AccountStore { load(pubkey: string): Kept | null; save(pubkey: string, a: Kept): void; keys(): string[] }
 export const localAccountStore = (): AccountStore => {
-  const all = (): Record<string, Account & { seen?: number }> => { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, Account> : {}; } catch { return {}; } };
+  const all = (): Record<string, Partial<Account> & { miss?: unknown; seen?: number }> => { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, Account> : {}; } catch { return {}; } };
   return {
     keys: () => Object.keys(all()),
     load: (pubkey) => {
       const a = all()[pubkey];
       if (!a || typeof a !== 'object') return null;
+      if (a.miss === true) return NO_PROFILE;
       // Read back through the same rules: what is kept here is never trusted more than what came.
       return { displayName: clean(a.displayName, 60), name: clean(a.name, 60), picture: safeUrl(a.picture), nip05: clean(a.nip05, 120), about: cleanBlock(a.about, 600), at: Number(a.at) || 0 };
     },

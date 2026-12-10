@@ -11,7 +11,7 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
-import { localAccountStore, NO_PROFILE, parseAccount, type Account } from './market/account';
+import { isProfile, localAccountStore, NO_PROFILE, parseAccount, type Account, type Kept } from './market/account';
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
@@ -39,6 +39,8 @@ export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error'
 
 const SESSION_KEY = 'sofa-market:signer';
 /** With ordering off: who signed in, and nothing else (no signer, no client secret). */
+/** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
+const MAX_ACCOUNT_OUTCOMES = 16;
 const IDENTITY_KEY = 'sofa-market:identity';
 const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
@@ -350,32 +352,36 @@ export class AppState {
   account = $state.raw<Account | null>(null);
   #accounts = localAccountStore();
   /**
-   * Asked for already: a lookup under way, or one this session whose answer (a profile, or that
-   * there is none) is still kept. So never two at once, never again on signing back in, and one that
-   * has dropped out of what is kept is asked for again. Bounded by what is kept, plus what is in flight.
+   * What this session's lookups came to, per key: the profile found (or the one kept, if that was
+   * newer), NO_PROFILE, or 'failed' (no relay answered). A key in here, or being looked up, is not
+   * asked for again this session, whatever happened to what is kept on the TV (storage full, or
+   * pushed out by other keys). Only the newest few are remembered; one that drops out may be asked again.
    */
-  #accountAsked = new Set<string>();
+  #accountOutcomes = new Map<string, Kept | 'failed'>();
   #accountAsking = new Set<string>();
   #knowAccount(pubkey: string): void {
-    this.account = this.#accounts.load(pubkey);
-    const kept = new Set(this.#accounts.keys());
-    for (const k of this.#accountAsked) if (!kept.has(k)) this.#accountAsked.delete(k);
-    if (this.#accountAsking.has(pubkey) || this.#accountAsked.has(pubkey)) return;
+    const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
+    this.account = isProfile(outcome) ? outcome : isProfile(kept) ? kept : null;
+    if (this.#accountAsking.has(pubkey) || outcome) return;
     this.#accountAsking.add(pubkey);
     void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
+  }
+  #accountOutcome(pubkey: string, outcome: Kept | 'failed'): void {
+    this.#accountOutcomes.delete(pubkey);
+    this.#accountOutcomes.set(pubkey, outcome);
+    for (const k of this.#accountOutcomes.keys()) { if (this.#accountOutcomes.size <= MAX_ACCOUNT_OUTCOMES) break; this.#accountOutcomes.delete(k); }
   }
   async #askAccount(pubkey: string): Promise<void> {
     let newest: Account | null = null;
     try {
       const found = await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: [pubkey] });
       for (const ev of found) { const a = ev.pubkey === pubkey ? parseAccount(ev) : null; if (a && (!newest || a.at > newest.at)) newest = a; }
-    } catch { return; /* what is kept, if anything, stays; asked again next time */ }
+    } catch { this.#accountOutcome(pubkey, 'failed'); return; /* what is kept, if anything, stays */ }
     const had = this.#accounts.load(pubkey);
-    this.#accountAsked.add(pubkey);
-    if (had && (!newest || had.at >= newest.at)) return;
-    const now = newest ?? NO_PROFILE;
-    this.#accounts.save(pubkey, now);
-    if (this.userPubkey === pubkey) this.account = now;
+    const now: Kept = isProfile(had) && (!newest || had.at >= newest.at) ? had : newest ?? (had ?? NO_PROFILE);
+    this.#accountOutcome(pubkey, now);
+    if (now !== had) this.#accounts.save(pubkey, now);
+    if (this.userPubkey === pubkey) this.account = isProfile(now) ? now : null;
   }
 
   async signOut(): Promise<void> {

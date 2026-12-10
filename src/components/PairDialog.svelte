@@ -91,10 +91,14 @@
   // Back cancels at once, before the page has gone back: keydown comes before the browser moves.
   // That includes Alt+Left, which is how Sofa sends the remote's Back and which the browser itself
   // acts on (so it is listened to here, in the capture phase, and left for the browser to do).
-  // A held key's repeats are not a new Back (the one that closed the keyboard may still be repeating).
+  // Only the exact keys the app itself takes as Back: Alt+Left alone, the others with no Alt, Ctrl or
+  // Meta (App ignores those, so they'd cancel a QR that stays on screen).
+  // A held key's repeats are not a new Back (the one that closed the keyboard may still be repeating);
+  // a repeated Alt+Left is the browser's, so it is stopped here: one Back per press, never a second.
   function onKey(e: KeyboardEvent) {
-    if (e.repeat) return;
-    const back = ['Escape', 'BrowserBack', 'GoBack', 'Backspace'].includes(e.key) || (e.altKey && e.key === 'ArrowLeft');
+    const altLeft = e.key === 'ArrowLeft' && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+    const back = altLeft || (['Escape', 'BrowserBack', 'GoBack', 'Backspace'].includes(e.key) && !e.altKey && !e.ctrlKey && !e.metaKey);
+    if (e.repeat) { if (altLeft) e.preventDefault(); return; }
     if (back && onTop()) stop();
   }
 

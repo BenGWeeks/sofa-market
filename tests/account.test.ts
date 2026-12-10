@@ -5,7 +5,7 @@ import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../src/lib/app.svelte';
-import { accountName, localAccountStore, MAX_ACCOUNTS, parseAccount, shortNpub } from '../src/lib/market/account';
+import { accountName, localAccountStore, MAX_ACCOUNTS, NO_PROFILE, parseAccount, shortNpub } from '../src/lib/market/account';
 import { signed } from './helpers/fakes';
 import { FakeSocket, setRelays, type FakeRelay } from './helpers/relays';
 
@@ -39,9 +39,13 @@ describe('the profile of whoever is signed in', () => {
     const store = localAccountStore(), keys = Array.from({ length: MAX_ACCOUNTS + 2 }, () => getPublicKey(generateSecretKey()));
     keys.forEach((k, i) => { vi.setSystemTime(1_000_000 + i); store.save(k, { displayName: `n${i}`, name: '', picture: '', nip05: '', about: '', at: i }); });
     vi.useRealTimers();
-    expect(keys.map((k) => store.load(k)?.displayName ?? null)).toEqual([null, null, 'n2', 'n3', 'n4', 'n5']);
+    expect(keys.map((k) => (store.load(k) as { displayName?: string } | null)?.displayName ?? null)).toEqual([null, null, 'n2', 'n3', 'n4', 'n5']);
     localStorage.setItem('sofa-market:accounts', JSON.stringify({ [ME]: { displayName: 'x', picture: 'http://evil.example/a.jpg', at: 1 } }));
     expect(localAccountStore().load(ME)).toMatchObject({ displayName: 'x', picture: '' });
+    // No profile found is kept as just that, never as a profile dated 0.
+    localStorage.clear();
+    localAccountStore().save(ME, NO_PROFILE);
+    expect([localAccountStore().load(ME), localAccountStore().keys()]).toEqual([{ miss: true }, [ME]]);
   });
 });
 
@@ -179,6 +183,24 @@ describe('the menu’s account item and the Account page', () => {
       expect(toasts(), init.key).not.toContain('Signed in with your phone');
       back.mockRestore();
     }
+  });
+
+  it('takes only Alt+Left alone as Back, and stops a held one going back twice', async () => {
+    const phone = fakePhone();
+    await start({ [PLEB]: mine() }, { phone });
+    item().click(); await pass(300); await ticks();
+    const [qr] = phone.tries;
+    vi.spyOn(history, 'back').mockImplementation(() => {});
+    const send = (init: KeyboardEventInit) => { const e = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }); (document.activeElement ?? document.body).dispatchEvent(e); return e; };
+    // Chords the app doesn't take as Back leave the QR on screen working.
+    for (const init of [{ ctrlKey: true }, { shiftKey: true }, { metaKey: true }]) send({ key: 'ArrowLeft', altKey: true, ...init });
+    send({ key: 'Escape', ctrlKey: true });
+    expect([qr!.signal!.aborted, qr!.destroyed()]).toEqual([false, false]);
+    // A held Alt+Left (say the one that closed the keyboard): its repeats are kept from the browser.
+    const repeat = send({ key: 'ArrowLeft', altKey: true, repeat: true });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect([qr!.signal!.aborted, qr!.destroyed()]).toEqual([false, false]);
+    expect(send({ key: 'ArrowLeft', altKey: true, ctrlKey: true, repeat: true }).defaultPrevented).toBe(false);
   });
 
   it('a late answer after the dialog has gone closes no other dialog', async () => {
@@ -329,7 +351,7 @@ describe('the menu’s account item and the Account page', () => {
     expect(localStorage.getItem('sofa-market:signer')).toBeNull();
   });
 
-  it('asks again for a profile pushed out of what is kept by others saved since', async () => {
+  it('remembers a profile pushed out of what is kept by others saved since, for the session', async () => {
     const others = Array.from({ length: 4 }, () => generateSecretKey()), keys = others.map((k) => getPublicKey(k));
     // Kept from before: mine the oldest, three others newer.
     localStorage.setItem('sofa-market:accounts', JSON.stringify(Object.fromEntries([[ME, { displayName: 'Ben W', at: 1_765_000_000, seen: 1 }], ...keys.slice(0, 3).map((k, i) => [k, { name: `o${i}`, at: 1_765_000_000, seen: 2 + i }])])));
@@ -340,7 +362,7 @@ describe('the menu’s account item and the Account page', () => {
     app.adoptIdentity(keys[3]!); await pass(3000); // a fifth, saved: mine drops out
     expect(localAccountStore().load(ME)).toBeNull();
     app.adoptIdentity(ME); await pass(3000);
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(1);
     expect(item().querySelector('.who')!.textContent).toBe('Ben W');
   });
 
@@ -365,7 +387,7 @@ describe('the menu’s account item and the Account page', () => {
     expect(at()).toBe('settings-account');
   });
 
-  it('asks again for a profile that has dropped out of what is kept', async () => {
+  it('remembers a profile that has dropped out of what is kept, for the session, and asks next session', async () => {
     const others = Array.from({ length: MAX_ACCOUNTS }, () => generateSecretKey());
     const all = [profile({ name: 'me' }), ...others.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `other ${i}` }), 1_765_000_000))];
     localStorage.setItem('sofa-market:identity', ME);
@@ -373,8 +395,42 @@ describe('the menu’s account item and the Account page', () => {
     expect(asked).toHaveLength(1);
     for (const k of others) { app.adoptIdentity(getPublicKey(k)); await pass(3000); }
     app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(1);
+    expect(item().querySelector('.who')!.textContent).toBe('me');
+    await start({ [PLEB]: mine(all) }); // the next session: not kept, so asked for
+    app.adoptIdentity(ME); await pass(3000);
     expect(asked).toHaveLength(2);
     expect(item().querySelector('.who')!.textContent).toBe('me');
+  });
+
+  it('asks once a session even when what it found couldn’t be kept, or no relay answered', async () => {
+    const write = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === 'sofa-market:accounts') throw new DOMException('full', 'QuotaExceededError');
+      write.call(this, k, v);
+    });
+    await start({ [PLEB]: mine([]) });
+    app.adoptIdentity(ME); await pass(3000);
+    await app.signOut(); app.adoptIdentity(ME); await pass(3000);
+    expect(asked).toHaveLength(1);
+    vi.restoreAllMocks();
+    // Every relay silent: nobody answered, which is asked about again next session, not now.
+    asked = [];
+    await start(new Proxy({}, { get: () => ({ events: [], after: (f: Filter) => { if (f.authors?.includes(ME)) { asked.push(f); return 'silent'; } return 10; } }) }) as Record<string, FakeRelay>);
+    app.adoptIdentity(ME); await pass(8000);
+    const once = asked.length;
+    expect(once).toBeGreaterThan(0);
+    await app.signOut(); app.adoptIdentity(ME); await pass(8000);
+    expect(asked).toHaveLength(once);
+  });
+
+  it('a profile dated 0 still replaces a kept “no profile”', async () => {
+    await start({ [PLEB]: mine([]) });
+    app.adoptIdentity(ME); await pass(3000);
+    expect(localAccountStore().load(ME)).toEqual({ miss: true });
+    await start({ [PLEB]: mine([profile({ name: 'zero' }, 0)]) });
+    app.adoptIdentity(ME); await pass(3000);
+    expect(item().querySelector('.who')!.textContent).toBe('zero');
   });
 
   it('signed out, says Sign in at the foot of the menu, is never focused by itself, and opens pairing', async () => {
