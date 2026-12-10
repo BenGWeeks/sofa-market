@@ -35,7 +35,7 @@ import { phoneLink } from './market/phone';
 import { makeMailbox } from './nostr/mailbox';
 import { localListStore } from './nostr/inbox';
 import { publishToRelays, queryRelays, warmUp } from './nostr/relays';
-import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
+import { clientOf, isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
 
 export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
 
@@ -90,6 +90,8 @@ export class AppState {
   signer: RemoteSigner | null = null;
   userPubkey = $state('');
   #session = 0;
+  /** The client key of the session this window signed in with ('' for none). */
+  #client = '';
 
   rates = $state<Rates>({});
   /** When those rates were made, in Unix seconds: an order is never priced with old ones. */
@@ -412,6 +414,7 @@ export class AppState {
     }
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
+    this.#client = clientOf(saved);
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
     this.#knowAccount(saved.userPubkey);
   }
@@ -481,15 +484,23 @@ export class AppState {
   }
 
   async signOut(): Promise<void> {
-    localStorage.removeItem(SESSION_KEY);
-    localStorage.removeItem(IDENTITY_KEY);
-    await this.leave();
+    const mine = this.#client;
+    // Off the screen first, whatever storage does after.
+    const left = this.leave();
+    // Then what is kept. With ordering on, only the session this window signed in with: one that another
+    // window has just saved, before this one heard of it, stays.
+    let saved: unknown = null;
+    try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: nobody's */ }
+    try { if (!ORDERING || !isSavedSession(saved) || clientOf(saved) === mine) localStorage.removeItem(SESSION_KEY); } catch { /* storage unavailable */ }
+    try { localStorage.removeItem(IDENTITY_KEY); } catch { /* storage unavailable */ }
+    await left;
   }
 
   private async leave(): Promise<void> {
     const leaving = this.signer;
     this.signer = null;
     this.userPubkey = '';
+    this.#client = '';
     this.#session++;
     this.orders?.forget();
     this.account = null;

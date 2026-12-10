@@ -147,6 +147,15 @@ describe('two windows on one TV', () => {
     }
   });
 
+  it('signing out keeps a sign-in that another window saved before this one heard of it', async () => {
+    const a = await open();
+    expect(a.app.userPubkey).toBe(BUYER);
+    const theirs = JSON.stringify({ clientSecret: 'cd'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: null }, userPubkey: OTHER });
+    disk.set(SESSION, theirs); // straight to storage: this window hasn't heard of it yet
+    await a.act(() => a.app.signOut());
+    expect([a.app.userPubkey, disk.get(SESSION)]).toEqual(['', theirs]);
+  });
+
   it('another account in one is another account in both, and storage cleared is signed out', async () => {
     const a = await open(), b = await open();
     expect(a.shows(ORDER_SCREENS[0]!)).toContain('LIVE');

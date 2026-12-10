@@ -330,6 +330,14 @@ describe('the menu’s account item and the Account page', () => {
     expect(localStorage.getItem('sofa-market:signer')).toBeNull();
   });
 
+  it('signs out on screen even when storage can’t be changed', async () => {
+    await start({ [PLEB]: mine() });
+    app.adoptIdentity(ME);
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('no', 'SecurityError'); });
+    await app.signOut();
+    expect([app.userPubkey, app.account]).toEqual(['', null]);
+  });
+
   it('removes an older build’s client secret even when storage is too full to keep the key', async () => {
     localStorage.setItem('sofa-market:signer', JSON.stringify(session));
     const set = Storage.prototype.setItem;

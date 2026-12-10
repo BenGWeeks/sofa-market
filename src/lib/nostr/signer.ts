@@ -251,6 +251,11 @@ export async function connectBunker(input: string, deps: SignerDeps = defaultSig
 export function resumeSession(saved: SavedSession, deps: SignerDeps = defaultSignerDeps): RemoteSigner {
   return deps.fromBunker(hexToBytes(saved.clientSecret), saved.bunker, deps.newPool());
 }
+/** The client key a saved session talks to the phone with: tells one sign-in from another, even with the same account. */
+export function clientOf(s: SavedSession): string {
+  try { return getPublicKey(hexToBytes(s.clientSecret)); } catch { return ''; }
+}
+
 export function isSavedSession(value: unknown): value is SavedSession {
   const v = value as SavedSession;
   return !!v && typeof v.clientSecret === 'string' && /^[0-9a-f]{64}$/.test(v.clientSecret)
