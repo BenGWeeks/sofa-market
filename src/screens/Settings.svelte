@@ -128,13 +128,13 @@
     <p>This TV can remember what you look at, to suggest more like it on Home. <span class="muted">That stays on this TV, for 90 days at most. It is never published or sent anywhere, and health, adult, drug and weapon listings are never remembered.</span></p>
     {#if app.remembering && !app.canSuggest}<p class="small muted">“Suggested for you” also needs its model on this TV (<code>npm run model</code>). Until then, only “Recently viewed” uses this.</p>{/if}
     <!-- Not until it is known what is kept (a moment at start): a change made before then would be undone when it comes. -->
-    {#if app.looksStore === 'session'}<p class="small warn">This TV’s storage isn’t available right now, so a change here lasts for this session only.</p>{/if}
+    {#if app.looksStore === 'session' || !app.looksSaved}<p class="small warn">This TV’s storage isn’t available right now, so a change here lasts for this session only.</p>{/if}
     <div class="row">
       {#if app.looksStore === 'loading'}
         <button class="btn" data-focusable data-key="suggestions" disabled>Loading…</button>
         <button class="btn" data-focusable data-key="clear-looks" disabled>Loading…</button>
       {:else}
-        <button class="btn" data-focusable data-key="suggestions" aria-pressed={app.remembering} onclick={() => app.setSuggestions(!app.looks.on)}>Suggestions: {app.remembering ? 'on' : 'off'}{app.looksStore === 'session' ? ' (this session only)' : ''}</button>
+        <button class="btn" data-focusable data-key="suggestions" aria-pressed={app.remembering} onclick={() => app.setSuggestions(!app.looks.on)}>Suggestions: {app.remembering ? 'on' : 'off'}{app.looksStore === 'session' || !app.looksSaved ? ' (this session only)' : ''}</button>
         <button class="btn" data-focusable data-key="clear-looks" onclick={clearLooks}>Clear viewing history</button>
       {/if}
     </div>

@@ -43,6 +43,23 @@ describe('the viewing history', () => {
     expect(await looks.clear()).toBe(false);
   });
 
+  it('tries a write that failed again, and goes by the last one: a failure earlier doesn’t spoil a clear that works', async () => {
+    const looks = new Looks(await openHistory());
+    fake().fail = true;
+    looks.set(false);
+    expect(await looks.saved()).toBe(false);
+    // Storage works again: the setting is kept at the next flush, though nothing new was written.
+    fake().fail = false;
+    expect(await looks.saved()).toBe(true);
+    expect(new Looks(await openHistory()).on).toBe(false);
+    // Fails, then works again: a clear made then says it is cleared, as it is.
+    fake().fail = true; looks.set(true);
+    expect(await looks.saved()).toBe(false);
+    fake().fail = false;
+    expect(await looks.clear()).toBe(true);
+    expect(localStorage.getItem(KEPT)).toBeNull();
+  });
+
   it('gives up on a store that doesn’t answer, and keeps what is looked at for this run only', async () => {
     vi.useFakeTimers();
     fake().delay = 60_000;

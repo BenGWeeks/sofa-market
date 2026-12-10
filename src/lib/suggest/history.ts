@@ -28,7 +28,7 @@ export function describe(p: Product): string {
 }
 export const learnable = (p: Product): boolean => !p.test && !p.contentWarning && !sensitive(p);
 
-/** `flush`: once what was written so far is safely kept, whether all of it was. `kept`: on this TV, not just for this session. */
+/** `flush`: once what was written so far is safely kept, whether it now is (the last word written). `kept`: on this TV, not just for this session. */
 export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void; flush(): Promise<boolean>; kept?: boolean }
 /** Kept for this session only. */
 export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; }, flush: async () => true, kept: false });
@@ -74,14 +74,16 @@ export async function openHistory(ms = OPEN_MS): Promise<HistoryStore> {
     db = await within(openDb(), ms);
     value = parse(await within(run(db, 'readonly', (s) => s.get(KEY)), ms));
   } catch { return memoryHistory(); }
-  // One at a time, in order: the last word written is the one kept.
-  let queue = Promise.resolve(), failed = false;
-  const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => {}, () => { failed = true; }); };
+  // One at a time, in order: the last word written is the one kept. Each is the whole of it (all, or
+  // nothing), so the last one decides whether what is kept is right. One that failed is tried again at
+  // the next flush, so a setting changed while storage was failing is kept once it works again.
+  let queue = Promise.resolve(), unsaved: ((s: IDBObjectStore) => IDBRequest) | null = null;
+  const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => { unsaved = null; }, () => { unsaved = act; }); };
   return {
     load: () => value,
     save: (v) => { value = v; const json = JSON.stringify(v); write((s) => s.put(json, KEY)); },
     clear: () => { value = null; write((s) => s.delete(KEY)); },
-    flush: async () => { await queue; const ok = !failed; failed = false; return ok; },
+    flush: async () => { await queue; if (unsaved) { write(unsaved); await queue; } return !unsaved; },
     kept: true,
   };
 }
@@ -136,6 +138,8 @@ export class Looks {
   unrefuse(address: string, now = Date.now()): void { this.refused = this.refused.filter((r) => r.address !== address); this.#save(now); }
 
   set(on: boolean, now = Date.now()): void { this.on = on; this.#save(now); }
+  /** Once what was written so far is kept, whether it now is. */
+  saved(): Promise<boolean> { return this.store.flush(); }
   /** Everything that was remembered is gone; only whether suggestions are on is kept. */
   /** True once that is kept, false if it couldn't be. */
   clear(now = Date.now()): Promise<boolean> { this.looks = []; this.refused = []; this.store.clear(); if (!this.on) this.#save(now); return this.store.flush(); }
