@@ -334,8 +334,20 @@ describe('the menu’s account item and the Account page', () => {
     await start({ [PLEB]: mine() });
     app.adoptIdentity(ME);
     vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('no', 'SecurityError'); });
-    await app.signOut();
+    expect(await app.signOut()).toBe(false); // couldn't forget it
     expect([app.userPubkey, app.account]).toEqual(['', null]);
+  });
+
+  it('says so when sign-out couldn’t forget the saved login, and not just “Signed out”', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    await start({ [PLEB]: mine() });
+    item().click(); await pass(300);
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('no', 'SecurityError'); });
+    document.querySelector<HTMLElement>('[data-key="account-sign-out"]')!.click(); flush(); await pass(100);
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, .dialog button')].find((b) => b.textContent === 'Sign out')!.click();
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    await pass(300);
+    expect([app.userPubkey, toasts()]).toEqual(['', ['Signed out here, but the TV couldn’t forget the saved login: it may sign you back in after a restart.']]);
   });
 
   it('removes an older build’s client secret even when storage is too full to keep the key', async () => {

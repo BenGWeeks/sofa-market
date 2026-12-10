@@ -503,23 +503,28 @@ export class AppState {
   private followSession(): void {
     let saved: unknown = null;
     try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* as if there were none */ }
-    const next = isSavedSession(saved) ? saved : null;
-    if ((next?.userPubkey ?? '') === this.userPubkey) return;
-    if (this.userPubkey) void this.leave();
+    const next = isSavedSession(saved) ? saved : null, sameBuyer = (next?.userPubkey ?? '') === this.userPubkey;
+    // The same buyer, paired again elsewhere, is a new phone link too: this window takes it up, and lets the old go.
+    if (sameBuyer && (next ? clientOf(next) : '') === this.#client) return;
+    if (this.userPubkey && !sameBuyer) void this.leave();
+    else if (sameBuyer && this.signer) { const old = this.signer; void Promise.resolve().then(() => old.close?.()).catch(() => { /* closed anyway */ }); }
     try { if (next) this.adopt(resumeSession(next), next, false); } catch { /* not a session we can use */ }
   }
 
-  async signOut(): Promise<void> {
+  /** False if the TV couldn't forget the saved login (storage refused): it may sign in again after a restart. */
+  async signOut(): Promise<boolean> {
     const mine = this.#client;
+    let forgot = true;
     // Off the screen first, whatever storage does after.
     const left = this.leave();
     // Then what is kept. With ordering on, only the session this window signed in with: one that another
     // window has just saved, before this one heard of it, stays.
     let saved: unknown = null;
     try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: nobody's */ }
-    try { if (!ORDERING || !isSavedSession(saved) || clientOf(saved) === mine) localStorage.removeItem(SESSION_KEY); } catch { /* storage unavailable */ }
-    try { localStorage.removeItem(IDENTITY_KEY); } catch { /* storage unavailable */ }
+    try { if (!ORDERING || !isSavedSession(saved) || clientOf(saved) === mine) localStorage.removeItem(SESSION_KEY); } catch { forgot = false; }
+    try { localStorage.removeItem(IDENTITY_KEY); } catch { forgot = false; }
     await left;
+    return forgot;
   }
 
   private async leave(): Promise<void> {

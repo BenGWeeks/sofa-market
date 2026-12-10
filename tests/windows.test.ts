@@ -156,6 +156,16 @@ describe('two windows on one TV', () => {
     expect([a.app.userPubkey, disk.get(SESSION)]).toEqual(['', theirs]);
   });
 
+  it('the same buyer paired again in another window is taken up here too, so signing out here forgets it', async () => {
+    const a = await open(), b = await open();
+    const old = a.app.signer;
+    const again = JSON.stringify({ clientSecret: 'cd'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: null }, userPubkey: BUYER });
+    b.act(() => localStorage.setItem(SESSION, again));
+    expect([a.app.userPubkey, a.app.signer !== old, a.app.signer !== null]).toEqual([BUYER, true, true]);
+    await a.act(() => a.app.signOut());
+    expect(disk.get(SESSION)).toBeUndefined();
+  });
+
   it('another account in one is another account in both, and storage cleared is signed out', async () => {
     const a = await open(), b = await open();
     expect(a.shows(ORDER_SCREENS[0]!)).toContain('LIVE');
