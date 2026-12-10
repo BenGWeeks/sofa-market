@@ -203,7 +203,7 @@ export function parseProduct(ev: NostrEvent, now = Date.now() / 1000): Product |
     client,
     market: detectMarket(client),
     contentWarning: ev.tags.some((t) => t[0] === 'content-warning'),
-    test: isTestListing({ title, summary, description, tags, marked }),
+    test: isTestListing({ title, summary, description, tags, marked, sats: price.currency === 'SATS' ? price.amount : null }),
   };
 }
 
