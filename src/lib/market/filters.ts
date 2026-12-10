@@ -63,7 +63,7 @@ export class Delivery {
       this.#options.set(o.coord, o);
       if (old) this.#old.add(o.coord); else this.#old.delete(o.coord);
     }
-    this.#known = new WeakMap();
+    this.#forget();
   }
   move(country: string): void {
     this.country = country;
@@ -77,14 +77,19 @@ export class Delivery {
   drop(coords: readonly string[]): boolean {
     let changed = false;
     for (const c of coords) if (this.#old.has(c)) { this.#options.delete(c); this.#old.delete(c); changed = true; }
-    if (changed) this.#known = new WeakMap();
+    if (changed) this.#forget();
     return changed;
   }
+  /** What was worked out from the options: a shop's place, too, may have rested on one that has gone. */
+  #forget(): void { this.#known = new WeakMap(); this.#shops = new Bounded(3000); }
+  /** Only an option a relay has sent this time is evidence; one remembered from another day isn't, yet. */
+  #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.get(coord); }
   fresh(coord: string): boolean { return this.#options.has(coord) && !this.#old.has(coord); }
   /** Shops with an option that covers the country: whose listings are worth asking for. */
   shopsReaching(): string[] {
     const out = new Set<string>();
     for (const [, o] of this.#options.entries()) {
+      if (this.#old.has(o.coord)) continue;
       const r = reach({ format: 'physical', formatStated: true, shipping: [], summary: '', description: '' }, [o], this.country);
       if (r.to === 'yes' || r.from === 'yes') out.add(o.pubkey);
     }
@@ -93,7 +98,7 @@ export class Delivery {
   #own(p: Product): Reach {
     let r = this.#known.get(p);
     if (!r) {
-      r = reach(p, p.shipping.map((s) => this.#options.get(s.coord)).filter((o): o is ShippingOption => !!o), this.country);
+      r = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o), this.country);
       this.#known.set(p, r);
       if (r.from !== 'unknown') {
         const s = this.#shops.get(p.pubkey) ?? { yes: false, no: false };
@@ -104,7 +109,7 @@ export class Delivery {
   }
   of(p: Product): Reach {
     const r = this.#own(p);
-    if (r.from !== 'unknown') return r;
+    if (r.from !== 'unknown' || p.shelved) return r;
     const s = this.#shops.get(p.pubkey);
     return s && s.yes !== s.no ? { ...r, from: s.yes ? 'yes' : 'no' } : r;
   }

@@ -25,13 +25,13 @@ const NOT = any(
   "no|not|non|never|none|neither|nor|cannot|can'?t|don'?t|doesn'?t|won'?t|isn'?t|aren'?t|wouldn'?t|didn'?t|without|except(?:ion|ions|ing)?|excl|exclud(?:e|es|ed|ing)|exclusions?|unavailable|unable|unfortunately|sorry|suspended|paused|stopped|halted|discontinued|no longer|refuse|bar",
   'ni|nunca|tampoco|sin|excepto|salvo|excluid[oa]s?|excluyendo|lamentablemente|nao|nem|sem|exceto|infelizmente|ne|senza|escluso|esclusa|esclusi|escluse|eccetto|tranne|mai|purtroppo|pas|sans|sauf|hors|jamais|excepte|malheureusement|aucune?|nicht|kein\\w*|nie|niemals|ohne|ausser|ausgenommen|leider',
 );
-/** It has stopped, for now or for good: that beats any promise in the same text. */
+/** It has stopped, for now or for good: that beats any promise in the same text. A word that stops it, not one such as "temporarily" or "not currently", which as often go with a price. */
 const STOPPED = any(
-  'on hold|paused|pausing|suspended|suspending|ended|ending|ceased|stopped|halted|blocked|cancell?ed|discontinued|interrupted|no longer|not (?:currently|presently|right now)|temporarily',
+  'on hold|paused|pausing|suspended|suspending|ended|ending|ceased|stopped|halted|blocked|cancell?ed|discontinued|interrupted|no longer',
   'suspendid[oa]s?|pausad[oa]s?|en pausa|cancelad[oa]s?|interrumpid[oa]s?|bloquead[oa]s?|detenid[oa]s?|ya no|suspens[oa]s?|interrompid[oa]s?|encerrad[oa]s?|ja nao|nao mais',
-  'sospes[oaie]|in pausa|annullat[oaie]|cancellat[oaie]|interrott[oaie]|bloccat[oaie]|terminat[oaie]|non piu|al momento non|temporaneamente',
-  'suspendue?s?|en pause|annulee?s?|interrompue?s?|bloquee?s?|arretee?s?|terminee?s?|ne (?:\\w+ )?plus|temporairement',
-  'eingestellt|ausgesetzt|pausiert|gestoppt|storniert|unterbrochen|gesperrt|beendet|nicht mehr|vorubergehend|derzeit nicht|aktuell nicht',
+  'sospes[oaie]|in pausa|annullat[oaie]|cancellat[oaie]|interrott[oaie]|bloccat[oaie]|terminat[oaie]|non piu',
+  'suspendue?s?|en pause|annulee?s?|interrompue?s?|bloquee?s?|arretee?s?|terminee?s?|ne (?:\\w+ )?plus',
+  'eingestellt|ausgesetzt|pausiert|gestoppt|storniert|unterbrochen|gesperrt|beendet|nicht mehr',
 );
 /** "Shipping not included" and the like are about money or blame, not about where it goes. */
 const BESIDE = new RegExp([
@@ -61,7 +61,7 @@ const SHIPS = any(SHIP), ANYWHERE = any(FAR);
 const FETCH = /collect|pick ?-?up|person|face|hand|meet|recog|retir|entrega|mano|maos|recolha|levantamento|ritiro|consegna|scambio|retrait|remise|propre|sur place|chercher|abhol|ubergabe/;
 const THING = '(?! (?:stamps?|labels?|box(?:es)?|containers?|bags?|scales?|vans?|trucks?|drivers?|notes?|boys?|compan(?:y|ies)|cent(?:er|re)s?|warehouses?|address(?:es)?|offices?|codes?|cards?|men|man|plugs?|sockets?|versions?|editions?|sizes?|sellers?|stock|keyboards?|layouts?|power|made|based|company|history|flags?|maps?|coins?|notes?))';
 
-const plain = (text: string): string => text.slice(0, 6000).replace(/\bU\.\s?K\.?(?![a-z])/g, 'UK').replace(/\bU\.\s?S\.(?:\s?A\.)?/g, 'USA').replace(/\bUS\b/g, 'USA')
+const plain = (text: string): string => text.replace(/\bU\.\s?K\.?(?![a-z])/g, 'UK').replace(/\bU\.\s?S\.(?:\s?A\.)?/g, 'USA').replace(/\bUS\b/g, 'USA')
   .normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/ß/g, 'ss').replace(/[’`´]/g, "'").replace(/\bnew (?:england|south wales|london)\b/g, 'elsewhere');
 /** A sentence at a time; questions say nothing. "We don't offer:" and its list belong together. */
 const sentences = (text: string): string[] =>

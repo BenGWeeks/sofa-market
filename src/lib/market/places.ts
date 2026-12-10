@@ -130,6 +130,8 @@ export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 
   const posted = options.filter((o) => !pickup(o)), collected = options.filter(pickup);
   const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital' || deliversTo(o.title, country, true) === 'yes');
   const by = posted.filter(covers).sort((a, b) => a.price.amount - b.price.amount);
+  // Only a name like "Worldwide" says so: then a stop in the listing's own words for this country wins.
+  const named = by.length && by.every((o) => !o.countries.length && o.service !== 'digital');
   const told = `${p.handover ?? ''}`;
   /** Its own words, when no option of the shop's has anything to say about it. A "no" in either place wins. */
   const words = () => {
@@ -137,7 +139,7 @@ export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 
     return is.includes('no') ? 'no' : is.includes('yes') ? 'yes' : 'unknown';
   };
   const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(told) ? 'digital'
-    : by.length ? 'yes'
+    : by.length ? (named && words() === 'no' ? 'no' : 'yes')
       // All its options are known, and none comes here: that beats any "worldwide" in the text.
       : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
         // Some options aren't known, or say something else: the text can't settle it.

@@ -263,14 +263,25 @@ describe('who delivers here', () => {
     // Remembered from another day, then everybody answers without it: the shop has retired it.
     const heard = vi.fn(), c = item(3, 3, uses(option({ coord: 'z' })));
     place.listen(heard);
-    place.learn([option({ coord: 'z' })], true);
-    expect(place.fits(c)).toBe(true);
-    fail = false; ask.mockImplementationOnce(async () => []);
+    place.learn([option({ coord: 'z', from: 'GB' })], true);
+    // Remembered from another day isn't evidence yet, for either filter.
+    expect(place.fits(c)).toBe(false);
+    place.set({ to: false, from: true });
+    expect(place.fits(c)).toBe(false);
+    // A reply that missed somebody leaves it so; then everybody answers without it, and it goes.
+    ask.mockImplementationOnce(async (_c: string[], missing?: () => void) => { missing?.(); return []; });
+    place.want([c]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(place.fits(c)).toBe(false);
+    ask.mockImplementationOnce(async () => []);
     place.want([c]);
     await vi.advanceTimersByTimeAsync(100);
     expect(place.fits(c)).toBe(false);
     expect(heard).toHaveBeenCalledTimes(2);
-    expect(saved.at(-1)).toEqual({ country: 'GB', filters: { to: true, from: false, unsaid: false } });
+    // Sent again this time, it counts.
+    place.want([c]); place.learn([option({ coord: 'z', from: 'GB' })]);
+    expect(place.fits(c)).toBe(true);
+    expect(saved.at(-1)).toEqual({ country: 'GB', filters: { to: false, from: true, unsaid: false } });
     expect(await place.reaching()).toHaveLength(1);
     vi.useRealTimers();
   });
@@ -278,6 +289,21 @@ describe('who delivers here', () => {
 
 describe('what is kept for the next visit', () => {
   const now = 1_765_000_000_000;
+  it('says nothing about delivery until a relay has sent the listing again', () => {
+    const o = option({ coord: `30406:${MERCHANT}:post`, title: 'Worldwide', countries: [] });
+    const live = item(1, 1, { ...uses(o), summary: 'Ships worldwide', description: 'Shipping to the UK is on hold.', where: 'Ely, UK' });
+    const back = unpack(JSON.parse(pack([live], [o], now)), now + 1000);
+    const d = new Delivery('GB');
+    d.learn([o]);
+    expect(d.of(live)).toMatchObject({ to: 'no', from: 'yes' });
+    // Its description wasn't kept: it may have said no. So neither filter counts it, and no badge says so.
+    expect(back.products[0]!.shelved).toBe(true);
+    expect(d.of(back.products[0]!)).toMatchObject({ to: 'unknown', from: 'unknown' });
+    expect(d.pick(back.products, { to: true, from: false, unsaid: false }).shown).toEqual([]);
+    expect(d.pick(back.products, { to: false, from: true, unsaid: false }).shown).toEqual([]);
+    expect(label(d.of(back.products[0]!), { to: true, from: false, unsaid: true }, 'GB')).toBe('Delivery not stated');
+  });
+
   it('comes back the same, trimmed and within its limits', () => {
     const o = option(), list = [item(1, 1, { ...uses(o), description: 'x'.repeat(5000), summary: 'y'.repeat(900), images: [{ url: 'https://a.example/1', order: 0 }, { url: 'https://a.example/2', order: 1 }] }), ...many(MAX_SAVED + 50).map((p) => ({ ...p, address: `${p.address}b`, d: `${p.d}b` }))];
     const back = unpack(JSON.parse(pack(list, [o, option({ coord: `30406:${MERCHANT}:unused` })], now)), now + 1000);

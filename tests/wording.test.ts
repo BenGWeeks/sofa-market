@@ -90,4 +90,23 @@ describe('a second reviewer’s twenty, with the answers they should have', () =
     expect(says('Ships worldwide', [option({ title: 'No UK delivery' })]).to).toBe('no');
     expect(says('Ships worldwide', [option({ title: 'Worldwide' })]).to).toBe('yes');
   });
+
+  it('a stop for this country beats an option that only says so by its name; one that lists it still wins', () => {
+    expect(says('Shipping to the UK is on hold', [option({ title: 'Worldwide' })]).to).toBe('no');
+    expect(says('Lovely mug. Delivery to the UK has ended.', [option({ title: 'Worldwide' }), option({ d: 't', title: 'International' })]).to).toBe('no');
+    expect(says('Shipping to the UK is on hold', [option({ title: 'Worldwide', countries: ['GB'] })]).to).toBe('yes');
+    expect(says('Shipping to France is on hold', [option({ title: 'Worldwide' })]).to).toBe('yes');
+  });
+
+  it.each(['UK delivery is temporarily free', 'Temporarily free shipping to the UK', 'Spedizione nel Regno Unito temporaneamente gratuita', 'Livraison au Royaume-Uni temporairement offerte', 'Versand nach Großbritannien vorübergehend kostenlos'])('a word about the price isn’t a stop: %s', (t) => {
+    expect(says(t).to).toBe('yes');
+  });
+
+  it.each(['UK orders temporarily on hold', 'Shipping to the UK is temporarily suspended', 'UK delivery temporarily unavailable', 'We do not currently ship to the UK', 'Spedizione nel Regno Unito temporaneamente sospesa', 'Versand nach Großbritannien vorübergehend eingestellt'])('a word that stops it still does: %s', (t) => {
+    expect(says(`Ships worldwide. ${t}`).to).not.toBe('yes');
+  });
+
+  it('reads a stop however far down the description it is', () => {
+    expect(says(`Ships worldwide. ${'A lovely mug. '.repeat(600)}Shipping to the UK is on hold.`).to).toBe('no');
+  });
 });

@@ -49,6 +49,7 @@ function product(v: unknown, now: number): Product | null {
     shipping: list(p.shipping).slice(0, 8).map((s) => ({ coord: str((s as { coord?: unknown } | null)?.coord, 300), extraCost: num((s as { extraCost?: unknown } | null)?.extraCost) })).filter((s) => s.coord),
     client: str(p.client, 80), market: p.market === 'conduit' ? 'conduit' : 'gamma', contentWarning: false, test: p.test === true, where: str(p.where, 200), handover: str(p.handover, 300),
     ...(p.delicate === true ? { delicate: true } : {}),
+    shelved: true,
   };
 }
 
