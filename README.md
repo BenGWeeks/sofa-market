@@ -307,9 +307,17 @@ to be done with before the new one shows.
 
 **Read, then show, then hide.** There is no code on the order's page until you press "Show code to pay". That
 reads your whole inbox and takes in everything the shop said, while nothing else can change the order. Only if
-the order still waits for that payment then is the code shown: for 90 seconds at most, or until the invoice runs
-out if that is sooner, with the seconds counting down. Then it hides and the button comes back. Nothing is read
-while it is showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back.
+the order still waits for that payment then is the code shown. Just before, the relays alone are asked whether
+anything has come in since (the phone isn't needed for that); if so, that is read too, and if the time is gone the
+screen says "Try again". If the invoice has a provider that can be asked, it is asked as well. The 90 seconds count
+from the start of the reading, so a slow phone leaves less, on a timer that setting the TV's clock can't move; the
+code also goes when the invoice runs out, if that is sooner. The seconds count down, then the code hides and the
+button comes back. "Check for an answer" hides it at once, whatever it finds. Nothing is read by itself while it is
+showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back. That, and a
+cancellation that reaches the relays in the moment between the last question and the code appearing, is the race
+that is left. A cancellation, or a newer payment request, that was still good when it was opened counts, even if it
+runs out before it is taken in; one that had already run out when it was first seen counts for nothing. Messages
+that have run out aren't shown in the conversation.
 Reading completely means a full answer from **every** relay on your list, with no message left unopened. An invoice
 is also only fetched after such a reading. A cancellation counts even when the rest couldn't be read. The screen
 says which relay didn't answer. Watching for the payment (asking the provider, entering a proof) goes on as
@@ -318,7 +326,12 @@ the same second counts as not read to the end, as this TV can't know how many mo
 If that relay is gone for good, take it off your message relays in your Nostr app: until then no code shows.
 The newest inbox list this TV has seen is kept, also through a restart, and only a newer list takes a relay off
 it: an older one that a relay still has, or none at all, changes nothing. Of two from the same second, the one with
-the lower id counts. If the TV can't save a newer list, no code shows until it can.
+the lower id counts. A newer list is saved as soon as it is seen, also one naming a relay this TV can't read. If the
+TV can't save it, no code shows until it can.
+
+**Known issues:** a relay that returns exactly one message on the last page, when that page's second holds more,
+isn't noticed as cut short. And an older invoice that isn't done with yet holds up the newer one until it runs out
+and you say whether you paid it, even if its code was never shown.
 
 **Known limit:** anybody who knows your public key can put a message in your inbox that your phone can't open. It
 might be a cancellation, so no code shows for as long as it is there. The screen says that your phone wouldn't open
@@ -363,7 +376,8 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 - **Shared by everybody who uses this TV:** the cart, favourite shops, and practice orders made without signing in.
 - **Never stuck with an invoice.** You can enter a proof of payment for any invoice of an order at any time, also
   after "I didn't pay it", and write to the shop from any live order. If you take "I've paid" back, that message
-  is dropped at once and never sent, before the provider is asked once more. If it may have gone, the shop is owed
+  is dropped at once and never sent, before the provider is asked once more; if the TV is switched off meanwhile, the
+  provider is asked again before anything is sent. If it may have gone, the shop is owed
   a correction: it is sent when your phone approves it, tried again if it doesn't, and no other invoice is shown
   until it has been. A proof found after that drops a correction that hasn't gone yet.
 - **Cancel** before paying sends the shop a `cancelled` status. A cancellation stays on screen whatever

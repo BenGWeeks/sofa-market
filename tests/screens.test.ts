@@ -134,6 +134,36 @@ describe('a code to pay, on screen', () => {
     expect(button('show')).toBeUndefined();
   });
 
+  it('"Check for an answer" takes the code away at once, also when the check fails or waits behind a reveal', async () => {
+    await ready();
+    await showing();
+    relays['my-inbox.example']!.after = 'down';
+    await press('check');
+    expect(code()).toBeNull(); // before anything has been read
+    await pass(20_000);
+    expect(code()).toBeNull();
+    expect(button('show')).toBeTruthy();
+    relays['my-inbox.example']!.after = 5;
+    // Pressed while a reveal is still reading: the reveal shows nothing.
+    relays['my-second.example']!.after = 3000;
+    await press('show');
+    await press('check');
+    for (let i = 0; i < 20; i++) { await pass(500); expect(code()).toBeNull(); }
+    relays['my-second.example']!.after = 5;
+    await showing();
+  });
+
+  it('the TV’s clock put back doesn’t keep the code longer', async () => {
+    await ready();
+    await showing();
+    await pass(10_000);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await pass(1000);
+    expect(page()).toMatch(/The code hides in [78]\d seconds/);
+    await pass(80_000);
+    expect(code()).toBeNull();
+  });
+
   it('no code while one of the two inbox relays doesn’t answer, and it says which', async () => {
     await ready();
     relays['my-second.example']!.after = 'down';

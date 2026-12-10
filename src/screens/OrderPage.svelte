@@ -17,6 +17,8 @@
   /** Undefined for somebody else's order: it isn't even shown to exist. */
   const record = $derived(app.myOrder(orderId));
   let now = $state(Date.now() / 1000);
+  /** A timer that setting the TV's clock can't move. */
+  let tick = $state(performance.now());
   let checking = $state(false);
   let busy = $state(false);
   let reordering = $state(false);
@@ -31,9 +33,11 @@
   /** The one invoice to be done with before there can be another. */
   const invoice = $derived(record && live ? unresolvedOf(record)[0] : undefined);
   /** The code to pay, after "Show code to pay" read the inbox: until when, and for which invoice. */
-  let shown = $state.raw<{ hash: string; until: number } | null>(null);
-  const showing = $derived(!!shown && step === 'pay' && invoice?.hash === shown.hash && now < shown.until);
-  const secondsLeft = $derived(shown ? Math.max(0, Math.ceil(shown.until - now)) : 0);
+  let shown = $state.raw<{ hash: string; until: number; ends: number } | null>(null);
+  const secondsLeft = $derived(shown ? Math.max(0, Math.ceil(Math.min(shown.until - now, (shown.ends - tick) / 1000))) : 0);
+  const showing = $derived(!!shown && step === 'pay' && invoice?.hash === shown.hash && secondsLeft > 0);
+  /** Counts the presses of "Check for an answer": a reveal from before one of them shows nothing. */
+  let checks = 0;
   let revealing = $state(false);
   const request = $derived(record?.request);
   /** This TV can fetch an invoice itself; otherwise the shop has to send a new request. */
@@ -98,6 +102,9 @@
   const ACCEPTED = 'The shop’s inbox relay accepted it';
 
   async function check(quiet = false) {
+    // The code goes at once, whatever the check finds: only a new "Show code to pay" brings it back.
+    shown = null;
+    checks++;
     if (!live || checking) return;
     const same = app.samePerson();
     checking = true;
@@ -119,15 +126,15 @@
   /** Read everything, then show the code for a short while. Nothing is read while it is up. */
   async function reveal() {
     if (revealing) return;
-    const same = app.samePerson();
+    const same = app.samePerson(), before = checks;
     revealing = true;
     try {
       const r = await app.orders.show(orderId);
       if (!same()) return;
       messages = app.myOrder(orderId) ? app.orders.conversation(orderId) : [];
       trouble = 'problem' in r ? r.problem : '';
-      if ('until' in r) shown = r;
-      else if (r.problem) app.toast(r.problem, 'error');
+      if ('problem' in r) { if (r.problem) app.toast(r.problem, 'error'); }
+      else if (before === checks) shown = { hash: r.hash, until: r.until, ends: performance.now() + r.seconds * 1000 };
     } catch (e) {
       if (same()) app.toast((e as Error).message, 'error');
     } finally {
@@ -143,7 +150,7 @@
     polling = true;
     try { if (await app.orders.pollPayment(orderId)) app.toast('Paid, and proven', 'ok'); } catch { /* asked again in a moment */ } finally { polling = false; }
   }
-  const timers = [setInterval(() => { now = Date.now() / 1000; }, 1000), setInterval(() => void poll(), 5000)];
+  const timers = [setInterval(() => { now = Date.now() / 1000; tick = performance.now(); }, 1000), setInterval(() => void poll(), 5000)];
   const closed = app.orders.pageOpen();
   onMount(() => { if (live && app.signer) void check(true); });
   onDestroy(() => { timers.forEach(clearInterval); closed(); });

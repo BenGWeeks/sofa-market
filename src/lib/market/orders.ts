@@ -87,6 +87,9 @@ const FOLLOW_S = 90 * 24 * 3600;
 export const WATCH_S = 24 * 3600;
 /** How long a code to pay stays on screen after the inbox was read. Nothing is read while it does. */
 export const SHOW_S = 90;
+/** Less than this left, and the code isn't worth showing. */
+const MIN_SHOW_S = 10;
+const TRY_AGAIN = 'More came in from the shop while this TV was reading. Try again.';
 const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
 /** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
 const personal = (d: OrderDraft): string => JSON.stringify([d.delivery, d.note, d.shipping?.coord ?? '']);
@@ -118,6 +121,8 @@ export class Orders {
   private ownInbox: { pubkey: string; at: number; inbox: Inbox } | null = null;
   /** The newest inbox list seen of each buyer's: kept through a failed read and a restart. */
   private lists = new Map<string, { list: KnownList; saved: boolean }>();
+  /** What the last reading asked the relays for. */
+  private batch?: { pubkey: string; relays: string[]; since: number };
 
   constructor(private readonly d: OrderDeps) {
     this.now = d.now ?? (() => Date.now() / 1000);
@@ -177,10 +182,10 @@ export class Orders {
     return () => { this.pagesOpen--; this.rest(); };
   }
   private rest(): void { if (!this.pagesOpen) this.reader?.inbox.rest(); }
-  /** What the shop has said about one of the signed-in buyer's orders, as far as it has been read. */
+  /** What the shop has said about one of the signed-in buyer's orders, as far as it has been read, and not run out. */
   conversation(orderId: string): OrderMessage[] {
-    const r = this.own(orderId);
-    return this.readerFor(r.buyer).about(r, this.now());
+    const r = this.own(orderId), now = this.now();
+    return this.readerFor(r.buyer).about(r, now).filter((m) => m.expiresAt === null || m.expiresAt > now);
   }
 
   // --- the buyer's own inbox ------------------------------------------------------------------
@@ -195,7 +200,7 @@ export class Orders {
     let inbox = await findInbox(this.d.mailbox, [...new Set([...this.d.directories, ...this.d.relays])], pubkey);
     const known = this.knownList(pubkey), found = inbox.state === 'ok' || inbox.state === 'unusable' ? inbox.list : undefined;
     if (found && (!known || found.id === known.id || supersedes(found, known))) {
-      if (found.id !== known?.id) this.lists.set(pubkey, { list: found, saved: false });
+      if (found.id !== known?.id) { this.lists.set(pubkey, { list: found, saved: false }); this.listSaved(pubkey); }
     } else if (known && inbox.state !== 'unreadable') {
       // An older list, or none, from relays that haven't heard of the newer one: only a newer list takes a relay off.
       inbox = inboxOf(known);
@@ -403,6 +408,8 @@ export class Orders {
       } else if (a.notice === 'pending' && a.saidPaidAt) {
         waiting = queued('paid') ? await this.flush(orderId) : await this.post(orderId, 'paid', paidMessage({ ...about, paymentHash: hash, at: a.saidPaidAt }), hash);
       } else if (a.correction === 'pending') {
+        // Cut off while the provider was asked: it is asked again before the shop is told anything.
+        if (a.verifying && (await this.lastWord(orderId, hash))) continue;
         waiting = queued('unpaid') ? await this.flush(orderId) : await this.post(orderId, 'unpaid', unpaidMessage({ shop: r.merchant, orderId, paymentHash: hash, at: this.now() }), hash);
       }
     }
@@ -432,25 +439,45 @@ export class Orders {
    * and then hidden again; nothing is read while it is up. Otherwise `problem` says why not ('' if
    * the order itself now says it, such as a cancellation).
    */
-  show(orderId: string): Promise<{ hash: string; until: number } | { problem: string }> {
+  show(orderId: string): Promise<{ hash: string; until: number; seconds: number } | { problem: string }> {
     return this.locked('', () => this.locked(orderId, async () => {
-      const problem = await this.read(orderId, orderId);
-      const r = this.own(orderId), a = unresolvedOf(r)[0], now = this.now();
+      // The time counts from the start of the reading, on the clock and on a timer the clock can't move.
+      const start = this.now(), started = performance.now();
+      const left = () => Math.min(start + SHOW_S - this.now(), SHOW_S - (performance.now() - started) / 1000);
+      let problem = await this.read(orderId, orderId);
+      const due = () => unresolvedOf(this.own(orderId))[0];
+      // A provider that already knows it was paid.
+      if (!problem && due()?.verifyUrl) await this.poll(orderId, [due()!]);
+      // Last, without the phone: has anything come in since? Then it is read too, while there is time.
+      for (let tries = 0; !problem && (await this.unseen()); tries++) {
+        if (tries === 2 || left() < MIN_SHOW_S) return { problem: TRY_AGAIN };
+        problem = await this.read(orderId, orderId);
+      }
+      const r = this.own(orderId), a = due(), now = this.now();
       if (problem || !a || stepOf(r, now) !== 'pay') return { problem };
-      return { hash: a.hash, until: Math.min(now + SHOW_S, a.expiresAt, r.request?.expiresAt ?? Infinity) };
+      const seconds = Math.min(left(), a.expiresAt - now, (r.request?.expiresAt ?? Infinity) - now);
+      return seconds < MIN_SHOW_S ? { problem: TRY_AGAIN } : { hash: a.hash, until: now + seconds, seconds };
     }));
   }
 
-  /** `held`: an order whose lock the caller has already. */
+  /** The relays of the last reading are asked whether they hold anything that wasn't in it. */
+  private async unseen(): Promise<boolean> {
+    const b = this.batch, account = this.d.account();
+    if (!b || account?.pubkey !== b.pubkey) return true;
+    return this.readerFor(b.pubkey).unseen({ relays: b.relays, since: b.since, signer: account.signer }).catch(() => true);
+  }
+
+  /** `held`: an order whose lock the caller has already. Then only that order takes in what was read: another's trouble can't hold it up. */
   private async read(about: string, held: string): Promise<string> {
     const account = this.d.account(), at = this.now();
     if (!account) return 'Sign in with your phone to read the shop’s answer.';
     const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
     if (!mine.length) return '';
     const inbox = await this.myInbox(account.pubkey);
-    const listProblem = buyerInboxProblem(inbox) || (this.listSaved(account.pubkey) ? '' : 'This TV couldn’t save which relays your inbox is on, so it can’t be sure to read them all. Free some space on the TV, then check again.');
+    const saved = this.listSaved(account.pubkey), listProblem = buyerInboxProblem(inbox) || (saved ? '' : 'This TV couldn’t save which relays your inbox is on, so it can’t be sure to read them all. Free some space on the TV, then check again.');
     if (inbox.state !== 'ok') { this.ownInbox = null; return listProblem; }
     const reader = this.readerFor(account.pubkey), oldest = Math.min(...mine.map((r) => r.createdAt));
+    this.batch = { pubkey: account.pubkey, relays: inbox.relays, since: oldest };
     const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: oldest });
     this.rest();
     // Somebody else's turn by now? Then this is none of their business.
@@ -463,7 +490,7 @@ export class Orders {
     // Whatever wasn't read may say "cancelled", so an invoice is only fetched after a complete reading.
     const all = !problem, unnoted = new Set(this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey).map((r) => r.orderId));
     if (!all) this.ownInbox = null; // the list may have changed: looked up again next time
-    for (const { orderId } of mine) {
+    for (const { orderId } of held ? mine.filter((r) => r.orderId === held) : mine) {
       const job = async () => {
         this.take(orderId, reader.about(this.own(orderId), this.now()));
         unnoted.delete(orderId);
@@ -571,15 +598,12 @@ export class Orders {
       // Taken back first, in one write: whatever happens next, also a restart, "I've paid" never goes out again.
       this.update(orderId, {
         problem: undefined,
-        attempts: r.attempts.map((x) => (x.hash === hash ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true as const, ...(owed ? { correction: 'pending' as const } : {}) } : x)),
+        attempts: r.attempts.map((x) => (x.hash === hash ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true as const, ...(owed ? { correction: 'pending' as const, verifying: true as const } : {}) } : x)),
         outbox: r.outbox.filter((o) => o.what !== 'paid' || o.hash !== hash || (o.to === 'me' && !queued)),
       });
       // Then the provider has the last word.
-      await this.poll(orderId, [before]);
-      const a = find()!;
-      if (a.provenAt) return '';
-      if (a.settledAt && !before.settledAt) {
-        this.patchAttempt(orderId, hash, { correction: undefined });
+      if (await this.lastWord(orderId, hash)) {
+        if (find()!.provenAt) return '';
         throw new Error('The payment provider has just said that it was paid. Look in your wallet again.');
       }
       if (!owed) return '';
@@ -664,11 +688,25 @@ export class Orders {
       const answer = verifyUrl ? await checkSettled(verifyUrl, this.net).catch(() => null) : null;
       if (!answer?.settled) continue;
       if (!answer.preimage) {
-        // News, so it counts for more than an earlier "I didn't pay it": the buyer is asked once more.
-        if (!this.own(orderId).attempts.find((a) => a.hash === hash)?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined });
+        // News, so it counts for more than an earlier "I didn't pay it": the buyer is asked once more,
+        // and a correction still waiting for this word isn't sent.
+        const a = this.own(orderId).attempts.find((x) => x.hash === hash);
+        if (!a?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined, ...(a?.verifying ? { correction: undefined, verifying: undefined } : {}) });
       } else if (await preimageMatches(answer.preimage, hash)) this.settle(orderId, hash, answer.preimage);
       // A proof that doesn't fit the invoice means the answer isn't about this payment.
     }
+  }
+
+  /**
+   * The provider's last word on an invoice the buyer says wasn't paid: true if it says it was paid
+   * after all (proven, or newly settled). Then the shop is owed no correction.
+   */
+  private async lastWord(orderId: string, hash: string): Promise<boolean> {
+    const find = () => this.own(orderId).attempts.find((a) => a.hash === hash)!, before = find();
+    await this.poll(orderId, [before]);
+    const a = find(), paid = !!a.provenAt || (!!a.settledAt && !before.settledAt);
+    this.patchAttempt(orderId, hash, { verifying: undefined, ...(paid ? { correction: undefined } : {}) });
+    return paid;
   }
 
   /** Proven, with the receipt owed, in one write: whatever happens next, the shop will get it. */

@@ -78,6 +78,8 @@ export interface PaymentAttempt {
   notice?: 'pending' | 'sent';
   /** "I didn't pay it" after "I've paid" may have reached the shop: the message that puts it right (kind 14). */
   correction?: 'pending' | 'sent';
+  /** "I didn't pay it" is waiting for the provider's last word: no correction goes out before it. */
+  verifying?: true;
 }
 
 export interface OrderRecord {
@@ -237,7 +239,7 @@ const FIELDS = new Set<string>([
   'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
-  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction',
+  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying',
 ] satisfies (keyof PaymentAttempt)[]);
 
 function assertSafe(r: OrderRecord): void {

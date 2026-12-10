@@ -690,6 +690,25 @@ describe('paying: what is said, what is reported and what is proven are three th
       await w.orders.work();
       expect(await texts(w)).toEqual([expect.stringContaining('I haven’t paid')]);
     });
+    it('cut off while the provider is asked: after a restart it is asked again before the shop is told anything', async () => {
+      const w = await invoiced(), { hash, expiresAt } = w.due!;
+      await w.orders.sayPaid(ORDER_ID, hash);
+      w.now = expiresAt + 1;
+      let during = '';
+      const push = w.requests.push.bind(w.requests);
+      w.requests.push = (...urls: string[]) => { if (urls.some((u) => u.includes('/verify/'))) during ||= w.disk.get('orders')!; return push(...urls); };
+      for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      w.disk.set('orders', during); // the power went while the provider was asked
+      w.restart();
+      expect(w.record.attempts[0]).toMatchObject({ correction: 'pending', verifying: true });
+      w.pay(0, ''); // and the provider now says it was paid
+      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      await w.orders.work();
+      expect(await texts(w)).toEqual([expect.stringContaining('I’ve paid')]);
+      expect(w.record.attempts[0]).not.toHaveProperty('correction');
+      expect(w.record.attempts[0]).not.toHaveProperty('verifying');
+    });
     it('a proof after that drops the correction that hasn’t gone yet', async () => {
       const w = await invoiced(), { hash, expiresAt } = w.due!;
       await w.orders.sayPaid(ORDER_ID, hash);
@@ -1835,10 +1854,85 @@ describe('a code to pay shows only right after the shop’s latest word has been
     w.relay(MY_INBOX).down = true;
     expect(await w.show()).toMatch(/Couldn’t read all of your inbox/);
     w.relay(MY_INBOX).down = false;
-    expect(await w.orders.show(ORDER_ID)).toEqual({ hash: w.due!.hash, until: w.now + SHOW_S });
+    expect(await w.orders.show(ORDER_ID)).toEqual({ hash: w.due!.hash, until: expect.closeTo(w.now + SHOW_S, 0), seconds: expect.closeTo(SHOW_S, 0) });
     // Never past the invoice's own end.
     w.now = w.due!.expiresAt - 30;
-    expect(await w.orders.show(ORDER_ID)).toEqual({ hash: w.due!.hash, until: w.due!.expiresAt });
+    expect(await w.orders.show(ORDER_ID)).toEqual({ hash: w.due!.hash, until: w.due!.expiresAt, seconds: 30 });
+    // Nor less than a moment.
+    w.now = w.due!.expiresAt - 5;
+    expect(await w.show()).toMatch(/Try again/);
+  });
+
+  /** The phone takes `seconds` to open each message, and `meanwhile` happens while it opens the first. */
+  const slowPhone = (w: World, seconds: number, meanwhile: () => Promise<void> = async () => {}) => {
+    const { nip44Decrypt } = w.phone;
+    let first = true;
+    w.phone.nip44Decrypt = async (peer, text) => {
+      w.now += seconds;
+      if (first) { first = false; await meanwhile(); }
+      return nip44Decrypt(peer, text);
+    };
+  };
+
+  it('a cancellation that comes in while the phone opens the rest: the relays are asked again first, and there is no code', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, content: 'Thanks!' }));
+    slowPhone(w, 2, () => w.shopSays(says(w, 'cancelled')));
+    expect(await w.show()).toBe('');
+    expect(w.step).toBe('cancelled');
+  });
+
+  it('the 90 seconds count from the start of the reading: a slow phone leaves less, and too little is "Try again"', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now }));
+    slowPhone(w, 10);
+    const start = w.now, r = await w.orders.show(ORDER_ID);
+    expect(w.now - start).toBeGreaterThanOrEqual(20);
+    expect(r).toMatchObject({ seconds: expect.closeTo(start + SHOW_S - w.now, 0) });
+    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now }));
+    slowPhone(w, 45);
+    expect(await w.show()).toMatch(/Try again/);
+  });
+
+  it('a cancellation still good when it was opened stays one, though it runs out before it is taken in', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    const cancel = says(w, 'cancelled');
+    await w.shopSays({ ...cancel, tags: [...cancel.tags, ['expiration', String(w.now + 20)]] });
+    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now - 1 }));
+    slowPhone(w, 15);
+    expect(await w.show()).toBe('');
+    expect(w.step).toBe('cancelled');
+  });
+
+  it('another order’s trouble doesn’t hold up this one’s code', async () => {
+    const w = await invoiced(), other = '7c1f2f0e-0000-4000-8000-000000000002';
+    w.cartLines = w.linesFor(listing());
+    await w.place(w.form({ orderId: other }));
+    w.now += 60;
+    await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'pending' }));
+    w.phone.signEvent = async () => { throw new Error('The phone said no'); };
+    for (let i = 0; i < 2; i++) expect(await w.show()).toBe('code');
+    expect(w.history.get(other)!.attempts).toEqual([]);
+  });
+
+  it('a provider that already knows it was paid: no code', async () => {
+    const w = await invoiced();
+    w.pay(0, '');
+    expect(await w.show()).toBe('');
+    expect(w.step).toBe('reported');
+  });
+
+  it('a payment note that has run out isn’t shown any more', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(request(w, { content: 'Pay by Friday', expiration: w.now + 30 }));
+    await w.orders.check();
+    expect(w.orders.conversation(ORDER_ID).map((m) => m.note)).toContain('Pay by Friday');
+    w.now += 31;
+    expect(w.orders.conversation(ORDER_ID).map((m) => m.note)).not.toContain('Pay by Friday');
   });
 
   it('waits while the order is busy with something else, and then reads', async () => {
@@ -1979,6 +2073,13 @@ describe('a code to pay shows only right after the shop’s latest word has been
         expect(await w.show()).toMatch(/no full answer from my-second-inbox\.example/);
       }
     });
+    it('a newer list is saved as soon as it is seen, also one with a relay this TV can’t read', async () => {
+      const w = await invoiced();
+      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, 'ws://old.example'], w.now));
+      (w.orders as unknown as { ownInbox: null }).ownInbox = null;
+      expect(await w.show()).toMatch(/names old\.example/);
+      expect(JSON.parse(w.disk.get(`list:${w.phone.pubkey}`)!)).toMatchObject({ urls: [MY_INBOX, 'ws://old.example'] });
+    });
     it('a newer list that can’t be saved on the TV means no code until it is', async () => {
       const w = await invoiced(), list = w.deps.listStore!, { save } = list;
       w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND], w.now));
@@ -2014,7 +2115,8 @@ describe('a code to pay shows only right after the shop’s latest word has been
       w.relay(MY_INBOX).asked = [];
       expect(await w.show()).toBe('');
       expect(w.step).toBe(news);
-      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }]);
+      // The reading, then the relay alone is asked whether anything else has come in.
+      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }, { since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }]);
     }
   });
 

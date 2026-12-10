@@ -66,16 +66,16 @@ export class ReplyReader {
     this.skip = new Set(Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string').slice(-MAX_REMEMBERED) : []);
   }
 
+  private wraps(o: { relays: string[]; signer: RemoteSigner; since: number }) {
+    return this.inbox.read(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }], (t) => o.signer.signEvent(t));
+  }
+  private isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
+
   /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. */
   async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number }): Promise<ReadResult> {
-    const answers = await this.inbox.read(
-      o.relays,
-      [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }],
-      (t) => o.signer.signEvent(t),
-    );
-    const isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
+    const answers = await this.wraps(o);
     // What was refused before goes last, so it can't keep the rest from being read.
-    const waiting = answers.events.filter(isNew).sort((a, b) => Number(this.refused.has(a.id)) - Number(this.refused.has(b.id)) || b.created_at - a.created_at);
+    const waiting = answers.events.filter(this.isNew).sort((a, b) => Number(this.refused.has(a.id)) - Number(this.refused.has(b.id)) || b.created_at - a.created_at);
     let phoneSilent = false, phoneRefused = false, done = 0;
     for (const wrap of waiting.slice(0, MAX_OPENED)) {
       try {
@@ -103,6 +103,15 @@ export class ReplyReader {
     return { missing: o.relays.filter((u) => !answers.answered.includes(u)), phoneSilent, phoneRefused, left: waiting.length - done, cut: answers.cut };
   }
 
+  /**
+   * Is there anything in the inbox that hasn't been opened yet, or a relay that didn't answer to the end?
+   * Only the relays are asked: the phone opens nothing for this.
+   */
+  async unseen(o: { relays: string[]; signer: RemoteSigner; since: number }): Promise<boolean> {
+    const answers = await this.wraps(o);
+    return answers.cut || o.relays.some((u) => !answers.answered.includes(u)) || answers.events.some(this.isNew);
+  }
+
   /** Make room, once what was read has been noted down on the orders. Nothing about those in `unnoted` is dropped. */
   tidy(unnoted: ReadonlySet<string>): void {
     const count = new Map<string, number>();
@@ -119,9 +128,10 @@ export class ReplyReader {
 
   /** What the shop has said about one order, oldest first, each message once however many copies arrived. */
   about(order: { orderId: string; merchant: string; buyer: string; createdAt: number }, now: number): OrderMessage[] {
-    // A payment request that was still good when it was read says, for good, that the one before it is over.
+    // What was still good when it was read counts for good: a cancellation stays one, and a newer
+    // payment request still says that the one before it is over. One that had run out by then never counts.
     const byId = new Map<string, OrderMessage>();
-    for (const [wrap, m] of this.opened) if (m && (fromShop(m, order, now) || (m.type === 'payment-request' && fromShop(m, order, this.seen.get(wrap) ?? now)))) byId.set(m.id, m);
+    for (const [wrap, m] of this.opened) if (m && (fromShop(m, order, now) || fromShop(m, order, this.seen.get(wrap) ?? now))) byId.set(m.id, m);
     return [...byId.values()].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
   }
 }
