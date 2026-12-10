@@ -1,14 +1,28 @@
-# Sofa Market
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
+    <img alt="Sofa Market" src="assets/logo.svg" width="100%">
+  </picture>
+</p>
 
-<img src="assets/brand/logo.svg" alt="" width="96" align="right" />
-
-A KnowAll AI app. A 10-foot client for Bitcoin shops on Nostr, for a living-room TV driven by a remote (arrows,
-OK, Back). It runs alongside Sofa Launcher as a
-web app on `http://127.0.0.1:8742`.
+Sofa Market puts **Bitcoin shops on Nostr on your TV**. It is a 10-foot client for a living-room PC driven
+by a remote (arrows, OK, Back), and runs alongside [Sofa Launcher](https://github.com/BenGWeeks/sofa-launcher)
+as a web app on `http://127.0.0.1:8742`. A KnowAll AI app.
 
 It reads the open listing data that **Plebeian Market**, **Conduit Market** and other Nostr shops
 publish, so you can browse them in one place. It is an independent app with its own name and
 design. It is not affiliated with any marketplace.
+
+**Nostr marketplaces on the TV** | **Remote controlled** | **Plebeian Market + Conduit Market** | **Buy on your phone** | **Voice search** | **No keys on the TV** | **Svelte 5 web app**
+
+![Platform](https://img.shields.io/badge/platform-Linux%20TV%20PC%20%7C%20web-lightgrey.svg)
+![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)
+![TypeScript](https://img.shields.io/badge/typescript-strict-3178c6.svg)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Nostr](https://img.shields.io/badge/nostr-Gamma%20market%20spec-8e30eb.svg)
+
+![Sofa Market home screen](docs/screenshots/home.jpg)
 
 > **It is for browsing. To buy something, you open it on your phone.** The TV never orders, signs,
 > publishes or pays for anything.
@@ -38,6 +52,17 @@ design. It is not affiliated with any marketplace.
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
   runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
+
+## Screenshots
+
+Taken from the real app with a fresh, signed-out browser profile, showing strangers' public listings from
+Nostr relays.
+
+| A product | Buy on your phone | A shop |
+|---|---|---|
+| ![A product page: pictures, the price in sats, and the shop](docs/screenshots/product.png) | ![The phone code for a listing on Plebeian Market](docs/screenshots/phone-qr.png) | ![A shop's page with its profile and listings](docs/screenshots/shop.png) |
+| Pictures, the price in sats with what the shop listed it at, and the shop. | Scan the code to open the listing on its marketplace's own website. | The shop's own profile, and everything it has listed. |
+
 ## Home: something new each time
 
 Home is rows: your favourite shops, "Just listed", one shop in the spotlight, "Under £10", and one row
@@ -498,7 +523,8 @@ Gaps and next steps:
    Conduit alpha-2). Conduit's weight-table shipping policy is not supported, so those items
    can't be checked out yet.
 6. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
-7. **Reviews** (kind 31555): neither marketplace shows them yet, so neither does this app.
+7. **Reviews** (kind 31555) are shown read-only (see "Reviews"); the TV never writes one. Neither
+   marketplace shows them yet.
 8. **Other Gamma-spec clients** (Shopstr listings appear on the same relays) get the Gamma
    dialect. Their merchant tools have not been checked.
 9. **Featured** is a row on Home only if you set `VITE_CURATOR_PUBKEY`.
@@ -541,3 +567,12 @@ Small, and not fixed yet:
   listings Home reads afterwards. Relays already saw those searches and pages (LOW).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.
+
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see
+[SECURITY.md](SECURITY.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
