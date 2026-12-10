@@ -198,6 +198,37 @@ A seller chooses their own name and picture, so one shop can look like another. 
 the phone code therefore also show a piece of the seller's public key, which can't be copied, and
 "Saved shop" if that exact key is one of your favourites.
 
+## Reviews
+
+A listing's page ends with what buyers have said about it:
+
+- reviews, kind 31555 as in the Gamma Markets spec (section 5);
+- comments, kind 1111 (NIP-22), whose root (`A`) is the listing.
+
+At the top is a summary, for example "83% positive · 5 positive, 1 negative · 6 reviews", with the
+average of each category reviewers rated, such as value and quality. Below it are the newest
+reviews, each with who wrote it, when, and what they said. "Show all" shows the rest. Down scrolls
+through them like any text.
+
+A shop's page has the same section, made from the reviews of its listings, each saying which listing
+it is about. Its rating also sits beside the listing count.
+
+Everything in a review comes from a stranger, so:
+
+- **It must be for exactly this listing.** Its `d` must be `a:30402:<shop>:<listing>`, and it needs
+  a "thumb" rating from 0 to 1. Category ratings must also be from 0 to 1, with short one-word
+  names, six at most.
+- **One review per person per listing:** the newest.
+- **Limits.** Text is plain and capped at 1,000 characters. At most 200 reviews and 50 comments are
+  read, none dated in the future. A shop's reviews come from its first 60 listings, in one request.
+- **Pictures and names** come from reviewers' profiles. They are cached on this TV like shop names
+  and follow the same picture rules. Authors the curator has muted are left out.
+- **Nothing about you is asked for.** Each request names only the listings, so it is the same
+  whatever this TV has looked at before.
+- **Nothing is posted.** The TV never writes a review or a comment.
+
+If no relay answers, the section says so quietly. If none were found, it says "No reviews yet."
+
 ## Voice search: Sofa listens, not this page
 
 The page never uses the microphone, asks for permission or sends audio anywhere. The Speak

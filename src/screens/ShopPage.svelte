@@ -10,6 +10,9 @@
   import ShopName from '../components/ShopName.svelte';
   import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
+  import Reviews from '../components/Reviews.svelte';
+  import { MAX_REVIEWED } from '../lib/market/catalog';
+  import { summarise, type Review } from '../lib/market/reviews';
 
   let { pubkey, market: opened }: { pubkey: string; market?: Market } = $props();
   let profile = $state<MerchantProfile | undefined>();
@@ -27,6 +30,18 @@
   let broken = $state('');
   const name = $derived(profile?.name || app.shopName(pubkey) || favourite?.name || '');
   const picture = $derived(profile?.picture || app.face(pubkey).picture || favourite?.picture || '');
+
+  // How the shop is rated: the reviews of its listings, asked for once they have all been read
+  // (at most MAX_REVIEWED of them, in one question).
+  let reviews = $state.raw<Review[] | null>(null), reviewsFailed = $state(false), reviewsAsked = false;
+  const titles = $derived(new Map(live.products.map((p) => [p.address, p.title])));
+  const rating = $derived(reviews?.length ? summarise(reviews) : null);
+  $effect(() => {
+    if (reviewsAsked || !live.ended || live.down) return;
+    reviewsAsked = true;
+    const addresses = live.products.slice(0, MAX_REVIEWED).map((p) => p.address).sort();
+    app.catalog.reviewsOf(addresses).then((r) => { reviews = r; }, () => { reviews = []; reviewsFailed = true; });
+  });
 </script>
 
 <section class="screen">
@@ -41,6 +56,7 @@
       <div class="row">
         {#if market}<FavouriteButton {pubkey} {market} {name} {picture} />{/if}
         {#if !live.loading}<span class="chip">{live.products.length} listing{live.products.length === 1 ? '' : 's'}</span>{/if}
+        {#if rating}<span class="chip">{rating.percent}% positive · {rating.count} review{rating.count === 1 ? '' : 's'}</span>{/if}
       </div>
     </div>
     </div>
@@ -50,6 +66,7 @@
   {:else if live.products.length}<ProductGrid products={live.products} shops={false} autofocus />
   {:else if live.down}<Unreachable onretry={load} />
   {:else}<p class="empty">This shop has nothing listed right now.</p>{/if}
+  {#if live.ended && live.products.length}<Reviews {reviews} failed={reviewsFailed} {titles} />{/if}
 </section>
 
 <style>

@@ -10,6 +10,8 @@
   import Loading from '../components/Loading.svelte';
   import ShopName from '../components/ShopName.svelte';
   import Unreachable from '../components/Unreachable.svelte';
+  import Reviews from '../components/Reviews.svelte';
+  import type { Comment, Review } from '../lib/market/reviews';
 
   let { address }: { address: string } = $props();
   let product = $state<Product | null>(null);
@@ -82,6 +84,18 @@
     try { await app.openOnPhone(product); } finally { checking = false; }
   }
   onMount(load);
+  // What buyers say about it. Asked for by this listing's address alone, as soon as the page opens.
+  let reviews = $state.raw<Review[] | null>(null), comments = $state.raw<Comment[]>([]), reviewsFailed = $state(false);
+  onMount(() => {
+    let gone = false;
+    void Promise.allSettled([app.catalog.reviewsOf([address]), app.catalog.commentsOn(address)]).then(([r, c]) => {
+      if (gone) return;
+      reviews = r.status === 'fulfilled' ? r.value : [];
+      comments = c.status === 'fulfilled' ? c.value : [];
+      reviewsFailed = r.status === 'rejected';
+    });
+    return () => { gone = true; };
+  });
   // How long it was looked at, for suggestions (only on this TV, and only if they are on).
   let since = 0;
   $effect(() => { if (product && !unsure) since ||= Date.now(); });
@@ -204,6 +218,7 @@
       {/if}
     </div>
   </section>
+  <Reviews {reviews} {comments} failed={reviewsFailed} />
 {/if}
 
 <style>

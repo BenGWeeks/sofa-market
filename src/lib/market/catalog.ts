@@ -11,6 +11,7 @@ import type { NostrEvent } from 'nostr-tools/core';
 import { Bounded } from '../bounded';
 import { RelaysDownError, type Query, type QueryOptions } from '../nostr/query';
 import { KIND, parseAddress, type Collection, type Market, type MerchantProfile, type Product, type ShippingOption } from './model';
+import { MAX_COMMENTS, MAX_REVIEWS, COMMENT_KIND, REVIEW_KIND, newestComments, newestPerAuthor, parseComment, parseReview, reviewTag, type Comment, type Review } from './reviews';
 import { addressOf, Deletions, latestByAddress, matchesQuery, parseCollection, parseMuteList, parseProduct, parseProfile, parseShippingOption, supersedes } from './parse';
 
 export interface CatalogOptions {
@@ -76,6 +77,9 @@ export interface Checked { product: Product | null; sure: boolean }
 export interface Category { tag: string; count: number }
 /** `market` is that of the shop's newest listing. */
 export interface Shop { pubkey: string; market: Market; count: number; latest: number; profile?: MerchantProfile }
+
+/** A shop's reviews are asked for its first this-many listings: one question, of a bounded size. */
+export const MAX_REVIEWED = 60;
 
 export class Catalog {
   private products = new Bounded<string, Product>(4000);
@@ -455,6 +459,25 @@ export class Catalog {
 
   async profile(pubkey: string): Promise<MerchantProfile | undefined> {
     return (await this.profilesFor([pubkey])).get(pubkey);
+  }
+
+  /**
+   * Reviews of these listings (by address), one per author and listing. Asked for by the listings
+   * alone; at most MAX_REVIEWED listings at once. Authors the curator has muted are left out.
+   */
+  async reviewsOf(addresses: readonly string[]): Promise<Review[]> {
+    const listings = new Set(addresses.slice(0, MAX_REVIEWED));
+    if (!listings.size) return [];
+    await this.loadMuted();
+    const found = await this.q({ kinds: [REVIEW_KIND], '#d': [...listings].map(reviewTag), limit: MAX_REVIEWS });
+    return newestPerAuthor(found.slice(0, MAX_REVIEWS * 4).flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseReview(ev, listings) ?? [])));
+  }
+
+  /** NIP-22 comments whose root is this listing. */
+  async commentsOn(address: string): Promise<Comment[]> {
+    await this.loadMuted();
+    const found = await this.q({ kinds: [COMMENT_KIND], '#A': [address], limit: MAX_COMMENTS });
+    return newestComments(found.slice(0, MAX_COMMENTS * 4).flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseComment(ev, address) ?? [])));
   }
 
   /** Read a merchant's lightning address fresh (just before asking for an invoice). */
