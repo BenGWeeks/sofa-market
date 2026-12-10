@@ -3,6 +3,8 @@
   import { app, shortKey } from '../lib/app.svelte';
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
+  import logoUrl from '../../assets/brand/logo.svg';
+  import knowallUrl from '../../assets/brand/knowall-ai-lime.png';
 
   // Saved addresses: placeholders until the phone unlocks one; unlocked copies live only in
   // this screen's memory and are wiped when it closes or the account changes.
@@ -117,6 +119,19 @@
     <div class="row"><button class="btn" data-focusable onclick={toggleFiat}>{app.fiat ? 'Hide fiat' : 'Show fiat'}</button><button class="btn" data-focusable onclick={() => app.refreshRates()}>Refresh rates</button></div>
   </div>
 
+  <div class="panel about">
+    <img class="app-logo" src={logoUrl} alt="" />
+    <div class="stack">
+      <h2>About Sofa Market</h2>
+      <p>Shops from Plebeian, Conduit and more, on your TV. An independent app: it reads the open listings those marketplaces publish on Nostr, and isn’t affiliated with them.</p>
+      <p class="muted small">Version {__APP_VERSION__} · MIT licence</p>
+    </div>
+    <div class="credit">
+      <span class="muted small">by</span>
+      <img src={knowallUrl} alt="KnowAll AI" />
+    </div>
+  </div>
+
   <div class="panel stack">
     <h2>Relays</h2>
     <p class="small muted">Listings: {app.config.readRelays.join(', ')}</p>
@@ -131,4 +146,8 @@
   .addr { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1.2rem 1.6rem; border-radius: var(--radius); background: var(--surface-2); }
   .what { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; align-items: baseline; }
   .mode.live { color: var(--live); }
+  .about { display: grid; grid-template-columns: auto 1fr auto; gap: 2.4rem; align-items: center; }
+  .app-logo { width: 9rem; height: 9rem; border-radius: 2rem; box-shadow: 0 0 2.4rem rgba(157, 254, 10, 0.25); }
+  .credit { display: grid; justify-items: center; gap: 0.6rem; padding-left: 2.4rem; border-left: 0.1rem solid var(--line); }
+  .credit img { width: 11rem; height: auto; }
 </style>

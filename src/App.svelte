@@ -20,6 +20,8 @@
   import Orders from './screens/Orders.svelte';
   import OrderPage from './screens/OrderPage.svelte';
   import Settings from './screens/Settings.svelte';
+  import logoUrl from '../assets/brand/logo.svg';
+  import robotUrl from '../assets/brand/knowall-robot-mist.png';
 
   const tabs: { name: Tab; label: string }[] = [
     { name: 'home', label: 'Home' },
@@ -62,7 +64,7 @@
 
 <div class="shell" inert={!!top}>
   <nav class="rail" aria-label="Sections">
-    <div class="brand"><span class="mark">◆</span><span>Sofa<br />Market</span></div>
+    <div class="brand"><img class="logo" src={logoUrl} alt="" /><span>Sofa Market</span></div>
     {#each tabs as t (t.name)}
       <button class="tab" class:on={app.router.tab === t.name} data-focusable data-key="tab-{t.name}" onclick={() => app.router.tabTo({ name: t.name })}>
         {t.label}{#if t.name === 'cart' && cartCount}<span class="count">{cartCount}</span>{/if}
@@ -71,6 +73,7 @@
     <div class="status">
       <span class="mode" class:live={app.mode === 'live'}>{app.mode === 'live' ? 'LIVE' : 'DRY RUN'}</span>
       <span class="small muted">{app.userPubkey ? `Signed in ${shortKey(app.userPubkey)}` : 'Browsing (not signed in)'}</span>
+      <span class="by"><img src={robotUrl} alt="" />by KnowAll AI</span>
     </div>
   </nav>
 
@@ -106,16 +109,21 @@
 <Toasts />
 
 <style>
-  .shell { display: grid; grid-template-columns: 17rem 1fr; height: 100%; }
-  .rail { display: flex; flex-direction: column; gap: 0.6rem; padding: 3rem 1.6rem; background: rgba(5, 12, 10, 0.6); border-right: 0.1rem solid var(--line); }
-  .brand { display: flex; gap: 0.8rem; align-items: center; font-weight: 800; font-size: 1.7rem; line-height: 1.05; margin-bottom: 2.4rem; letter-spacing: -0.02em; }
-  .mark { color: var(--accent); font-size: 2.6rem; }
-  .tab { display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.4rem; border-radius: var(--radius); font-size: 1.7rem; font-weight: 600; color: var(--muted); }
-  .tab.on { color: var(--fg); background: var(--surface-2); }
-  .tab:focus { background: var(--accent); color: var(--accent-ink); }
-  .count { min-width: 2.4rem; padding: 0 0.6rem; border-radius: 999rem; background: var(--brass); color: #231800; font-size: var(--text-min); text-align: center; }
+  .shell { display: grid; grid-template-columns: 19rem 1fr; height: 100%; }
+  .rail { display: flex; flex-direction: column; gap: 0.6rem; padding: 2.6rem 1.6rem 2.4rem; background: rgba(26, 32, 39, 0.72); border-right: 0.1rem solid var(--line); }
+  .brand { display: flex; gap: 0.9rem; align-items: center; font-weight: 900; font-size: 1.75rem; line-height: 1; white-space: nowrap; margin: 0 0 2.4rem 0.4rem; letter-spacing: -0.02em; }
+  .logo { width: 3.8rem; height: 3.8rem; flex: none; border-radius: 0.9rem; box-shadow: 0 0 1.6rem rgba(157, 254, 10, 0.22); }
+  /* Active (the section you're in): lime bar and lime text. Focused (where the remote is): solid lime. */
+  .tab { position: relative; display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.4rem; border-radius: var(--radius); font-size: 1.7rem; font-weight: 700; color: var(--muted); }
+  .tab.on { color: var(--accent); background: var(--surface-2); }
+  .tab.on::before { content: ''; position: absolute; left: -1.6rem; top: 0.9rem; bottom: 0.9rem; width: 0.45rem; border-radius: 0 0.4rem 0.4rem 0; background: var(--accent); }
+  .tab:focus { background: var(--accent); color: var(--accent-ink); transform: scale(1.04); }
+  .count { min-width: 2.4rem; padding: 0 0.6rem; border-radius: 999rem; background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: var(--text-min); text-align: center; }
+  .tab:focus .count { background: var(--accent-ink); color: var(--accent); }
   .status { margin-top: auto; display: grid; gap: 0.8rem; }
-  .mode { justify-self: start; padding: 0.4rem 1.2rem; border-radius: 999rem; border: 0.15rem solid var(--dry); color: var(--dry); font-weight: 800; font-size: var(--text-min); letter-spacing: 0.08em; }
-  .mode.live { border-color: var(--live); background: var(--live); color: #200; }
-  .content { overflow-y: auto; padding: 3.2rem 4rem 0; scrollbar-width: none; }
+  .mode { justify-self: start; padding: 0.4rem 1.2rem; border-radius: 0.6rem; border: 0.15rem dashed var(--dry); color: var(--dry); font-weight: 900; font-size: var(--text-min); letter-spacing: 0.08em; }
+  .mode.live { border-style: solid; border-color: var(--live); background: var(--live); color: #200; }
+  .by { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.8rem; color: var(--muted); font-size: var(--text-min); font-weight: 600; opacity: 0.8; }
+  .by img { height: 1.6rem; width: auto; }
+  .content { overflow-y: auto; padding: 2.4rem 4rem 0; scrollbar-width: none; }
 </style>
