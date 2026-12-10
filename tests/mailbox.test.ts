@@ -43,6 +43,20 @@ describe('giving a message to relays', () => {
     expect(buyer.calls).toEqual([]);
   });
 
+  it('asks once connected, and before each try, whether it is still to go', async () => {
+    const a = await net.relay(A, { loginToWrite: true }), w = await wrap();
+    let go = true, asked = 0;
+    class GoneWhileConnecting extends net.WebSocket { constructor(url: string) { super(url); go = false; } }
+    expect(await box({ webSocket: GoneWhileConnecting }).put([A], w, () => (asked++, go))).toEqual({ accepted: [], refused: [{ url: A, reason: expect.stringMatching(/^stopped/) }] });
+    expect([asked, a.published]).toEqual([1, []]);
+    // Asked again before the try that follows a login.
+    let n = 0;
+    expect((await box().put([A], w, () => ++n < 2)).accepted).toEqual([]);
+    // The first try met "log in first"; the one after the login never went.
+    expect([n, a.logins.length, a.published.length, a.events]).toEqual([2, 1, 1, []]);
+    expect((await box().put([A], w, () => true)).accepted).toEqual([A]);
+  });
+
   it('takes "duplicate" as delivered after a login too', async () => {
     const a = await net.relay(A, { loginToWrite: true }), w = await wrap();
     // It took the message, but its answer got lost: the next try has to log in again.

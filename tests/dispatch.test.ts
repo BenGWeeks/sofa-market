@@ -73,7 +73,7 @@ describe('Dispatcher', () => {
     ]) await expect(d.deliver(bad, to, box, 'live')).rejects.toThrow(SafetyError);
     expect(box.put).not.toHaveBeenCalled();
     await d.deliver(good, to, box, 'live');
-    expect(box.put).toHaveBeenCalledExactlyOnceWith(to.relays, good);
+    expect(box.put).toHaveBeenCalledExactlyOnceWith(to.relays, good, undefined);
   });
 
   it('shares public notes, and nothing else, and only when live', async () => {

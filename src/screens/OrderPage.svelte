@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -243,13 +243,14 @@
         {#if shipping?.tracking}<p>Tracking: {shipping.carrier ? `${shipping.carrier} ` : ''}{shipping.tracking}</p>{/if}
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
         {#if said}<p class="muted">Shop says: “{said}”</p>{/if}
+        {#if over}<p data-key="nostr-app">This order is finished. To write to the shop, use your Nostr app.</p>{/if}
         <div class="row">
           {#if step === 'pay' && !showing}<button class="btn primary" data-focusable data-key="show" disabled={busy || revealing} onclick={reveal}>{revealing ? 'Reading the shop’s messages…' : 'Show code to pay'}</button>{/if}
           {#if step === 'new-price' && request}
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'declined'))}>Don’t accept</button>
           {/if}
-          {#if invoice && invoice.expiresAt <= now && (over ? invoice.notice === 'sent' && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
+          {#if invoice && invoice.expiresAt <= now && (over ? mayHaveTold(invoice) && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
           {#if step === 'stuck' && canRetry}<button class="btn primary" data-focusable data-key="retry" disabled={busy} onclick={() => act(() => app.orders.retry(orderId))}>Try again</button>
           {:else if step === 'stuck'}<button class="btn primary" data-focusable data-key="ask-again" disabled={busy} onclick={askForAnother}>Ask the shop for a new one</button>{/if}
           {#if invoice && !over && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}

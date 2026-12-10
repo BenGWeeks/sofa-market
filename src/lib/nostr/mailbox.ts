@@ -44,8 +44,11 @@ export interface Mailbox {
   ask(relays: string[], filters: Filter[], must?: readonly string[]): Promise<Answers>;
   /** To read the inbox of one buyer, for as long as they are signed in. */
   ownInbox(): OwnInbox;
-  /** Give one gift wrap to every relay. */
-  put(relays: string[], wrap: NostrEvent): Promise<Delivery>;
+  /**
+   * Give one gift wrap to every relay. `ready` is asked once a relay is connected, right before each
+   * try (a login and a retry too): no, and it isn't sent there.
+   */
+  put(relays: string[], wrap: NostrEvent, ready?: () => boolean): Promise<Delivery>;
 }
 
 export interface OwnInbox {
@@ -260,13 +263,13 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
       };
     },
 
-    async put(relays, wrap) {
+    async put(relays, wrap, ready = () => true) {
       if (!ordering) throw new OrderingOffError();
       if (wrap.kind !== GIFT_WRAP_KIND) throw new SafetyError('Only kind 1059 gift wraps are sent from here.');
       const out: Delivery = { accepted: [], refused: [] };
       await Promise.all(relays.map((url) => withRelay(url, async (relay) => {
         // "duplicate": it already has this very message, so an earlier try did arrive.
-        const give = () => relay.publish(wrap).catch((e: unknown) => { if (!/^duplicate/.test(reasonOf(e))) throw e; });
+        const give = () => (ready() ? relay.publish(wrap) : Promise.reject(new Error('stopped: not to be sent any more'))).catch((e: unknown) => { if (!/^duplicate/.test(reasonOf(e))) throw e; });
         try {
           await give();
         } catch (e) {

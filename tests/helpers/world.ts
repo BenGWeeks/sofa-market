@@ -135,13 +135,14 @@ export class World {
       rest: () => { if (!this.ears) { this.lines.clear(); this.earLines.clear(); } },
       close: () => { this.lines.clear(); this.earLines.clear(); },
     }),
-    put: async (relays, wrap) => {
+    put: async (relays, wrap, ready = () => true) => {
       if (wrap.kind !== 1059) throw new SafetyError('not a wrap');
       const accepted: string[] = [], refused: { url: string; reason: string }[] = [];
       for (const url of relays) {
         this.beforePut(url, wrap);
         const r = this.relays.get(url);
         if (!r || r.down) { refused.push({ url, reason: 'connection failed' }); continue; }
+        if (!ready()) { refused.push({ url, reason: 'stopped' }); continue; }
         r.received.push(wrap);
         if (r.refuses) { refused.push({ url, reason: r.refuses }); continue; }
         if (!r.events.some((e) => e.id === wrap.id)) r.events.push(wrap);

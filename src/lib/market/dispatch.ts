@@ -62,11 +62,11 @@ export class Dispatcher {
     return { shop, me };
   }
 
-  /** Put one wrap in its recipient's inbox relays. Anything but a kind 1059 wrap is refused. */
-  async deliver(wrap: NostrEvent, to: { recipient: string; buyer: string; relays: string[] }, mailbox: Mailbox, mode: Mode): Promise<Delivery> {
+  /** Put one wrap in its recipient's inbox relays. Anything but a kind 1059 wrap is refused. `ready`: see `Mailbox.put`. */
+  async deliver(wrap: NostrEvent, to: { recipient: string; buyer: string; relays: string[] }, mailbox: Mailbox, mode: Mode, ready?: () => boolean): Promise<Delivery> {
     this.assertReal(mode);
     assertGiftWrap(wrap, to);
-    return mailbox.put(to.relays, wrap);
+    return mailbox.put(to.relays, wrap, ready);
   }
 
   /** "Share": a public note about a product. Nothing about an order can go this way. */

@@ -404,14 +404,15 @@ describe('a paid order closed on this TV', () => {
 });
 
 describe('a finished order on its page', () => {
-  const told = (notice?: 'sent') => {
+  const told = (notice?: 'tried' | 'sent') => {
     const invoice = makeInvoice({ sats: TOTAL, at: NOW - 7200 }), i = checkInvoice(invoice, { sats: TOTAL, now: NOW - 7100 });
     return order({ attempts: [{ hash: i.paymentHash, invoice, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 7200, payee: i.payee, ...(notice ? { saidPaidAt: NOW - 7000, notice } : {}) }], answered: true, shippingStatus: 'shipped', orderStatus: 'cancelled', heard: { status: [NOW - 50, 'cc'], shipping: [NOW - 900, 'bb'] }, receivedAt: NOW - 100 });
   };
-  it('offers no payment actions, but "I didn’t pay it" while a told "I’ve paid" stands; and says what the shop says now', async () => {
-    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(told('sent')));
+  it.each(['sent', 'tried'] as const)('offers no payment actions, but "I didn’t pay it" while an "I’ve paid" that may have reached the shop (%s) stands; and says what the shop says now', async (notice) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(told(notice)));
     await until(() => expect(page()).toMatch(/Received · shop now says: cancelled/));
     expect(page()).toMatch(/latest word on the order: Cancelled/);
+    expect(page()).toMatch(/To write to the shop, use your Nostr app\./);
     expect(button('not-paid')).toBeTruthy();
     for (const k of ['paid', 'write', 'settle', 'ask-again', 'retry', 'cancel', 'show', 'close-here', 'received']) expect(button(k), k).toBeUndefined();
   });

@@ -29,6 +29,8 @@ export interface Outgoing {
   wrap: NostrEvent;
   /** The invoice it is about (its payment hash). */
   hash?: string;
+  /** Saved right before its first try at a relay: from then on the shop may have it, answer or not. */
+  tried?: true;
 }
 
 /** When a message was written, and its id to break a tie: tells newer from older for good. */
@@ -74,8 +76,8 @@ export interface PaymentAttempt {
   preimage?: string;
   /** The proof-bearing receipt (kind 17), only ever after `provenAt`. */
   receipt?: 'pending' | 'sent';
-  /** The ordinary message saying "I've paid" (kind 14). */
-  notice?: 'pending' | 'sent';
+  /** The ordinary message saying "I've paid" (kind 14). "tried": a relay may have it, without saying so. */
+  notice?: 'pending' | 'tried' | 'sent';
   /** "I didn't pay it" after "I've paid" may have reached the shop: the message that puts it right (kind 14). */
   correction?: 'pending' | 'sent';
   /** "I didn't pay it" is waiting for the provider's last word: no correction goes out before it. */
@@ -258,7 +260,9 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 };
 
 /** Something is still to be sent, without the buyer doing anything. */
-export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
+export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.notice === 'tried' || a.correction === 'pending'));
+/** "I've paid" may have reached the shop: it went to a relay, whether or not the relay said so. */
+export const mayHaveTold = (a: PaymentAttempt): boolean => a.notice === 'tried' || a.notice === 'sent';
 
 /** Orders belong to the key that placed them. Practice orders made before signing in are everybody's. */
 export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string): OrderRecord[] =>
