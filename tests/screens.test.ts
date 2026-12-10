@@ -218,7 +218,22 @@ describe('"Buy from the shop" pressed again while the order is being placed', ()
   });
 
   it('sends what was confirmed: the details can’t be changed meanwhile, and a change made anyway isn’t sent', async () => {
-    await slowCheckout();
+    await start({ name: 'product', address: BOOK });
+    await until(() => expect(button('Buy from the shop')).toBeTruthy());
+    await press('Buy from the shop');
+    await until(() => expect(button('f-email')).toBeTruthy());
+    await press('f-email');
+    const first = dialog();
+    if (first?.kind !== 'keyboard') throw new Error('no keyboard');
+    await app.router.closeDialog();
+    await first.onSubmit('buyer@mail.example');
+    await settle();
+    await press('review');
+    // The listing is read again when the order is placed: slowly, this time.
+    for (const m of MARKETS) relays[m]!.after = (f) => (f.kinds?.includes(30402) ? 4000 : 5);
+    await press('place');
+    await press('Place real order');
+    await pass(500);
     const change = button('change') as HTMLButtonElement;
     expect(change.disabled).toBe(true);
     // As if the remote pressed it all the same.
@@ -232,7 +247,6 @@ describe('"Buy from the shop" pressed again while the order is being placed', ()
     await typed.onSubmit('other@mail.example');
     await settle();
     expect(page()).toMatch(/other@mail\.example/);
-    approve();
     await until(() => expect(orders()).toHaveLength(1));
     await pass(2000);
     const sent = await atTheShop();

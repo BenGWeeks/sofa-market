@@ -1333,13 +1333,20 @@ describe('no order without a known total', () => {
     cut.mailbox.ask = async (relays, filters, must) => ({ ...(await ask(relays, filters, must)), cut: filters[0]!.kinds![0] === 30406 });
     await refused(cut, /Couldn’t read the shop’s shipping options/);
   });
-  it('an option that runs out while the phone is asked isn’t ordered', async () => {
-    const w = new World(), { signEvent } = w.phone;
-    w.publish(READ, shippingEvent([['country', 'GB', 'DE'], ['expiration', String(NOW + 30)]]));
-    w.phone.signEvent = async (t) => { w.now += 60; return signEvent(t); };
-    expect(await w.place()).toMatchObject({ state: 'refused', reason: expect.stringMatching(/just run out at the shop.*Nothing was sent/) });
-    expect(w.history.records).toEqual([]);
-    for (const r of w.relays.values()) expect(r.received).toEqual([]);
+  it('an option, or the collection that names it, that runs out while the phone is asked isn’t ordered', async () => {
+    const all = `30405:${MERCHANT}:all`, soon = ['expiration', String(NOW + 30)];
+    const through = signed(MERCHANT_SK, 30402, [...without(listing(), 'shipping_option').tags, ['shipping_option', all]], '', NOW);
+    for (const setup of [
+      (w: World) => w.publish(READ, shippingEvent([['country', 'GB', 'DE'], soon])),
+      (w: World) => { w.publish(READ, through, signed(MERCHANT_SK, 30405, [['d', 'all'], ['title', 'All'], ['shipping_option', SHIP], soon], '', NOW - 1000)); w.cartLines = w.linesFor(through); },
+    ]) {
+      const w = new World(), { signEvent } = w.phone;
+      setup(w);
+      w.phone.signEvent = async (t) => { w.now += 60; return signEvent(t); };
+      expect(await w.place()).toMatchObject({ state: 'refused', reason: expect.stringMatching(/just run out at the shop.*Nothing was sent/) });
+      expect(w.history.records).toEqual([]);
+      for (const r of w.relays.values()) expect(r.received).toEqual([]);
+    }
   });
 
   it('another option that can be priced is still offered', async () => {
