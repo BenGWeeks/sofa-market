@@ -1433,6 +1433,7 @@ describe('after a no, or a cancellation, it stops', () => {
       for (const u of [...SHOP_INBOX, MY_INBOX]) w.relay(u).refuses = 'blocked';
       await w.orders.check();
       expect(w.record.outbox.map((o) => `${o.what} to ${o.to}`)).toEqual(['payment-request to shop', 'payment-request to me']);
+      const mine = w.record.outbox[1]!.wrap.id;
       w.now += 5;
       const writes: OrderRecord[] = [], set = w.disk.set.bind(w.disk);
       w.disk.set = (k, v) => { if (k === 'orders') writes.push((JSON.parse(v) as Saved).orders[0]!); return set(k, v); };
@@ -1445,7 +1446,8 @@ describe('after a no, or a cancellation, it stops', () => {
       w.restart();
       await w.orders.work();
       expect(await typesSent(w)).toEqual(by === 'shop' ? ['16/1'] : ['16/1', '16/3']);
-      expect(w.record.outbox).toEqual([]); // the buyer's own copies have gone out
+      expect(w.record.outbox).toEqual([]);
+      expect(w.relay(MY_INBOX).events.map((e) => e.id)).toContain(mine); // the buyer's own copy has gone out
     }
   });
 
@@ -1484,6 +1486,9 @@ describe('a code to pay shows only with the shop’s latest word', () => {
     expect(w.step).toBe('pay');
     w.now += 1;
     expect(w.step).toBe('unread');
+    w.now -= 2 * READ_FRESH_S + 2; // the TV's clock is put back
+    expect(w.step).toBe('unread');
+    w.now += 2 * READ_FRESH_S + 2;
     // A phone that won't open something new: there may be a cancellation in it.
     await w.shopSays(says(w, 'cancelled'));
     const { nip44Decrypt } = w.phone;

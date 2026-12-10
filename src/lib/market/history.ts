@@ -169,7 +169,7 @@ export function stepOf(r: OrderRecord, now: number, readAt: number): Step {
     if (untold(r, a.hash)) return 'telling';
     const wanted = r.request ? r.request.answer === 'agreed' && r.request.amountSats === a.amountSats : a.amountSats === agreedOf(r);
     if (!wanted || (a.showUntil ?? Infinity) <= now) return 'superseded';
-    return now - readAt <= READ_FRESH_S ? 'pay' : 'unread';
+    return Math.abs(now - readAt) <= READ_FRESH_S ? 'pay' : 'unread'; // abs: a TV's clock can jump back
   }
   if (r.request && r.request.answer !== 'agreed') return r.request.answer ? 'declined' : 'new-price';
   if (r.problem) return 'stuck';
