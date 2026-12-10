@@ -91,8 +91,12 @@ export interface MailboxOptions {
 /** Per question and relay. An inbox is anybody's to write to, so reading one has to end somewhere. */
 export const MAX_EVENTS = 4000, MAX_PAGES = 40, MAX_CHARS = 16_000_000;
 const LOGIN_FIRST = /^(auth-required|restricted)/;
-/** A relay's own clear no (NIP-01 "OK" false): it didn't keep the event. */
-const SAID_NO = /^(blocked|invalid|pow|rate-limited|restricted|error|mute|auth-required)(:|$)/;
+/** A relay's own clear no (NIP-01 "OK" false, by its machine-readable prefix): it didn't keep the event. */
+const SAID_NO = /^(blocked|invalid|pow|rate-limited|restricted|error|mute|auth-required):/;
+/** "Log in first", in the same exact form. */
+const AUTH_FIRST = /^auth-required:/;
+/** It already has this very event (NIP-01 "duplicate:"), so an earlier try did arrive. Not "duplicate content…". */
+const ALREADY = /^duplicate:/;
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
 export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, graceMs = 2500, maxEvents = MAX_EVENTS }: MailboxOptions = {}): Mailbox {
@@ -271,24 +275,23 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
       if (wrap.kind !== GIFT_WRAP_KIND) throw new SafetyError('Only kind 1059 gift wraps are sent from here.');
       const out: Delivery = { accepted: [], refused: [] };
       await Promise.all(relays.map((url) => {
+        // Once any try here went without a clear answer, the relay may have it, whatever comes after.
         let unclear = false;
         return withRelay(url, async (relay) => {
-          // "duplicate": it already has this very message, so an earlier try did arrive.
           const give = async () => {
             if (!ready()) throw new Error('stopped: not to be sent any more');
-            unclear = true;
             try {
               await relay.publish(wrap);
             } catch (e) {
-              if (/^duplicate/.test(reasonOf(e))) return;
-              if (SAID_NO.test(reasonOf(e))) unclear = false;
+              if (ALREADY.test(reasonOf(e))) return;
+              if (!SAID_NO.test(reasonOf(e))) unclear = true;
               throw e;
             }
           };
           try {
             await give();
           } catch (e) {
-            if (!/^auth-required/.test(reasonOf(e))) throw e;
+            if (!AUTH_FIRST.test(reasonOf(e))) throw e;
             const key = generateSecretKey();
             await relay.auth(async (t) => finalizeEvent(t, key));
             await give();

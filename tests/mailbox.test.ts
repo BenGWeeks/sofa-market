@@ -59,6 +59,24 @@ describe('giving a message to relays', () => {
     expect((await box().put([A], w, () => true)).accepted).toEqual([A]);
   });
 
+  it('reads a relay’s no by its exact NIP-01 prefix: anything else may mean it kept it', async () => {
+    const cases: [string, { unclear: boolean; logins: number }][] = [
+      ['blocked: no', { unclear: false, logins: 0 }],
+      ['auth-required please log in', { unclear: true, logins: 0 }], // not the NIP-42 form: no login, and not a clear no
+      ['duplicate content rejected by policy', { unclear: true, logins: 0 }], // not "duplicate:": not delivered
+      ['we are busy', { unclear: true, logins: 0 }],
+    ];
+    for (const [i, [refuse, want]] of cases.entries()) {
+      const url = `wss://r${i}.example`, a = await net.relay(url, { refuse }), w = await wrap();
+      const d = await box().put([url], w);
+      expect([d.accepted, !!d.refused[0]?.unclear, a.logins.length], refuse).toEqual([[], want.unclear, want.logins]);
+    }
+    // After a login, a clear no is a clear no.
+    const b = await net.relay(B, { loginToWrite: true, refuse: 'blocked: wait' });
+    const d = await box().put([B], await wrap());
+    expect([d.accepted, !!d.refused[0]?.unclear, b.logins.length]).toEqual([[], false, 1]);
+  });
+
   it('takes "duplicate" as delivered after a login too', async () => {
     const a = await net.relay(A, { loginToWrite: true }), w = await wrap();
     // It took the message, but its answer got lost: the next try has to log in again.
