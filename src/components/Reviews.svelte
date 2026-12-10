@@ -19,7 +19,7 @@
     /** Leave out where there are none to show (a shop's page); null: still asking. */
     comments?: Comment[] | null;
     commentsFailed?: boolean;
-    /** A relay was cut off, too slow, or down: there may be more than is shown. */
+    /** What was read (reviews or comments) was cut short: there may be more than is shown. */
     partial?: boolean;
     /** On a shop's page: which listing each review is of. */
     titles?: ReadonlyMap<string, string>;
@@ -67,7 +67,7 @@
     <p class="summary"><strong>Score {asPercent(summary.score)}%</strong> <span class="muted">· {summary.up} thumbs up, {summary.down} thumbs down · {summary.count} review{summary.count === 1 ? '' : 's'}</span></p>
     {#if summary.categories.length}<div class="row">{#each summary.categories as c (c.name)}<span class="chip">{label(c.name)} {asPercent(c.average)}%</span>{/each}</div>{/if}
   {:else}<p class="muted">No reviews yet.</p>{/if}
-  {#if partial && !reviewsFailed}<p class="warn">Some relays didn’t answer: there may be more.</p>{/if}
+  {#if partial}<p class="warn">Some relays didn’t answer: there may be more.</p>{/if}
   {#snippet one(pubkey: string, here: boolean, head: string, on: string, text: string)}
     {@const w = who(pubkey)}
     {#snippet inside()}

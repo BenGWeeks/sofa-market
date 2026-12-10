@@ -218,7 +218,7 @@ there. Down scrolls through them like any text.
 A shop's page has the same section, made from the reviews of its listings, each saying which listing
 it is about. Its score also sits beside the listing count. If "Try again" brings a different set of
 listings, their reviews are asked for again, and an answer about the old set is ignored. If it brings
-none, there is no score.
+none, there is no score; if it fails and the listings shown stay, so does their score.
 
 Everything in a review comes from a stranger, so:
 
@@ -232,8 +232,8 @@ Everything in a review comes from a stranger, so:
   shown, none dated more than a minute ahead. Each relay may send at most 300 events for a page's
   reviews (100 for comments), rejected ones counting too: past that, that relay alone is cut off.
   At most 1,500 (500) are read from all of them together. If the answer was cut short (a relay cut
-  off, that total reached, or no relay finishing), the section says "Some relays didn't answer: there
-  may be more." A slow relay left behind as usual doesn't count. A shop's
+  off, that total reached, or no relay finishing), for reviews or for comments, the section says
+  "Some relays didn't answer: there may be more." A slow relay left behind as usual doesn't count. A shop's
   reviews come from its first 60 listings, in one request.
 - **Pictures and names** come from reviewers' profiles, asked for by each page and kept nowhere:
   not on this TV, and not with shops' names. Pictures follow the same rules as shop pictures, and

@@ -185,4 +185,55 @@ describe('a budget, for strangers’ content', () => {
   it('is cut short when no relay finished, even if something came', async () => {
     expect(await read({ a: 'endless', b: 'silent' }, { perRelay: 3, total: 100 })).toMatchObject({ ids: ['a1'], complete: false });
   });
+
+  /** Each relay: when it starts, and what it sends (one call each), then whether it ends. */
+  type Step = { at: number; send: ((on: RelayLikeSub[1]) => void)[]; eose?: boolean };
+  type RelayLikeSub = Parameters<Awaited<ReturnType<Connect>>['subscribe']>;
+  const scripted = (plan: Record<string, Step>, closes: string[]): Connect => async (url) => ({
+    subscribe: (_f, on) => {
+      const p = plan[url]!;
+      setTimeout(() => { for (const s of p.send) s(on); if (p.eose !== false) on.oneose(); }, p.at);
+      return { close: () => { closes.push(url); } };
+    },
+  });
+  const deliver = (id: string) => (on: RelayLikeSub[1]) => on.onevent(ev(id));
+  const ask = async (plan: Record<string, Step>, budget: { perRelay: number; total: number }) => {
+    const closes: string[] = [];
+    let complete: boolean | undefined;
+    const r = makeQuery(scripted(plan, closes))(Object.keys(plan), { kinds: [1] }, { budget, onDone: (_a, _m, all) => { complete = all; } });
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS + 1);
+    return { ids: (await r).map((e) => e.id).sort(), complete, closes };
+  };
+
+  it('charges every delivery once, a duplicate the library didn’t spot by its id too', async () => {
+    // Allowed two; the same event delivered three times is three.
+    const got = await ask({ a: { at: 10, send: [deliver('1'), deliver('1'), deliver('1')] }, b: { at: 10, send: [deliver('2')] } }, { perRelay: 2, total: 100 });
+    expect(got.complete).toBe(false);
+    // One already found and spotted by its id costs one too: not once there and once again.
+    let spotted = 0;
+    const once = await ask({ a: { at: 10, send: [deliver('1'), (on) => { if (on.alreadyHaveEvent('1')) spotted++; }] } }, { perRelay: 2, total: 100 });
+    expect([spotted, once.complete]).toEqual([1, true]);
+  });
+
+  it('closes a relay it cut off once, and doesn’t take it for an answer: the others still get their time', async () => {
+    const flood = Array.from({ length: 5 }, (_, i) => deliver(`x${i}`));
+    const got = await ask({ a: { at: 10, send: flood, eose: false }, b: { at: 100, send: [deliver('b')] }, c: { at: 950, send: [deliver('c')] } }, { perRelay: 3, total: 100 });
+    expect(got.ids).toEqual(['b', 'c', 'x0', 'x1', 'x2']);
+    expect(got.closes.filter((u) => u === 'a')).toHaveLength(1);
+    expect(got.complete).toBe(false);
+  });
+
+  it('has no shared size ceiling: the event counts are the limit', async () => {
+    const big = (i: number) => (on: RelayLikeSub[1]) => on.onevent({ ...ev(`big${i}`), content: 'x'.repeat(250_000) });
+    const got = await ask({ a: { at: 10, send: Array.from({ length: 110 }, (_, i) => big(i)) } }, { perRelay: 300, total: 1500 }); // 27.5 MB
+    expect(got.ids).toHaveLength(110);
+    expect(got.complete).toBe(true);
+  });
+
+  it('with no relay to ask, is not a whole answer', async () => {
+    let complete: boolean | undefined;
+    await makeQuery(scripted({}, []))([], { kinds: [1] }, { budget: { perRelay: 3, total: 10 }, onDone: (_a, _m, all) => { complete = all; } });
+    expect(complete).toBe(false);
+  });
 });
+

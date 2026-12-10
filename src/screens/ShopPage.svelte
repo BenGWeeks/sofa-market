@@ -38,8 +38,9 @@
   let reviews = $state.raw<Review[] | null>(null), reviewsFailed = $state(false), reviewsPartial = $state(false), reviewsFor = '';
   const titles = $derived(new Map(live.products.map((p) => [p.address, p.title])));
   const rating = $derived(reviews?.length ? summarise(reviews) : null);
-  // null while the listings are still being read: what is shown stays until they have been.
-  const reviewed = $derived(!live.ended ? null : live.down ? [] : live.products.slice(0, MAX_REVIEWED).map((p) => p.address).sort());
+  // null while the listings are still being read: what is shown stays until they have been. (If a
+  // retry fails and the listings shown stay, so does their rating: they are the same set.)
+  const reviewed = $derived(!live.ended ? null : live.products.slice(0, MAX_REVIEWED).map((p) => p.address).sort());
   $effect(() => {
     const addresses = reviewed;
     if (!addresses) return;

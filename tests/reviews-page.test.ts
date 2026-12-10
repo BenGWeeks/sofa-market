@@ -140,6 +140,19 @@ describe('reviews on a product', () => {
     expect(section()!.textContent).toContain('Lovely glaze.');
   });
 
+  it('says there may be more comments even when the reviews couldn’t be read', async () => {
+    const events = [listing('vase'), signed(people[4]!, 1111, [['A', VASE], ['K', '30402']], 'Does it come in green?', NOW + 5)];
+    await start({ [PLEB]: relay(events) });
+    vi.spyOn(app.catalog, 'reviewsOf').mockRejectedValue(new Error('nobody answered'));
+    const real = app.catalog.commentsOn.bind(app.catalog);
+    vi.spyOn(app.catalog, 'commentsOn').mockImplementation(async (a) => ({ ...(await real(a)), partial: true }));
+    await open();
+    const text = section()!.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Reviews couldn’t be loaded right now.');
+    expect(text).toContain('Does it come in green?');
+    expect(section()!.querySelector('.warn')!.textContent).toBe('Some relays didn’t answer: there may be more.');
+  });
+
   it('says which of reviews and comments couldn’t be read, showing whatever could', async () => {
     const events = [listing('vase'), review(0, VASE, '1', 'Lovely glaze.'), signed(people[4]!, 1111, [['A', VASE], ['K', '30402']], 'Does it come in green?', NOW + 5)];
     const silentFor = (kind: number) => { const r = relay(events, (f) => (f.kinds?.includes(kind) ? 'silent' : 10)); return new Proxy({}, { get: () => r }) as Record<string, FakeRelay>; };
@@ -205,6 +218,29 @@ describe('reviews on a product', () => {
 });
 
 describe('a shop’s reviews', () => {
+  it('keeps its rating when Try again fails and the listings shown stay, never left looking', async () => {
+    let up = true, conduitUp = false;
+    const pleb = relay([listing('vase'), listing('jug'), review(0, VASE, '1', 'Lovely.')], (f) => (f.kinds?.includes(30402) && !up ? 'silent' : 10));
+    const conduit: FakeRelay = { events: [], after: ((f: Filter) => (f.kinds?.includes(30402) && !conduitUp ? 'silent' : 10)) as never };
+    await start({ [PLEB]: pleb, 'relay.conduit.market': conduit });
+    app.router.push({ name: 'shop', pubkey: SHOP });
+    for (let i = 0; i < 40 && !document.querySelector('[data-key="retry"]'); i++) await pass(250);
+    await pass(3000);
+    const chips = () => [...document.querySelectorAll('.shop .chip')].map((c) => c.textContent);
+    expect(chips()).toContain('Score 100% · 1 review');
+    const before = asked.filter((f) => f.kinds?.includes(31555)).length;
+    // Every relay that has listings is down now.
+    up = false;
+    const silent = relay([], (f) => (f.kinds?.includes(30402) ? 'silent' : 10));
+    setRelays(new Proxy({}, { get: (_t, host) => (host === PLEB ? pleb : silent) }) as Record<string, FakeRelay>);
+    document.querySelector<HTMLElement>('[data-key="retry"]')!.click();
+    await pass(20_000);
+    expect(document.querySelectorAll('.card').length).toBeGreaterThan(0); // still showing the two
+    expect(chips()).toContain('Score 100% · 1 review');
+    expect(section()!.textContent).not.toContain('Looking for reviews');
+    expect(asked.filter((f) => f.kinds?.includes(31555)).length).toBe(before); // the same set: not asked again
+  });
+
   it('has no rating once Try again finds no listings', async () => {
     let listed = true;
     const pleb = relay([listing('vase'), review(0, VASE, '1', 'Lovely.')], (f) => (f.kinds?.includes(30402) && !listed ? 'silent' : 10));

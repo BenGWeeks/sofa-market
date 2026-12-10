@@ -88,10 +88,11 @@ export function tidy(filter: Filter): Filter {
 
 export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone, budget } = {}) =>
   new Promise((resolve, reject) => {
-    if (!relays.length) { onDone?.([], [], true); resolve([]); return; }
+    // No relay to ask: with a budget (strangers' content) that is not a whole answer either.
+    if (!relays.length) { onDone?.([], [], !budget); resolve([]); return; }
     const filter = tidy(asked);
     const found = new Map<string, NostrEvent>();
-    const subs: { close(): void }[] = [];
+    const subs = new Set<{ close(): void }>();
     // Key relays that haven't sent everything (yet).
     const missing = new Set(key.filter((url) => relays.includes(url)));
     const keys = missing.size;
@@ -136,19 +137,33 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
       const within = (): boolean => {
         if (budget && ++received > budget.total) { cut = true; finish(); return false; }
         if (++sent <= perRelay) return true;
-        if (budget) cut = true;
-        if (!done) { end(true); sub?.close(); }
+        if (!done) {
+          if (budget) {
+            // Cut off: not an answer (so no grace for the others), just one relay fewer to wait for.
+            cut = true;
+            done = true;
+            ended++;
+            if (key.includes(url)) keysOpen--;
+            if (ended === relays.length) finish();
+          } else end(true);
+          // Closed here, once: finish() won't close it again.
+          if (sub) { subs.delete(sub); sub.close(); }
+        }
         return false;
       };
       connect(url, maxWaitMs).then((relay) => {
         if (over) return;
         sub = relay.subscribe([filter], {
           onevent: (ev) => {
-            if (over || done || found.has(ev.id) || !within()) return;
+            if (over || done) return;
+            // With a budget every delivery counts, once, duplicates too (the library doesn't always
+            // spot one by its id first); without, as it always was.
+            if (budget ? !within() || found.has(ev.id) : found.has(ev.id) || !within()) return;
             const size = sizeOf(ev);
             if (size === Infinity) return;
             chars += size;
-            if (chars > MAX_TOTAL_CHARS) { cut = true; finish(); return; }
+            // (With a budget, its event counts are the limit instead.)
+            if (!budget && chars > MAX_TOTAL_CHARS) { finish(); return; }
             found.set(ev.id, ev);
             onEvent?.(ev);
             if (enough?.(keysOpen)) grace ??= setTimeout(finish, GRACE_MS);
@@ -162,7 +177,7 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
           // With a budget, what the library turned away (wrong kind, bad signature) counts as well.
           ...(budget ? { oninvalidevent: () => { if (!over && !done) within(); } } : {}),
         });
-        if (over || done) sub.close(); else subs.push(sub);
+        if (over || done) sub.close(); else subs.add(sub);
       }).catch(() => end(false));
     }
   });
