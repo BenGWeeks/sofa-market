@@ -3,7 +3,12 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import { isPublicKey } from '../src/lib/nostr/keys';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
-import { BoundSigner, defaultSignerDeps, IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SWITCH_WAIT_MS, SignerInputError, cleanSession, connectBunker, isSavedSession, looksLikePrivateKey, needsCleaning, resumeSession, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
+import { BoundSigner, defaultSignerDeps, IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SWITCH_WAIT_MS, SignerInputError, cleanSession, isSavedSession, looksLikePrivateKey, needsCleaning, resumeSession, sameRelays, type SignerDeps } from '../src/lib/nostr/signer';
+import { parseRelays } from '../src/lib/nostr/relays';
+
+/** Developer pairing, signer kept: what the ordering-on dialog does. (There is no helper for this in the app, so nothing can reach it without saying which sign-in it is.) */
+const connectBunker = async (input: string, d: SignerDeps) => { const a = PairingAttempt.bunker(input, false, d); const { saved } = await a.result; return { signer: a.keep(), saved }; };
+const startPairing = (options: { relays: string[] }, d: SignerDeps) => { const a = PairingAttempt.qr({ ...options, identityOnly: false }, d); return { uri: a.uri, session: a.result.then(({ saved }) => ({ signer: a.keep(), saved })), cancel: () => a.cancel() }; };
 import { discoverSigner } from '../src/lib/nostr/discover';
 import { signAs } from '../src/lib/nostr/giftwrap';
 import { BunkerSigner } from 'nostr-tools/nip46';
@@ -296,6 +301,21 @@ describe('what pairing asks for, and where the phone is found afterwards', () =>
     } finally { vi.useRealTimers(); }
   });
 
+  it('a relay is read whole: a query keeps its slash, and a comma inside one URL doesn’t make it two', async () => {
+    vi.useFakeTimers();
+    try {
+      const q = handoff(['wss://relay.example/?channel=orders/']), a = PairingAttempt.qr({ relays: QR, identityOnly: false }, q.d);
+      expect([await settled(a), q.links.at(-1)!.relays]).toEqual([['wss://relay.example/?channel=orders/'], ['wss://relay.example/?channel=orders/']]);
+      // Two QR relays, and the phone names one URL that, joined with commas, reads the same: it is a move.
+      const two = ['wss://a.example/path', 'wss://b.example'], one = ['wss://a.example/path,wss://b.example'];
+      expect(sameRelays(one, two)).toBe(false);
+      expect(sameRelays(['wss://b.example', 'wss://a.example/path'], two)).toBe(true);
+      const c = handoff(one), b = PairingAttempt.qr({ relays: two, identityOnly: false }, c.d);
+      expect([await settled(b), c.links.map((l) => l.relays)]).toEqual([one, [two, one]]);
+      expect(c.links[0]!.closed).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('an answer after the second counts for nothing, then or ever; the key-only sign-in never asks', async () => {
     vi.useFakeTimers();
     try {
@@ -315,5 +335,20 @@ describe('what pairing asks for, and where the phone is found afterwards', () =>
     const seven = ['content', 'created_at', 'id', 'kind', 'pubkey', 'sig', 'tags'];
     expect(Object.keys(await signAs(chatty, note, user)).sort()).toEqual(seven);
     expect(Object.keys(await new BoundSigner(chatty, user, { destroy: () => {} }, false).signEvent(note)).sort()).toEqual(seven);
+  });
+});
+
+describe('reading a relay list (settings, shop hints, inbox lists, the phone’s answer)', () => {
+  it('keeps wss:// only, without credentials, once each, at most as many as asked', () => {
+    expect(parseRelays('wss://a.example, ws://plain.example, wss://u:p@creds.example, https://web.example, junk, wss://a.example/')).toEqual(['wss://a.example']);
+    expect(parseRelays(Array.from({ length: 9 }, (_, i) => `wss://r${i}.example`)).length).toBe(8);
+    expect(parseRelays(['wss://a.example', 'wss://b.example'], 1)).toEqual(['wss://a.example']);
+  });
+
+  it('takes a trailing slash off the path only: a query or fragment is left exactly as it was', () => {
+    expect(parseRelays(['wss://relay.example/', 'wss://Relay.Example:443/inbox/', 'wss://relay.example/inbox'])).toEqual(['wss://relay.example', 'wss://relay.example/inbox']);
+    expect(parseRelays(['wss://relay.example/?channel=orders/'])).toEqual(['wss://relay.example/?channel=orders/']);
+    expect(parseRelays(['wss://relay.example?channel=orders/'])).toEqual(['wss://relay.example/?channel=orders/']); // the same relay, spelled the same
+    expect(parseRelays(['wss://relay.example/inbox/?a=b/#c/'])).toEqual(['wss://relay.example/inbox?a=b/#c/']);
   });
 });

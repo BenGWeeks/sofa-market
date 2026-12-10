@@ -122,7 +122,7 @@
     <div class="stack">
       <p class:muted={!failed}>{status}</p>
       {#if ORDERING}
-        <p class="muted small">Your key stays on your phone. Sofa Market asks it to lock your order messages so only the shop can read them, and your saved addresses so only you can, to open the shop’s answers, and to log in to your own inbox relays when they ask. It doesn’t ask to sign anything public.</p>
+        <p class="muted small">Your key stays on your phone. Sofa Market asks it to lock your order messages so only the shop (and your own copy) can read them, and your saved addresses so only you can, to open the shop’s answers, and to log in to your own inbox relays when they ask. It doesn’t ask to sign anything public.</p>
       {:else}
         <p class="muted small">Sign in with your phone to show your name and picture. The TV never signs or posts anything.</p>
       {/if}

@@ -1,8 +1,9 @@
 /**
  * Signing only through a NIP-46 remote signer (a "bunker", e.g. Amber on a phone): the user's
  * key never reaches this app. Two ways to pair:
- *   - show a nostrconnect:// QR code for the signer app to scan (`startPairing`);
- *   - accept a bunker:// string from the signer (`connectBunker`).
+ *   - show a nostrconnect:// QR code for the signer app to scan (`PairingAttempt.qr`);
+ *   - accept a bunker:// string from the signer (`PairingAttempt.bunker`).
+ * Either way the caller says whether this is the key-only sign-in; nothing here assumes developer permissions.
  * What is kept afterwards is only this app's own throwaway client key and the bunker's address
  * (relays + its public key), so the session survives a restart. Nothing here accepts, stores or
  * uses an nsec: anything that looks like one is refused.
@@ -67,6 +68,12 @@ export const SWITCH_WAIT_MS = 1000;
  * here (wss:// only, no credentials, at most 8). Late, refused, or nothing usable: none. An answer after the
  * wait counts for nothing, ever.
  */
+/** The same relays, in any order: compared one by one, as a URL may itself hold a comma. */
+export function sameRelays(a: string[], b: string[]): boolean {
+  const x = [...a].sort(), y = [...b].sort();
+  return x.length === y.length && x.every((u, i) => u === y[i]);
+}
+
 export async function preferredRelays(send: (method: string, params: string[]) => Promise<string>): Promise<string[]> {
   let wait: ReturnType<typeof setTimeout> | undefined;
   const answer = await Promise.race([
@@ -127,14 +134,6 @@ export const defaultSignerDeps: SignerDeps = {
   },
   parseBunkerInput,
 };
-
-export interface Pairing {
-  /** Show this as a QR code. */
-  uri: string;
-  /** Resolves once the signer app has accepted. */
-  session: Promise<{ signer: RemoteSigner; saved: SavedSession }>;
-  cancel(): void;
-}
 
 export interface PairingOptions {
   relays: string[];
@@ -207,7 +206,7 @@ export class PairingAttempt {
       if (!options.identityOnly && signer.sendRequest) {
         const named = await preferredRelays(signer.sendRequest.bind(signer));
         self.#check();
-        if (named.length && [...named].sort().join() !== [...relays].sort().join()) {
+        if (named.length && !sameRelays(named, relays)) {
           const before = signer;
           self.#signer = null;
           try { await before.close?.(); } catch { /* closed anyway */ }
@@ -313,19 +312,6 @@ export class PairingAttempt {
     this.#kept = true;
     return new BoundSigner(this.#signer, this.#pubkey, this.#pool, false);
   }
-}
-
-/** Ordering on: pair by QR, keeping the signer. */
-export function startPairing(options: PairingOptions, deps: SignerDeps = defaultSignerDeps): Pairing {
-  const attempt = PairingAttempt.qr({ ...options, identityOnly: false }, deps);
-  return { uri: attempt.uri, session: attempt.result.then(({ saved }) => ({ signer: attempt.keep(), saved })), cancel: () => attempt.cancel() };
-}
-
-/** Pair with a pasted bunker:// URI, keeping the signer. Anything else (above all an nsec) is refused. */
-export async function connectBunker(input: string, deps: SignerDeps = defaultSignerDeps): Promise<{ signer: RemoteSigner; saved: SavedSession }> {
-  const attempt = PairingAttempt.bunker(input, false, deps);
-  const { saved } = await attempt.result;
-  return { signer: attempt.keep(), saved };
 }
 
 /**

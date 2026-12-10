@@ -38,7 +38,7 @@ export const publishToRelays: Publish = async (relays, event) => {
   return { ok, failed: results.length - ok };
 };
 
-/** wss:// only, no credentials, de-duplicated, capped. */
+/** wss:// only, no credentials, de-duplicated, capped. A trailing slash comes off the path only, never the query. */
 export function parseRelays(value: string | string[], max = 8): string[] {
   const parts = Array.isArray(value) ? value : value.split(',');
   const out: string[] = [];
@@ -46,7 +46,9 @@ export function parseRelays(value: string | string[], max = 8): string[] {
     try {
       const url = new URL(part.trim());
       if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password) continue;
-      const href = url.href.replace(/\/$/, '');
+      // Only the path loses a trailing slash; a bare root before a query or fragment stays, so neither changes.
+      const path = url.pathname === '/' && (url.search || url.hash) ? '/' : url.pathname.replace(/\/$/, '');
+      const href = `${url.protocol}//${url.host}${path}${url.search}${url.hash}`;
       if (!out.includes(href)) out.push(href);
     } catch { /* not a URL */ }
     if (out.length >= max) break;
