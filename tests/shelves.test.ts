@@ -210,6 +210,22 @@ describe('who delivers here', () => {
     expect([fits(r('yes', 'no'), f(true, false)), fits(r('yes', 'no'), f(true, true)), fits(r('yes', 'yes'), f(true, true)), fits(r('digital', 'unknown'), f(true, true)), fits(r('no', 'yes'), f(false, true))]).toEqual(['yes', 'no', 'yes', 'unsaid', 'yes']);
   });
 
+  it('keeps a shop’s place from its own words when another shop’s option changes; forgets only what rested on a changed option', () => {
+    const d = new Delivery('GB'), vase = item(1, 7, { where: 'Bristol' }), mug = item(2, 7), other = option({ coord: `30406:${shop(9)}:us`, pubkey: shop(9), countries: ['US'] });
+    expect(d.of(vase).from).toBe('yes');
+    expect(d.of(mug).from).toBe('yes'); // the same shop
+    d.learn([other]);
+    d.learn([{ ...other, title: 'Changed' }]);
+    expect(d.pick([mug], { to: false, from: true, unsaid: false }).shown).toEqual([mug]);
+    // A place that came only from an option goes when that option changes, until a listing says it again.
+    const sent = option({ coord: `30406:${shop(8)}:s`, pubkey: shop(8), from: 'GB', countries: ['GBR'] }), cup = item(3, 8, uses(sent)), bowl = item(4, 8);
+    d.learn([sent]);
+    expect([d.of(cup).from, d.of(bowl).from]).toEqual(['yes', 'yes']);
+    d.learn([{ ...sent, from: 'FR' }]);
+    expect(d.of(bowl).from).toBe('unknown');
+    expect(d.of(vase).from).toBe('yes');
+  });
+
   it('leaves out, counts, and on request includes and labels those that don’t say', () => {
     const d = new Delivery('GB'), uk = option(); d.learn([uk]);
     const list = [item(1, 1, uses(uk)), item(2, 2), item(3, 3, { format: 'digital', formatStated: true }), item(4, 4, { where: 'Leeds' }), item(5, 4)];

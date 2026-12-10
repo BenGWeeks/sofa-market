@@ -52,18 +52,22 @@ export function label(r: Reach, f: Filters, country: string): string {
  */
 export class Delivery {
   #options = new Bounded<string, ShippingOption>(3000);
-  #shops = new Bounded<string, { yes: boolean; no: boolean }>(3000);
+  /** Each shop's place, as each of its listings says it, and the options that rested on, if any. */
+  #shops = new Bounded<string, Map<string, { yes: boolean; rests: readonly string[] }>>(3000);
   #known = new WeakMap<Product, Reach>();
   #old = new Set<string>();
   constructor(public country: string) {}
 
   learn(options: readonly ShippingOption[], old = false): void {
+    const changed: string[] = [];
     for (const o of options) {
       if (old && this.fresh(o.coord)) continue;
+      const had = this.#options.get(o.coord), was = this.#old.has(o.coord);
       this.#options.set(o.coord, o);
       if (old) this.#old.add(o.coord); else this.#old.delete(o.coord);
+      if (!had || was !== old || JSON.stringify(had) !== JSON.stringify(o)) changed.push(o.coord);
     }
-    this.#forget();
+    if (changed.length) this.#forget(changed);
   }
   move(country: string): void {
     this.country = country;
@@ -75,13 +79,17 @@ export class Delivery {
   }
   /** A complete answer had none of these: what was remembered of them goes. True if anything did. */
   drop(coords: readonly string[]): boolean {
-    let changed = false;
-    for (const c of coords) if (this.#old.has(c)) { this.#options.delete(c); this.#old.delete(c); changed = true; }
-    if (changed) this.#forget();
-    return changed;
+    const gone = coords.filter((c) => this.#old.has(c));
+    for (const c of gone) { this.#options.delete(c); this.#old.delete(c); }
+    if (gone.length) this.#forget(gone);
+    return gone.length > 0;
   }
-  /** What was worked out from the options: a shop's place, too, may have rested on one that has gone. */
-  #forget(): void { this.#known = new WeakMap(); this.#shops = new Bounded(3000); }
+  /** What was worked out from these options, a shop's place included; what its listings say themselves stays. */
+  #forget(coords: readonly string[]): void {
+    this.#known = new WeakMap();
+    const changed = new Set(coords);
+    for (const [, said] of this.#shops.entries()) for (const [address, s] of said) if (s.rests.some((c) => changed.has(c))) said.delete(address);
+  }
   /** Only an option a relay has sent this time is evidence; one remembered from another day isn't, yet. */
   #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.get(coord); }
   fresh(coord: string): boolean { return this.#options.has(coord) && !this.#old.has(coord); }
@@ -98,20 +106,26 @@ export class Delivery {
   #own(p: Product): Reach {
     let r = this.#known.get(p);
     if (!r) {
-      r = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o), this.country);
+      const options = p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o);
+      r = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, options, this.country);
       this.#known.set(p, r);
+      const said = this.#shops.get(p.pubkey) ?? new Map<string, { yes: boolean; rests: readonly string[] }>();
+      said.delete(p.address);
       if (r.from !== 'unknown') {
-        const s = this.#shops.get(p.pubkey) ?? { yes: false, no: false };
-        this.#shops.set(p.pubkey, { yes: s.yes || r.from === 'yes', no: s.no || r.from === 'no' });
+        // Did its options settle it, or its own words?
+        const rests = options.length && reach(p, [], this.country).from !== r.from ? options.map((o) => o.coord) : [];
+        said.set(p.address, { yes: r.from === 'yes', rests });
+        if (said.size > 50) said.delete(said.keys().next().value!);
       }
+      if (said.size) this.#shops.set(p.pubkey, said);
     }
     return r;
   }
   of(p: Product): Reach {
     const r = this.#own(p);
     if (r.from !== 'unknown' || p.shelved) return r;
-    const s = this.#shops.get(p.pubkey);
-    return s && s.yes !== s.no ? { ...r, from: s.yes ? 'yes' : 'no' } : r;
+    const said = [...(this.#shops.get(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.yes), no = said.some((s) => !s.yes);
+    return yes !== no ? { ...r, from: yes ? 'yes' : 'no' } : r;
   }
 
   /** The listings that fit, in the same order, and how many were left out only because they don't say. */
