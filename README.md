@@ -112,32 +112,33 @@ The numbers that say how alike is alike enough (`SCALE` in `src/lib/suggest/rank
 Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** and
 **Shop in the UK**. Change the country in Settings, or its starting value with `VITE_COUNTRY`.
 
-"Delivers to UK" is a promise to you on the shop's behalf, so it is strict. **Most listings don't say**, and that is
-never counted as a yes. "Include shops that don't say" adds them, and each says "Delivery not stated".
-There is no distance filter, because shops don't publish where exactly they are. The product page
-shows what delivery costs, and "Collect in person" with the town, when the shop gives them.
+"Delivers to UK" is a promise to you on the shop's behalf, so it comes only from what a shop has filled
+in, never from what it writes. **Most listings don't say**, and that is never counted as a yes. "Include
+shops that don't say" adds them, and each says "Delivery not stated". There is no distance filter,
+because shops don't publish where exactly they are. The product page shows the listing's own words
+about delivery for you to read, what delivery costs, and "Collect in person" with the town, when the
+shop gives them.
 
-The rule (`src/lib/market/places.ts` and `wording.ts`, with the wordings in `tests/wording.test.ts`):
+The rule (`src/lib/market/places.ts`, with tests in `tests/wording.test.ts`):
 
-- **Yes** only from a shipping option whose list of countries includes the UK, a download, or a sentence
-  that says it delivers to the UK by name and has no word that denies, stops, limits, delays or conditions
-  it: no "not", "only", "except", "mainland", "temporarily", "if", "but", "soon", in any of the six languages.
-  "Free UK delivery" is a yes; "UK delivery is £4, no returns" and "UK delivery is temporarily free" aren't.
-- **No** from options that all list countries and leave out the UK, an option called something like
-  "No UK delivery", or a sentence saying delivery to the UK is refused, stopped, excluded or ended
-  ("Shipping to the UK is on hold", "Ships worldwide except the UK", "Versand nach Großbritannien
-  eingestellt"), wherever it is in the description.
-- **Doesn't say:** everything else. "Ships worldwide" and an option called "Worldwide" or "International"
-  don't name the UK. An option listing the UK beside words that say no isn't clear either.
-- **Shop in the UK** needs words about where the shop is, or sends from. "Based in Paris; UK shipping
-  available" is a shop in France, and "UK customers" or "Prices for UK" say nothing about where it is. One
-  listing that says where its shop is speaks for the shop's other listings, too.
+- **Yes:** a shipping option whose list of countries includes the UK, or a download.
+- **No:** the listing's options are all known, all list countries, and none of them is the UK. An option
+  to collect in person delivers nowhere.
+- **Doesn't say:** everything else: no options, an option without countries (such as "Worldwide"), an
+  option that can't be found, or one whose name says otherwise than its countries ("No UK delivery",
+  listing the UK). What the description says, either way, doesn't count.
+- **Shop in the UK** comes from the country an option is sent from, then the shop's own words about where
+  it is (`wording.ts`). "Based in Paris; UK shipping available" is a shop in France, and "UK customers" or
+  "Prices for UK" say nothing about where it is. One listing that says where its shop is speaks for the
+  shop's other listings, too.
+- **Asking relays** for the shops that deliver here, the list of shops goes in the order of their keys,
+  never in an order that what you looked at could change.
 
 A listing that turns out not to fit, whenever its delivery options arrive, leaves the list, unless it has
 the focus: then it stays and its label says why. Only what relays have sent on this visit counts: a listing
 or option kept from an earlier day says nothing, for either filter, until it is sent again, and one that
-every relay now answers without has been retired. When an option changes, only what rested on it is
-worked out again.
+every relay now answers without has been retired. When an option changes, the listings that have it
+are judged again, and the shop's place with them, whether they are on screen or not.
 
 ## Favourite shops: only on this TV
 

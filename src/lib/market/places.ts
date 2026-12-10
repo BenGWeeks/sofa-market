@@ -6,7 +6,7 @@
  */
 
 import type { Product, ShippingOption } from './model';
-import { fetched, placesIn, tells } from './wording';
+import { placesIn } from './wording';
 
 /** alpha-2 alpha-3 pairs: every country seen on real listings, and their neighbours. */
 const CODES = 'AD AND AE ARE AL ALB AM ARM AR ARG AT AUT AU AUS BA BIH BE BEL BG BGR BR BRA CA CAN CH CHE CL CHL CN CHN CO COL CR CRI CY CYP CZ CZE DE DEU DK DNK EC ECU EE EST EG EGY ES ESP FI FIN FR FRA GB GBR GE GEO GH GHA GR GRC GT GTM HK HKG HN HND HR HRV HU HUN ID IDN IE IRL IL ISR IN IND IS ISL IT ITA JP JPN KE KEN KR KOR LI LIE LT LTU LU LUX LV LVA MA MAR MC MCO MD MDA ME MNE MK MKD MT MLT MW MWI MX MEX MY MYS NA NAM NG NGA NI NIC NL NLD NO NOR NZ NZL PA PAN PE PER PH PHL PK PAK PL POL PT PRT PY PRY RO ROU RS SRB RU RUS SE SWE SG SGP SI SVN SK SVK SV SLV TH THA TR TUR TW TWN UA UKR US USA UY URY VE VEN VN VNM ZA ZAF'.split(' ');
@@ -99,10 +99,10 @@ export function namesCountry(text: string, country: string): boolean {
     && parts.every((p) => towns.includes(p) || shared.includes(p) || narrower(p));
 }
 
-/** Does this text say that it delivers there? `about`: it is the name of a way of delivering. */
-export const deliversTo = (text: string, country: string, about = false): 'yes' | 'no' | 'unknown' => tells(text, {
-  mine: namesOf(country), other: (w) => ALL.some((c) => c !== country && namesOf(c).some((n) => n !== 'us' && has(w, n))),
-}, about);
+/** An option's name that says it is collected, or doesn't deliver: "Local pickup", "No UK delivery". */
+const COLLECTED = /\b(?:pick ?up|collect(?:ion)?|in person|meet ?up|ritiro|a mano|recogida|retiro|retirada|recolha|retrait|main propre|abhol\w*)\b/;
+const PARCEL_SHOP = /\b(?:point|locker|shop|punto|ponto|relais|paketshop|packstation)\b/;
+const NOT = /\b(?:no|not|non|none|kein\w*|nicht|sin|sem|sans|senza|except\w*|exclud\w*|excepto|exceto|sauf|tranne|ausser|ausgenommen)\b/;
 
 /** Does it name some other place we know? ("Danville, IN", "Trieste, Italia".) */
 const namesElsewhere = (text: string, country: string): boolean => {
@@ -123,28 +123,27 @@ export interface Reach {
   collect: string[];
 }
 
-/** What a listing says about delivery to, and being in, a country. `options`: its shipping options that we know. */
-export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 'where' | 'handover' | 'summary' | 'description'>, options: readonly ShippingOption[], country: string): Reach {
+/**
+ * What a listing says about delivery to, and being in, a country. `options`: its shipping options
+ * that we know. Delivery comes only from those (and a download needs none): what a listing writes
+ * about it shows on its page, for the viewer to read, but never decides.
+ */
+export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 'where' | 'handover'>, options: readonly ShippingOption[], country: string): Reach {
   const codes = (o: ShippingOption) => o.countries.map((c) => countryCode(c));
-  const pickup = (o: ShippingOption) => o.service === 'pickup' || fetched(o.title);
+  const title = (o: ShippingOption) => words(o.title);
+  const pickup = (o: ShippingOption) => o.service === 'pickup' || (COLLECTED.test(title(o)) && !PARCEL_SHOP.test(title(o)));
   const posted = options.filter((o) => !pickup(o)), collected = options.filter(pickup);
-  // Only an option made for it, with the country in its list, says yes by itself. A name such as
-  // "Worldwide" doesn't, though one such as "No UK delivery" says no.
-  const tagged = posted.filter((o) => o.countries.length);
-  const by = posted.filter((o) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital')).sort((a, b) => a.price.amount - b.price.amount);
-  const named = posted.some((o) => !o.countries.length && deliversTo(o.title, country, true) === 'no') ? 'no' : 'unknown';
-  // The shop's own words: in the listing's delivery field, and in its text. A "no" in either wins.
-  const said = [deliversTo(p.handover ?? '', country, true), deliversTo(`${p.summary}\n${p.description}`, country), named];
-  const text = said.includes('no') ? 'no' : said.includes('yes') ? 'yes' : 'unknown';
+  const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital');
+  // Its name says otherwise than its countries: "No UK delivery" for the UK, "UK Standard" without it.
+  const named = (o: ShippingOption) => namesOf(country).some((n) => has(title(o), n));
+  const torn = (o: ShippingOption) => o.countries.length > 0 && (covers(o) ? NOT.test(title(o)) : named(o) && !NOT.test(title(o)));
+  const by = posted.filter(covers).sort((a, b) => a.price.amount - b.price.amount);
   const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(p.handover ?? '') ? 'digital'
-    // An option for the country, and words that say no: it isn't clear.
-    : by.length ? (text === 'no' ? 'unknown' : 'yes')
-      // All its options are known and listed by country, and none comes here.
-      : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
-        : text === 'no' ? 'no'
-          // Its words say yes, and no option of the shop's says otherwise, or might.
-          : text === 'yes' && p.shipping.length === options.length && !tagged.length && !collected.length ? 'yes'
-            : 'unknown';
+    : posted.some(torn) ? 'unknown'
+      : by.length ? 'yes'
+        // All its options are known and listed by country, and none comes here.
+        : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
+          : 'unknown';
 
   // What an option says in a field made for it comes first, then the shop's own words for where it is.
   const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);

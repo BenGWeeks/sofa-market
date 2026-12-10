@@ -98,7 +98,7 @@ export class Delivery {
     const out = new Set<string>();
     for (const [, o] of this.#options.entries()) {
       if (this.#old.has(o.coord)) continue;
-      const r = reach({ format: 'physical', formatStated: true, shipping: [], summary: '', description: '' }, [o], this.country);
+      const r = reach({ format: 'physical', formatStated: true, shipping: [] }, [o], this.country);
       if (r.to === 'yes' || r.from === 'yes') out.add(o.pubkey);
     }
     return [...out];

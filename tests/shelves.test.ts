@@ -306,13 +306,13 @@ describe('who delivers here', () => {
 describe('what is kept for the next visit', () => {
   const now = 1_765_000_000_000;
   it('says nothing about delivery until a relay has sent the listing again', () => {
-    const o = option({ coord: `30406:${MERCHANT}:post`, title: 'Worldwide', countries: [] });
-    const live = item(1, 1, { ...uses(o), summary: 'Ships worldwide', description: 'Shipping to the UK is on hold.', where: 'Ely, UK' });
+    const o = option({ coord: `30406:${MERCHANT}:post` });
+    const live = item(1, 1, { ...uses(o), where: 'Ely, UK' });
     const back = unpack(JSON.parse(pack([live], [o], now)), now + 1000);
     const d = new Delivery('GB');
     d.learn([o]);
-    expect(d.of(live)).toMatchObject({ to: 'no', from: 'yes' });
-    // Its description wasn't kept: it may have said no. So neither filter counts it, and no badge says so.
+    expect(d.of(live)).toMatchObject({ to: 'yes', from: 'yes' });
+    // What was kept may be out of date. So neither filter counts it, and no badge says so.
     expect(back.products[0]!.shelved).toBe(true);
     expect(d.of(back.products[0]!)).toMatchObject({ to: 'unknown', from: 'unknown' });
     expect(d.pick(back.products, { to: true, from: false, unsaid: false }).shown).toEqual([]);
