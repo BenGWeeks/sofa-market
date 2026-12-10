@@ -68,18 +68,18 @@ describe('delivers to the UK: only what its shipping options say', () => {
     expect(reach({ format: 'digital', formatStated: true, shipping: [] }, [], 'GB').to).toBe('digital');
   });
 
-  it('a name that says otherwise than its countries leaves it unclear', () => {
-    expect(says('', [option({ title: 'No UK delivery', countries: ['GB'] })]).to).toBe('unknown');
-    expect(says('', [option({ title: 'Worldwide except the UK', countries: ['GB', 'FR'] })]).to).toBe('unknown');
-    expect(says('', [option({ title: 'UK Standard', countries: ['FR'] })]).to).toBe('unknown');
-    expect(says('', [option({ title: 'Royal Mail, UK', countries: ['GB'] })]).to).toBe('yes');
+  it('an option’s name never decides, whatever it says: only its countries and its service', () => {
+    for (const title of ['No UK delivery', 'USA only', 'UK delivery suspended', 'Collect from our shop only', 'UK post – no tracking', 'Worldwide except the UK', 'Local pickup, Bristol']) {
+      expect(says('', [option({ title, countries: ['GB'] })]).to, title).toBe('yes');
+      expect(says('', [option({ title })]).to, title).toBe('unknown');
+    }
+    expect(says('', [option({ title: 'UK Standard', countries: ['FR'] })]).to).toBe('no');
   });
 
-  it('collecting isn’t delivery, even in the country', () => {
-    const pickup = option({ d: 'p', title: 'Collection', service: 'pickup', countries: ['GB'], place: 'Leeds, UK' });
+  it('collecting isn’t delivery, even in the country: the option’s service says so', () => {
+    const pickup = option({ d: 'p', title: 'Royal Mail', service: 'pickup', countries: ['GB'], place: 'Leeds, UK' });
     expect(says('', [pickup])).toMatchObject({ to: 'no', from: 'yes', collect: ['Leeds, UK'] });
-    expect(says('', [option({ title: 'Local pickup, Bristol', countries: ['GB'] })]).to).toBe('no');
-    expect(says('', [option({ title: 'UK parcel shop pickup point', countries: ['GB'] })]).to).toBe('yes');
+    expect(says('', [pickup, option({ countries: ['GB'] })]).to).toBe('yes');
   });
 });
 

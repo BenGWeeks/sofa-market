@@ -99,11 +99,6 @@ export function namesCountry(text: string, country: string): boolean {
     && parts.every((p) => towns.includes(p) || shared.includes(p) || narrower(p));
 }
 
-/** An option's name that says it is collected, or doesn't deliver: "Local pickup", "No UK delivery". */
-const COLLECTED = /\b(?:pick ?up|collect(?:ion)?|in person|meet ?up|ritiro|a mano|recogida|retiro|retirada|recolha|retrait|main propre|abhol\w*)\b/;
-const PARCEL_SHOP = /\b(?:point|locker|shop|punto|ponto|relais|paketshop|packstation)\b/;
-const NOT = /\b(?:no|not|non|none|kein\w*|nicht|sin|sem|sans|senza|except\w*|exclud\w*|excepto|exceto|sauf|tranne|ausser|ausgenommen)\b/;
-
 /** Does it name some other place we know? ("Danville, IN", "Trieste, Italia".) */
 const namesElsewhere = (text: string, country: string): boolean => {
   const w = words(text.slice(0, 200)), whole = countryCode(text);
@@ -125,25 +120,21 @@ export interface Reach {
 
 /**
  * What a listing says about delivery to, and being in, a country. `options`: its shipping options
- * that we know. Delivery comes only from those (and a download needs none): what a listing writes
- * about it shows on its page, for the viewer to read, but never decides.
+ * that we know. Delivery comes only from their countries and service (and a download needs none),
+ * never their names: a name that says otherwise is the shop's mistake. What a listing writes about
+ * delivery shows on its page, for the viewer to read, but never decides.
  */
 export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 'where' | 'handover'>, options: readonly ShippingOption[], country: string): Reach {
   const codes = (o: ShippingOption) => o.countries.map((c) => countryCode(c));
-  const title = (o: ShippingOption) => words(o.title);
-  const pickup = (o: ShippingOption) => o.service === 'pickup' || (COLLECTED.test(title(o)) && !PARCEL_SHOP.test(title(o)));
+  const pickup = (o: ShippingOption) => o.service === 'pickup';
   const posted = options.filter((o) => !pickup(o)), collected = options.filter(pickup);
   const covers = (o: ShippingOption) => (o.countries.length ? codes(o).includes(country) : o.service === 'digital');
-  // Its name says otherwise than its countries: "No UK delivery" for the UK, "UK Standard" without it.
-  const named = (o: ShippingOption) => namesOf(country).some((n) => has(title(o), n));
-  const torn = (o: ShippingOption) => o.countries.length > 0 && (covers(o) ? NOT.test(title(o)) : named(o) && !NOT.test(title(o)));
   const by = posted.filter(covers).sort((a, b) => a.price.amount - b.price.amount);
   const to = (p.format === 'digital' && p.formatStated) || /(^|\/ )digital\b/.test(p.handover ?? '') ? 'digital'
-    : posted.some(torn) ? 'unknown'
-      : by.length ? 'yes'
-        // All its options are known and listed by country, and none comes here.
-        : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
-          : 'unknown';
+    : by.length ? 'yes'
+      // All its options are known and listed by country, and none comes here.
+      : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
+        : 'unknown';
 
   // What an option says in a field made for it comes first, then the shop's own words for where it is.
   const sentFrom = options.map((o) => o.from ?? '').filter(Boolean);
