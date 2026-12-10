@@ -23,6 +23,7 @@ jobs:
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VER}/gitleaks_${VER}_linux_x64.tar.gz" -o gl.tar.gz
           echo "${SHA256}  gl.tar.gz" | sha256sum -c -
           tar -xzf gl.tar.gz gitleaks
-          # Scans every commit. .gitleaks.toml (the default rules plus one narrow allowlist) is
-          # read from the repository root.
-          ./gitleaks git . --no-banner --redact --exit-code 1
+          # Scans every commit on every fetched branch, merges included (against their first
+          # parent). .gitleaks.toml (the default rules plus one narrow allowlist) is read from the
+          # repository root.
+          ./gitleaks git . --no-banner --redact --exit-code 1 --log-opts='--full-history --all --diff-merges=first-parent'
