@@ -25,9 +25,11 @@ export const localShelfStore = (key = 'sofa-market:last-visit'): ShelfStore => (
 /** Its description goes, but not what that said about it: see ./unfit. */
 const trimmed = (p: Product): Product => ({ ...p, ...(sensitive(p) ? { delicate: true } : {}), summary: p.summary.slice(0, 160), description: '', images: p.images.slice(0, 1), specs: [], tags: p.tags.slice(0, 12), shipping: p.shipping.slice(0, 8) });
 
+/** 2: the earlier one put what was looked at first, so it is thrown away unread. */
+const SHELF_VERSION = 2;
 export function pack(products: readonly Product[], options: readonly ShippingOption[], now = Date.now()): string {
   const kept = products.slice(0, MAX_SAVED).map(trimmed), used = new Set(kept.flatMap((p) => p.shipping.map((s) => s.coord)));
-  return JSON.stringify({ v: 1, at: now, products: kept, options: options.filter((o) => used.has(o.coord)).slice(0, MAX_SAVED_OPTIONS) });
+  return JSON.stringify({ v: SHELF_VERSION, at: now, products: kept, options: options.filter((o) => used.has(o.coord)).slice(0, MAX_SAVED_OPTIONS) });
 }
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -59,7 +61,7 @@ function option(v: unknown): ShippingOption | null {
 /** Whatever is in storage, read as if a stranger had written it. */
 export function unpack(stored: unknown, now = Date.now()): Shelves {
   const s = stored as { v?: unknown; at?: unknown; products?: unknown; options?: unknown } | null, age = now - num(s?.at, -Infinity);
-  if (s?.v !== 1 || !(age >= 0 && age < MAX_AGE_MS)) return { products: [], options: [] };
+  if (s?.v !== SHELF_VERSION || !(age >= 0 && age < MAX_AGE_MS)) return { products: [], options: [] };
   return {
     products: list(s.products).slice(0, MAX_SAVED).map((p) => product(p, now)).filter((p): p is Product => !!p),
     options: list(s.options).slice(0, MAX_SAVED_OPTIONS).map(option).filter((o): o is ShippingOption => !!o),

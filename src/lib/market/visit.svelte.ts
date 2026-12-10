@@ -19,7 +19,7 @@
 import { Bounded } from '../bounded';
 import { extend, listed, merged, type Catalog, type Listings } from './catalog';
 import { CATEGORIES, categoryLabel, categoryOf, homeworthy, tagsFor, type CategoryId } from './curate';
-import { unsuitableShops } from './unfit';
+import { notForHome, unsuitableShops } from './unfit';
 import type { Place } from './place.svelte';
 import type { Product } from './model';
 import { toSats, type Rates } from './price';
@@ -38,8 +38,6 @@ const ROW_READ = 60;
 const REST_AFTER_MS = 1500;
 /** Remembered listings asked about at once. */
 const SHELF_BATCH = 100;
-/** A picture's server is nobody's in particular if this many shops use it. */
-const SHARED_BY = 3;
 const SAVE_AFTER_MS = 2500;
 /** "See all" stops here. */
 export const MAX_ALL = 120;
@@ -53,7 +51,7 @@ export interface Row {
   /** No more can come: time for "See all". */
   done: boolean;
   early: boolean;
-  /** Made from what was looked at here: there is no "See all", and these cards stay without their picture. */
+  /** Made from what was looked at here: there is no "See all", and these cards show without their picture, as no other row has it. */
   bare?: ReadonlySet<string>;
 }
 interface Spec extends Shape {
@@ -114,6 +112,8 @@ export class Visit {
   /** Were on a shelf from last time, and aren't for sale any more. */
   gone = $state.raw<ReadonlySet<string>>(new Set());
   leftAt = 0;
+  /** How many rows were above Home's closing buttons when they first showed: kept for Back. */
+  footer = 0;
 
   #d: VisitDeps;
   #arranger: Arranger;
@@ -134,7 +134,8 @@ export class Visit {
   #reads: Spec[] = [];
   #shelfAsked = false;
   #over = false;
-  #hosts = { size: -1, shared: new Set<string>() };
+  /** Rows about this TV's viewer, still to be laid. They take no row's place and nothing from the others. */
+  #personal: Spec[] = [];
   #later: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
   #stop: () => void;
@@ -149,7 +150,8 @@ export class Visit {
     if (!last.products.length) deps.store.clear(); // too old, or kept in some earlier way
     deps.catalog.remember(last.products);
     deps.place.learn(last.options, true);
-    this.#stop = deps.catalog.listen(() => this.#soon());
+    const fromCatalog = deps.catalog.listen(() => this.#soon()), fromPlace = deps.place.listen(() => this.#soon());
+    this.#stop = () => { fromCatalog(); fromPlace(); };
     this.#begin();
   }
 
@@ -181,8 +183,9 @@ export class Visit {
 
   /** The end of the page is coming near. This only shows more: everything is read for anyway. */
   more(): void {
-    if (this.complete || this.rows.length < this.#wanted) return;
-    this.#wanted = this.rows.length + ROWS_MORE;
+    const n = this.#ordinary(this.rows);
+    if (this.complete || n < this.#wanted) return;
+    this.#wanted = n + ROWS_MORE;
     this.#lay();
   }
 
@@ -200,26 +203,22 @@ export class Visit {
   offer(row: { id: string; label: string; products: readonly Product[] }): void {
     if (this.#laid.has(row.id) || !row.products.length) return;
     const is = new Map(row.products.map((p, i) => [p.address, i]));
-    this.#queue = this.#queue.filter((s) => s.id !== row.id);
+    this.#personal = this.#personal.filter((s) => s.id !== row.id);
     this.#extra = this.#extra.filter((s) => s.id !== row.id);
-    const spec: Spec = { id: row.id, label: row.label, order: 'given', perShop: ROW_LENGTH, held: true, personal: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
-    this.#arranger.hold(row.products);
+    const spec: Spec = { id: row.id, label: row.label, order: 'given', personal: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
     this.#extra.push(spec);
-    this.#queue.unshift(spec);
+    this.#personal.push(spec);
     this.#lay();
   }
 
   /** Take such a row out of what is still to come. One on screen stays until the rows start over. */
-  withdraw(id: string): void { this.#extra = this.#extra.filter((s) => s.id !== id); this.#queue = this.#queue.filter((s) => s.id !== id); }
+  withdraw(id: string): void { this.#extra = this.#extra.filter((s) => s.id !== id); this.#personal = this.#personal.filter((s) => s.id !== id); }
   has(id: string): boolean { return this.#laid.has(id); }
 
   /** What a card stands for now: the newest version we have, else what we remembered. */
   saved(address: string): Product | undefined { return this.#saved.get(address); }
-  /**
-   * Everything good enough for Home that we hold and that may go in one more row, for suggestions.
-   * Not those with a picture on a server of the shop's own, which would learn of the suggestion.
-   */
-  pool(): Product[] { return this.#good().filter((p) => this.#arranger.room(p) && this.#shared(p)); }
+  /** Everything good enough for Home that we hold, for suggestions. Rows about the viewer may repeat what the others show. */
+  pool(): Product[] { return this.#good(); }
 
   // --- building -------------------------------------------------------------------------------
 
@@ -233,9 +232,10 @@ export class Visit {
     const just: Spec = { id: 'just', label: 'Just listed', order: 'newest', min: 1, fits: (p) => !!this.#d.catalog.cached(p.address), fed: 'yes' };
     this.#laid.set('just', just);
     this.rows = [{ id: 'just', label: just.label, cards: [], done: false, early: true }];
-    this.#queue = this.#specs();
+    const specs = this.#specs();
+    this.#queue = specs.filter((s) => !s.personal);
+    this.#personal = [...specs.filter((s) => s.personal), ...this.#extra];
     this.#reads = [...this.#queue];
-    this.#queue.unshift(...this.#extra);
     this.#favouritesUntil = Date.now() + FAVOURITES_FIRST_MS;
     if (this.#queue.some((s) => s.id === 'favourites')) setTimeout(() => this.#lay(), FAVOURITES_FIRST_MS + 10);
     this.#read();
@@ -253,7 +253,7 @@ export class Visit {
     // Only from what everybody's visit reads: asking for these would tell the relays what was looked at.
     if (viewed.length >= MIN_ROW) {
       const at = new Map(viewed.map((a, i) => [a, i]));
-      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, personal: true, at, fits: (p) => at.has(p.address), fed: 'yes' });
+      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', personal: true, at, fits: (p) => at.has(p.address), fed: 'yes' });
     }
     if (d.featured) {
       const spec: Spec = { id: 'featured', label: 'Featured', order: 'given', min: 1, perShop: ROW_LENGTH, fits: () => false, fed: 'no', read: async () => {
@@ -408,30 +408,34 @@ export class Visit {
     return this.#d.place.pick(list.filter((p) => !this.#bad.shops.has(p.pubkey) && homeworthy(p, rates))).shown;
   }
 
-  /** Is its picture somewhere that many shops use, so that asking for it tells the shop nothing? */
-  #shared(p: Product): boolean {
-    const size = this.#pool.size + this.#saved.size, host = (x: Product) => { try { return new URL(x.images[0]!.url).host; } catch { return ''; } };
-    if (this.#hosts.size !== size) {
-      const by = new Map<string, Set<string>>();
-      for (const [, x] of [...this.#saved.entries(), ...this.#pool.entries()]) { const h = host(x); if (h) (by.get(h) ?? by.set(h, new Set()).get(h)!).add(x.pubkey); }
-      this.#hosts = { size, shared: new Set([...by].filter(([, shops]) => shops.size >= SHARED_BY).map(([h]) => h)) };
-    }
-    return this.#hosts.shared.has(host(p));
-  }
-
   #lay(pool: readonly Product[] = this.#good()): void {
     const rows = this.rows.map((r) => this.#refresh(r, pool)).filter((r) => r.cards.length || r.id === 'just');
-    while (rows.length < this.#wanted) {
-      const row = this.#next(rows.length, pool);
+    // The other rows come first, and are the same whatever was looked at; then the rows about the viewer, at the end.
+    while (this.#ordinary(rows) < this.#wanted) {
+      const row = this.#next(this.#ordinary(rows), pool);
       if (!row) break;
       rows.push(row);
     }
+    for (const spec of [...this.#personal]) {
+      const cards = this.#mine(spec, [], pool);
+      if (!cards.length) continue;
+      this.#personal = this.#personal.filter((s) => s !== spec);
+      this.#laid.set(spec.id, spec);
+      rows.push({ id: spec.id, label: spec.label, cards, done: false, early: false });
+    }
+    // Their pictures only if another row shows the same one, so that no shop's server learns of them.
+    const seen = new Set(rows.filter((r) => !this.#laid.get(r.id)!.personal).flatMap((r) => r.cards.map((p) => p.images[0]?.url ?? '')));
     for (const [i, r] of rows.entries()) {
-      const spec = this.#laid.get(r.id)!, done = r.cards.length >= ROW_LENGTH || (this.ended && spec.fed === 'yes');
+      if (!this.#laid.get(r.id)!.personal) continue;
+      const bare = new Set(r.cards.filter((p) => !seen.has(p.images[0]?.url ?? '')).map((p) => p.address));
+      if (!r.bare || bare.size !== r.bare.size || [...bare].some((a) => !r.bare!.has(a))) rows[i] = { ...r, bare };
+    }
+    for (const [i, r] of rows.entries()) {
+      const spec = this.#laid.get(r.id)!, done = r.cards.length >= ROW_LENGTH || (spec.personal ? this.#allRead() : this.ended && spec.fed === 'yes');
       if (done !== r.done && !r.done) rows[i] = { ...r, done };
     }
     if (rows.length !== this.rows.length || rows.some((r, i) => r !== this.rows[i])) this.rows = rows;
-    this.complete = this.#allRead() && rows.length < this.#wanted;
+    this.complete = this.#allRead() && this.#ordinary(rows) < this.#wanted;
     const news = rows.flatMap((r) => r.cards).filter((p) => !this.gone.has(p.address) && this.#d.catalog.withdrawn(p.address)).map((p) => p.address);
     if (news.length) this.gone = new Set([...this.gone, ...news]);
   }
@@ -443,13 +447,17 @@ export class Visit {
   #refresh(r: Row, pool: readonly Product[]): Row {
     const spec = this.#laid.get(r.id)!;
     let changed = false;
-    const cards = r.cards.map((p) => { const now = this.#d.catalog.cached(p.address); if (now && now !== p) { changed = true; return now; } return p; })
+    // A newer version that isn't fit for Home stays as it was here, and its card says only that it isn't shown.
+    const cards = r.cards.map((p) => { const now = this.#d.catalog.cached(p.address); if (now && now !== p && !notForHome(now)) { changed = true; return now; } return p; })
       .filter((p) => { const stays = this.gone.has(p.address) || this.#d.place.fits(p) || this.#d.focused().endsWith(p.address); changed ||= !stays; return stays; });
-    const extra = r.done || cards.length >= ROW_LENGTH ? [] : this.#arranger.add(cards, this.#candidates(spec, pool), spec, r.early);
-    return changed || extra.length ? this.#made(spec, { ...r, cards: [...cards, ...extra] }) : r;
+    const extra = r.done || cards.length >= ROW_LENGTH ? [] : spec.personal ? this.#mine(spec, cards, pool) : this.#arranger.add(cards, this.#candidates(spec, pool), spec, r.early);
+    return changed || extra.length ? { ...r, cards: [...cards, ...extra] } : r;
   }
-  #made(spec: Spec, row: Row): Row {
-    return spec.personal ? { ...row, bare: new Set([...(row.bare ?? []), ...row.cards.filter((p) => !this.#shared(p)).map((p) => p.address)]) } : row;
+  #ordinary(rows: readonly Row[]): number { return rows.filter((r) => !this.#laid.get(r.id)?.personal).length; }
+  /** A row about the viewer: in its own order, counted against no other row, so the others don't depend on it. */
+  #mine(spec: Spec, had: readonly Product[], pool: readonly Product[]): Product[] {
+    const have = new Set(had.map((p) => p.address)), out = this.#candidates(spec, pool).filter((p) => !have.has(p.address)).slice(0, ROW_LENGTH - had.length);
+    return had.length + out.length < (spec.min ?? MIN_ROW) ? [] : out;
   }
 
   #candidates(spec: Spec, pool: readonly Product[]): Product[] {
@@ -467,7 +475,7 @@ export class Visit {
       if (!cards.length) continue;
       this.#queue = this.#queue.filter((s) => s !== spec);
       this.#laid.set(spec.id, spec);
-      return this.#made(spec, { id: spec.id, label: spec.label, ...(spec.shop ? { shop: spec.shop } : {}), cards, done: false, early });
+      return { id: spec.id, label: spec.label, ...(spec.shop ? { shop: spec.shop } : {}), cards, done: false, early };
     }
     return null;
   }

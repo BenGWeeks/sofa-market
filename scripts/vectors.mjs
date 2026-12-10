@@ -5,7 +5,8 @@
  * deletes it.
  */
 import { fork } from 'node:child_process';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +16,11 @@ export const MAX_ITEMS = 32, MAX_TEXT = 320;
 /** Remembered vectors: about 5 MB. The oldest go first. */
 const MAX_KEPT = 12_000;
 const ID_BYTES = 32, RECORD = ID_BYTES + DIMENSIONS;
-/** Change this when the page describes listings in another way: what was kept is then out of date. */
-const TEXTS = 1;
+/**
+ * Change this when the page describes listings in another way: what was kept is then out of date.
+ * 2: earlier files held what was looked at, so they are deleted unread.
+ */
+const TEXTS = 2;
 const IDLE_MS = 15_000, JOB_MS = 90_000, SAVE_MS = 5000, MAX_FAILURES = 3;
 
 export function cacheFile(env = process.env) {
@@ -61,8 +65,13 @@ export class Vectors {
 
   #load() {
     return (this.#loaded ??= (async () => {
+      const era = this.#era;
+      // Older files, from another model or an earlier version, go before anything else is done.
+      const old = await readdir(dirname(this.file)).catch(() => []);
+      await Promise.all(old.filter((f) => /^vectors-.*\.bin(\.part)?$/.test(f) && f !== basename(this.file)).map((f) => rm(join(dirname(this.file), f), { force: true }).catch(() => {})));
       // A file that is too big isn't ours.
       const bytes = await stat(this.file).then((s) => (s.size <= MAX_KEPT * RECORD ? readFile(this.file) : Buffer.alloc(0))).catch(() => Buffer.alloc(0));
+      if (era !== this.#era) return; // forgotten meanwhile
       for (let at = 0; at + RECORD <= bytes.length && this.#kept.size < MAX_KEPT; at += RECORD) {
         this.#kept.set(bytes.toString('hex', at, at + ID_BYTES), new Int8Array(bytes.buffer.slice(bytes.byteOffset + at + ID_BYTES, bytes.byteOffset + at + RECORD)));
       }
@@ -133,6 +142,8 @@ export class Vectors {
 
   /** One vector for each item, in order. One question at a time; `signal`: nobody is waiting any more. */
   of(items, signal) {
+    // Asked before everything was forgotten: what comes of it isn't kept.
+    const era = this.#era;
     const answer = this.#queue.then(async () => {
       await this.#load();
       const fresh = [...new Map(items.filter((i) => !this.#kept.has(i.id)).map((i) => [i.id, i.text]))];
@@ -141,7 +152,7 @@ export class Vectors {
         if (signal?.aborted) throw new Error('cancelled');
         if (!(await this.available())) throw new Error('no model');
         if (signal?.aborted) throw new Error('cancelled');
-        const era = this.#era, vectors = await this.#work(fresh.map(([, text]) => text), signal);
+        const vectors = await this.#work(fresh.map(([, text]) => text), signal);
         fresh.forEach(([id], i) => { found.set(id, vectors[i]); if (era === this.#era) this.#kept.set(id, vectors[i]); });
         for (const id of this.#kept.keys()) { if (this.#kept.size <= MAX_KEPT) break; this.#kept.delete(id); }
         if (era === this.#era) this.#saving ??= setTimeout(() => void this.#save(), SAVE_MS);

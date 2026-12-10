@@ -223,7 +223,11 @@ export class AppState {
   toggleRefused(p: Product): void { if (this.isRefused(p)) this.looks.unrefuse(p.address); else this.looks.refuse(p); this.looksTick++; }
   setSuggestions(on: boolean): void { this.looks.set(on); this.looksTick++; this.#forgetSuggested(); }
   /** Also what was worked out from it, and last time's shelf, which is made anew from what is read next. */
-  clearLooks(): void { this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#suggester.forget(); this.#forgetSuggested(); this.toast('Viewing history cleared.'); }
+  async clearLooks(): Promise<void> {
+    this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
+    if (await this.#suggester.forget()) this.toast('Viewing history cleared.');
+    else this.toast('Viewing history cleared, but what was worked out from it couldn’t be deleted. Try again.', 'error');
+  }
   /** Rows made from what was looked at go at once, not at the next visit. */
   #forgetSuggested(): void {
     this.because = new Map();

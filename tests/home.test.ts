@@ -230,6 +230,16 @@ describe('the last visit’s shelf', () => {
     expect(app.router.dialogs[0]!.dialog).toMatchObject({ kind: 'phone', unchecked: true });
   });
 
+  it('says it couldn’t check, too, when a card heard of this time can’t be checked again', async () => {
+    const pleb: FakeRelay = { after: 10, events: everything() };
+    await start({ [PLEB]: pleb });
+    await pass(12_000);
+    pleb.after = 'silent';
+    document.querySelector<HTMLElement>('.content .card')!.click();
+    await pass(9000);
+    expect(page()).toMatch(/couldn’t check whether this is still for sale/);
+  });
+
   it('says it couldn’t check when nobody answers', async () => {
     await firstVisit();
     const silent: FakeRelay = { after: 'silent', events: [] };
@@ -293,6 +303,18 @@ describe('the delivery filters', () => {
     };
     it('listings that don’t fit after all leave Home', async () => { await began(); await check(); });
     it('and a list', async () => { await began(); app.router.push({ name: 'category', tag: 'kitchen' }); await check(); expect(italian()).toHaveLength(1); });
+    it('even once Home has settled, whatever has the focus', async () => {
+      localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
+      await start({ [PLEB]: { after: 10, events: [...uk, ...it1, ...silent, ...Array.from({ length: 8 }, (_, i) => ship(i, 'uk', ['GBR']))] } });
+      await pass(20_000);
+      expect(italian().length).toBeGreaterThan(1);
+      document.querySelector<HTMLElement>('[data-key="filter-to"]')!.focus();
+      // The Italian options come in late, from somewhere else.
+      app.place.learn(Array.from({ length: 8 }, (_, i) => ({ coord: `30406:${pk(i)}:it`, pubkey: pk(i), d: 'it', title: 'Post', price: { amount: 4, currency: 'GBP' }, countries: ['IT'], service: 'standard', duration: '' })));
+      await pass(500);
+      expect(italian()).toEqual([]);
+      expect(page()).toMatch(/British mug/);
+    });
   });
 
   it.each([['category', { name: 'category', tag: 'kitchen' }], ['list', { name: 'list', id: 'home' }], ['search', { name: 'search', query: 'mug' }]] as const)('work on a %s page', async (_n, screen) => {
@@ -405,12 +427,16 @@ describe('suggestions', () => {
 
   describe('asks the same of every relay, whatever was looked at', () => {
     /** So many newer things that what was looked at isn't among the newest, only in its category, on last time's shelf, or nowhere. */
-    const newer = Array.from({ length: 520 }, (_, i) => item(`Thing ${i}`, i % 12, NOW + 5000 - i));
+    /** Each with a picture of its own, on its shop's own server. */
+    const own = (e: ReturnType<typeof item>, shop: number) => signed(shops[shop]!, 30402, e.tags.map((t) => (t[0] === 'image' ? ['image', `https://shop-${shop}.example/${encodeURIComponent(e.tags[0]![1]!)}.jpg`] : t)), '', e.created_at);
+    const newer = Array.from({ length: 520 }, (_, i) => own(item(`Thing ${i}`, i % 12, NOW + 5000 - i), i % 12));
     const ships = (shop: number, n: number) => signed(shops[shop]!, 30406, [['d', `post-${n}`], ['title', 'Post'], ['price', '4', 'GBP'], ['service', 'standard'], ['country', 'GBR']], '', NOW);
-    const deep = KINDS.flatMap((k) => Array.from({ length: 20 }, (_, i) => item(`${k} ${i}`, i % 12, NOW - i, [['t', k], ['shipping_option', `30406:${pk(i % 12)}:post-${i}`]])));
+    const deep = KINDS.flatMap((k) => Array.from({ length: 20 }, (_, i) => own(item(`${k} ${i}`, i % 12, NOW - i, [['t', k], ['shipping_option', `30406:${pk(i % 12)}:post-${i}`]]), i % 12)));
     const gone = Array.from({ length: 5 }, (_, i) => item(`Rare ${i}`, i, NOW - 90_000));
+    /** The newest of all, so among what is worked out for suggestions. */
+    const fresh = Array.from({ length: 12 }, (_, i) => own(item(`food fresh ${i}`, i % 12, NOW + 6000 - i, [['t', 'food']]), i % 12));
     const who = shops.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `Shop ${i}` }), NOW));
-    const events = [...newer, ...deep, ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
+    const events = [...fresh, ...newer, ...deep, ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
     const looked = (list: { pubkey: string; id: string; tags: string[][] }[]) => list.map((e, i) => { const title = e.tags[0]![1]!; return { address: `30402:${e.pubkey}:${title}`, id: e.id, title, text: `${title}. a thing`, at: Date.now() - i * 1000, how: 2 }; });
     const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
 
@@ -422,21 +448,26 @@ describe('suggestions', () => {
       localStorage.setItem('sofa-market:last-visit', shelf);
       if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
       server();
-      await start({ [PLEB]: relay(events), [CONDUIT]: relay([]), [GENERAL]: relay([...events.slice(0, 560), ...who]), 'nos.lol': relay([]), 'relay.damus.io': relay([]), 'relay.primal.net': relay([]) });
+      await start({ [PLEB]: relay(events), [CONDUIT]: relay([]), [GENERAL]: relay([...events.slice(0, 572), ...who]), 'nos.lol': relay([]), 'relay.damus.io': relay([]), 'relay.primal.net': relay([]) });
       await pass(2000);
       const scroll = async () => { for (let i = 0; i < 8; i++) { if (i < scrolls) app.visit().more(); await pass(300); } };
       await scroll(); await pass(30_000); await scroll();
-      return { asked, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
+      const pictures = [...new Set([...document.querySelectorAll('.content img')].map((i) => i.getAttribute('src')!))].sort();
+      return { asked, pictures, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
     }
 
     it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
       const { shelf } = await visit([], '', 0);
       expect((JSON.parse(shelf) as { products: unknown[] }).products.length).toBeGreaterThan(80);
-      const none = await visit([], shelf, 0), a = await visit(looked(from('food')), shelf, 8), b = await visit(looked([...from('art'), ...gone]), shelf, 2), c = await visit(looked(gone), shelf, 8);
-      expect(a.rows.find((r) => r.label === 'Recently viewed')?.cards).toEqual(from('food').map((e) => e.tags[0]![1]));
+      const recent = fresh.slice(0, 4), none = await visit([], shelf, 8), a = await visit(looked([...recent, ...from('food')]), shelf, 8), b = await visit(looked([...from('art'), ...gone]), shelf, 2), c = await visit(looked(gone), shelf, 8);
+      expect(a.rows.find((r) => r.label === 'Recently viewed')?.cards).toEqual([...recent, ...from('food')].map((e) => e.tags[0]![1]).slice(0, 12));
       expect(a.rows.map((r) => r.label)).toContain('Suggested for you');
       expect(a.asked.length).toBeGreaterThan(40);
       for (const [name, is] of Object.entries({ a, b, c })) expect({ name, extra: is.asked.filter((f) => !none.asked.includes(f)).map((f) => f.slice(0, 200)), same: is.asked.join() === none.asked.join() }).toEqual({ name, extra: [], same: true });
+      // The same pictures, from the same servers, whatever was looked at: the rows about the viewer have only pictures the others show.
+      expect(a.pictures.length).toBeGreaterThan(40);
+      expect(a.pictures).toEqual(none.pictures);
+      expect(c.pictures).toEqual(none.pictures);
       // What nobody's visit would have read isn't shown, rather than asked for.
       expect(c.rows.map((r) => r.label)).not.toContain('Recently viewed');
       expect([...a.asked, ...b.asked, ...c.asked].filter((f) => /Rare/.test(f))).toEqual([]);
@@ -460,7 +491,10 @@ describe('suggestions', () => {
     const viewed = row('Recently viewed')!;
     expect(viewed.cards).toEqual(['food 4', 'food 3', 'food 2', 'food 1', 'food 0']);
     expect(viewed.all).toBe(false); // there is no more of it
-    expect([...viewed.el.querySelectorAll('.card')].map((c) => !!c.querySelector('img'))).toEqual([true, true, true, true, false]);
+    // A picture only if another row shows that same one.
+    const elsewhere = new Set([...document.querySelectorAll('.content .shelf')].filter((s) => s !== viewed.el).flatMap((s) => [...s.querySelectorAll('img')].map((i) => i.getAttribute('src'))));
+    const cards = [...viewed.el.querySelectorAll('.card')], pics = cards.map((c) => c.querySelector('img')?.getAttribute('src'));
+    expect(pics.every((src) => !src || elsewhere.has(src))).toBe(true);
   });
 
   it('stop being worked out when Home is left, and carry on from there', async () => {

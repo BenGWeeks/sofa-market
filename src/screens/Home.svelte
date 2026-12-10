@@ -9,11 +9,12 @@
   const visit = app.enterHome();
   let end = $state<HTMLElement>();
   /** Where the buttons at the end went, once there was an end: a row that comes after that goes below them, and moves nothing. */
-  let ended = $state(visit.complete ? visit.rows.length : 0);
+  let ended = $state(visit.footer || (visit.complete ? visit.rows.length : 0));
   $effect.pre(() => {
     const n = visit.rows.length;
     if (!visit.complete && n === 1) ended = 0; // starting over
     else if (ended > n || (!ended && visit.complete && (n > 1 || !visit.down))) ended = n;
+    visit.footer = ended;
   });
   // Rows are read for a screen before they are needed. Looked at again whenever one is added.
   $effect(() => {

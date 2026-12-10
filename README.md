@@ -47,7 +47,7 @@ for each kind of thing that has at least five to show. "See all" at a row's end 
   half an hour. Until then it stays put, so Back finds the same card in the same place. The shuffle leans
   a little towards things with good pictures that were listed lately. "Just listed" is never shuffled.
 - **No shop takes over.** At most two things from one shop in a row (more in a row about that shop), and
-  no product in more than two rows. There is no "Popular" or "Best sellers": nobody publishes that.
+  no product in more than two rows, not counting the rows about you. There is no "Popular" or "Best sellers": nobody publishes that.
 - **It shows things as they come.** A row appears, below those already there, once it has enough. The
   last visit's listings (up to 300, for two weeks, kept on this TV) fill the rows at once. Each is
   checked with the marketplaces: until then its page says so and won't open a phone code, and one that
@@ -58,12 +58,14 @@ for each kind of thing that has at least five to show. "See all" at a row's end 
 - **Fit for a living room.** Home also leaves out anything adult, drugs and weapons, judged by the
   title, tags, description and details in six languages, and titles with swearing, prize draws, 18-rated
   games and the like (`src/lib/market/unfit.ts`). It would rather miss a harmless listing than show a
-  doubtful one. Nobody looks at the pictures, though: one whose words are innocent still gets through.
+  doubtful one. A card whose newer version fails this says only "No longer shown here", in its place.
+  Nobody looks at the pictures, though: one whose words are innocent still gets through.
   All of these are only left off Home. Search and the shop's own page still have them.
 - **What Home asks for says nothing about you**, except which shops you saved. It reads the same
   listings, in an order drawn anew each visit, with the delivery options and shop names of all of them,
   and checks everything it kept from last time, shown or not. What you looked at, what is on screen and
-  how far down you went change none of it. The rows about you are then picked on the TV from that.
+  how far down you went change none of it. The other rows are laid out first, as for somebody with no
+  history; the rows about you then go below them, and take nothing from them.
 
 ## Suggested for you
 
@@ -80,13 +82,17 @@ alike, there is no row.
   older shows again once you open it.
 - **Never remembered or suggested:** health, adult, drug, weapon and content-warning listings, judged by
   everything they say, the description included.
-- **Pictures** come from wherever the shop keeps them. In these rows, one that is on a server fewer than
-  three shops use isn't loaded, as the shop could tell it was about you: the card shows without it, and it
-  is never suggested. **What is left:** a picture host that many shops share still sees which pictures
-  this TV asks for, and when, as it does for any row. It could guess that some belong to these rows.
+- **Pictures** come from wherever the shop keeps them, often its own server. In these rows a card shows
+  its picture only if another row on Home already shows that same picture; otherwise it shows without
+  one. So Home loads the same pictures whatever you looked at, and no shop can tell.
+- **Suggestions** are worked out from the newest 500 of the listings Home read for everybody, the same
+  whatever was looked at; only what you looked at among those counts. Nothing else about you reaches
+  the model.
 - **You decide:** "Not interested" under each card, and in Settings "Suggestions: on/off" (off means nothing
   is recorded, and "Recently viewed" goes too) and "Clear viewing history". Clearing also deletes the
-  listings kept for next time and everything the model worked out.
+  listings kept for next time and everything the model worked out, and says so if that couldn't be done.
+  Anything worked out from before the clear is thrown away. After an update from an earlier version,
+  what that version kept (the listings for next time, and the model's file) is deleted before anything is asked.
 - **How:** a small language model turns each listing's text into numbers, and alike numbers mean alike
   things, across languages. It is
   [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)
@@ -117,13 +123,17 @@ What decides, in this order (`src/lib/market/places.ts` and `wording.ts`, with a
 `tests/wording.test.ts`):
 
 1. **Delivery options with countries** beat anything written. An option to collect delivers nowhere.
-2. **A denial or "collection only"** beats a promise: "We don't ship worldwide", "Local collection only – UK".
+2. **A denial, a stop or "collection only"** beats a promise: "We don't ship worldwide", "Shipping to the UK
+   is on hold", "Versand nach Großbritannien eingestellt", "Local collection only – UK", or an option
+   called "No UK delivery". A suspension or an end counts in all six languages.
 3. **A clear statement that it delivers**: "Ships worldwide", "Spedizione in tutto il mondo". Naming a country isn't one.
 4. **Where a shop is** needs words about where it is, or sends from. "Based in Paris; UK shipping
-   available" is a shop in France that delivers to the UK.
+   available" is a shop in France that delivers to the UK, and "UK customers" or "Prices for UK" say
+   nothing about where the shop is.
 
-Anything else is "doesn't say". A listing that turns out not to fit, once its delivery options arrive,
-leaves the list, unless it has the focus: then it stays and its label says why.
+Anything else is "doesn't say". A listing that turns out not to fit, whenever its delivery options arrive,
+leaves the list, unless it has the focus: then it stays and its label says why. A saved option that
+every relay now answers without has been retired, and no longer counts.
 
 ## Favourite shops: only on this TV
 

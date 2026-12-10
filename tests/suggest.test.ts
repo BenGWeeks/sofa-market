@@ -164,6 +164,30 @@ describe('putting it together', () => {
     expect(fetch.mock.calls.length).toBe(calls);
   });
 
+  it('sends the same, whatever was looked at, and keeps nothing from before a clear', async () => {
+    const sent = async (l: Looks) => { const fetch = server(); await new Suggester(fetch).pick(l, pool, [], 'a', { now: NOW }); return fetch.mock.calls.flatMap(([, i]) => (JSON.parse(String(i!.body)) as { items: { id: string; text: string }[] }).items).sort((a, b) => (a.id < b.id ? -1 : 1)); };
+    const other = new Looks(memory(), NOW), away = item(77, 'lamp from far away');
+    for (const p of [pool[2]!, pool[5]!, pool[7]!, away]) other.looked(p, 5000, NOW);
+    const a = await sent(looks()), b = await sent(other);
+    expect(a).toEqual(b);
+    expect(a.map((x) => x.id)).not.toContain(away.id);
+    // An answer that comes after a clear is thrown away, and asked for again.
+    let release = () => {};
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/forget')) return new Response('{"ok":true}');
+      const answer = await server()(url, init);
+      if (fetch.mock.calls.length === 1) await new Promise<void>((done) => { release = done; });
+      return answer;
+    }), s = new Suggester(fetch);
+    const first = s.pick(looks(), pool, [], 'a', { now: NOW });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(await s.forget()).toBe(true);
+    release();
+    expect(await first).toEqual([]);
+    expect((await s.pick(looks(), pool, [], 'a', { now: NOW })).length).toBeGreaterThan(0);
+    expect(await new Suggester(async () => new Response('', { status: 500 })).forget()).toBe(false);
+  });
+
   it('gives nothing when off, short of signs, or when the server fails', async () => {
     const off = looks(); off.set(false, NOW);
     const fetch = server(), s = new Suggester(fetch);
@@ -255,6 +279,19 @@ describe('the server’s side', () => {
     await vi.waitFor(() => expect(hold).toHaveLength(1));
     await c.v.forget(); hold[0]!(); await wait; await c.v.close();
     expect(existsSync(file)).toBe(false);
+  });
+
+  it('deletes files of earlier versions before anything else, and keeps nothing asked for before a clear', async () => {
+    const hold: (() => void)[] = [], { v } = make((w, m) => hold.push(() => right(w, m)));
+    mkdirSync(join(dir, 'cache'), { recursive: true }); writeFileSync(join(dir, 'cache', 'vectors-e8f8c211-1.bin'), 'looked at');
+    const one = v.of(items(5)), two = v.of(items(6));
+    await vi.waitFor(() => expect(hold).toHaveLength(1));
+    expect(existsSync(join(dir, 'cache', 'vectors-e8f8c211-1.bin'))).toBe(false);
+    await v.forget();
+    hold[0]!(); await one;
+    await vi.waitFor(() => expect(hold).toHaveLength(2)); hold[1]!(); await two;
+    await v.close();
+    expect(existsSync(join(dir, 'cache', 'v.bin'))).toBe(false);
   });
 
   it('doesn’t read a file that can’t be its own', async () => {
