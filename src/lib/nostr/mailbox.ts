@@ -51,10 +51,9 @@ export interface Mailbox {
 export interface OwnInbox {
   /**
    * Everything, page by page, as relays cap what one answer holds. Each relay is logged in to once,
-   * for as long as its connection lasts. Without `login` nobody is asked to log in: what can't be
-   * read over the connections there are isn't, and `loginNeeded` says so.
+   * for as long as its connection lasts.
    */
-  read(relays: string[], filters: Filter[], login: SignLogin | null): Promise<Answers & { loginNeeded: boolean }>;
+  read(relays: string[], filters: Filter[], login: SignLogin): Promise<Answers>;
   /** Not needed for now: closes the connections, once nothing is being read. The next read opens new ones. */
   rest(): void;
   /** For good, and at once: somebody signed out. */
@@ -161,7 +160,7 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
 
     ownInbox() {
       /** The relays that have answered before: the connection, if it is still there, and whether that took a login. */
-      const lines = new Map<string, { relay: Relay | null; loggedIn: boolean }>();
+      const lines = new Map<string, { relay: Relay | null }>();
       const open = new Set<Relay>();
       let reading = 0, resting = true, closed = false;
       const hangUp = (relay: Relay) => { open.delete(relay); relay.close(); };
@@ -172,12 +171,11 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
       };
       return {
         async read(relays, filters, login) {
-          let loginNeeded = false;
           reading++;
           resting = false;
           try {
             // Your own inbox is worth the wait: an answer may be on the slowest relay only.
-            const answers = await gather(relays, relays, async (url, found) => {
+            return await gather(relays, relays, async (url, found) => {
               const before = lines.get(url);
               if (before?.relay) {
                 const r = before.relay.connected ? await read(before.relay, filters, found, true) : null;
@@ -185,28 +183,19 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
                 hangUp(before.relay);
                 before.relay = null;
               }
+              const relay = await connect(url);
+              open.add(relay);
               try {
-                // Not even tried: without the login, some relays just say that there is nothing.
-                if (!login && before?.loggedIn) throw new Error('auth-required: the connection that was logged in is gone');
-                const relay = await connect(url);
-                open.add(relay);
-                try {
-                  let r = await read(relay, filters, found, true), loggedIn = false;
-                  if (!r.done && login && !closed && LOGIN_FIRST.test(r.reason)) {
-                    await relay.auth(login);
-                    loggedIn = true;
-                    r = await read(relay, filters, found, true);
-                  }
-                  if (!r.done) throw new Error(r.reason);
-                  lines.set(url, { relay, loggedIn });
-                  return r;
-                } catch (e) { hangUp(relay); throw e; }
-              } catch (e) {
-                if (!login && before && LOGIN_FIRST.test(reasonOf(e))) loginNeeded = true;
-                throw e;
-              }
+                let r = await read(relay, filters, found, true);
+                if (!r.done && !closed && LOGIN_FIRST.test(r.reason)) {
+                  await relay.auth(login);
+                  r = await read(relay, filters, found, true);
+                }
+                if (!r.done) throw new Error(r.reason);
+                lines.set(url, { relay });
+                return r;
+              } catch (e) { hangUp(relay); throw e; }
             });
-            return { ...answers, loginNeeded };
           } finally { reading--; tidy(); }
         },
         rest() { resting = true; tidy(); },

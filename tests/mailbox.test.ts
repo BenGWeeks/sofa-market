@@ -101,7 +101,7 @@ describe('asking relays', () => {
 
   it('says so when one second holds more messages than a page: the rest of them is out of reach', async () => {
     const a = await net.relay(A, { page: 5 }), at = (n: number, t: number) => a.events.push(...Array.from({ length: n }, () => signed(generateSecretKey(), 1059, [['p', buyer.pubkey]], '', t)));
-    const read = () => box().ownInbox().read([A], [{ kinds: [1059], '#p': [buyer.pubkey] }], null);
+    const read = () => box().ownInbox().read([A], [{ kinds: [1059], '#p': [buyer.pubkey] }], (t) => buyer.signEvent(t));
     // As this TV is built: it doesn't know the relay's page size.
     at(6, 40);
     expect(await read()).toMatchObject({ cut: true, events: { length: 5 } });
@@ -156,33 +156,28 @@ describe('your own inbox, read again and again', () => {
     await inbox.read([A, B], filter, login);
     for (let i = 1; i <= 5; i++) {
       a.events.push(mail(`message ${i}`));
-      expect(await inbox.read([A, B], filter, i % 2 ? null : login)).toMatchObject({ events: { length: i }, answered: { length: 2 }, loginNeeded: false });
+      expect(await inbox.read([A, B], filter, login)).toMatchObject({ events: { length: i }, answered: { length: 2 } });
     }
     expect([a.logins, b.logins]).toEqual([[buyer.pubkey], [buyer.pubkey]]);
     expect([a.open, b.open]).toEqual([1, 1]);
   });
 
-  it('a lost connection: by itself it says that a login is needed, and asks for none; asked to, it logs in once', async () => {
+  it('a lost connection: the next read logs in once more', async () => {
     const a = await net.relay(A, { loginToRead: true }), b = await net.relay(B);
     const inbox = box().ownInbox();
     await inbox.read([A, B], filter, login);
     a.hangUp(); b.hangUp();
     await closes(a);
-    const asked = a.asked.length;
-    for (let i = 0; i < 3; i++) expect(await inbox.read([A, B], filter, null)).toMatchObject({ answered: [B], failed: [{ url: A }], loginNeeded: true });
-    expect(a.logins).toHaveLength(1);
-    expect(a.asked).toHaveLength(asked); // not even asked: some relays would just say that there is nothing
-    expect(await inbox.read([A, B], filter, login)).toMatchObject({ answered: { length: 2 }, loginNeeded: false });
+    expect(await inbox.read([A, B], filter, login)).toMatchObject({ answered: { length: 2 } });
     expect(a.logins).toHaveLength(2);
   });
 
   it('a relay that never was read isn’t waited for; one that starts to want a login is', async () => {
     const a = await net.relay(A, { loginToRead: true }), b = await net.relay(B);
     const inbox = box().ownInbox(), refuses = async () => { throw new Error('no'); };
-    expect(await inbox.read([A, B], filter, refuses)).toMatchObject({ answered: [B], loginNeeded: false });
-    expect(await inbox.read([A, B], filter, null)).toMatchObject({ answered: [B], loginNeeded: false });
+    expect(await inbox.read([A, B], filter, refuses)).toMatchObject({ answered: [B], failed: [{ url: A }] });
     b.options.loginToRead = true;
-    expect(await inbox.read([A, B], filter, null)).toMatchObject({ answered: [], loginNeeded: true });
+    expect(await inbox.read([A, B], filter, refuses)).toMatchObject({ answered: [], failed: { length: 2 } });
     expect([...a.logins, ...b.logins]).toEqual([]);
   });
 

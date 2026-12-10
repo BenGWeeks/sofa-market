@@ -105,7 +105,7 @@ export class World {
   mailbox: Mailbox = {
     ask: (relays, filters) => this.ask(relays, filters),
     ownInbox: () => ({
-      read: async (relays, filters, login) => { const a = await this.ask(relays, filters, login, this.lines); return { ...a, loginNeeded: !login && a.failed.some((f) => f.reason.startsWith('auth-required')) }; },
+      read: (relays, filters, login) => this.ask(relays, filters, login, this.lines),
       rest: () => this.lines.clear(),
       close: () => this.lines.clear(),
     }),
