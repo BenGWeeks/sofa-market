@@ -261,27 +261,51 @@ describe('what pairing asks for, and where the phone is found afterwards', () =>
     } finally { send.mockRestore(); }
   });
 
-  it('ordering on: after the QR, the phone’s own relays are used and saved, if it names any; the key-only sign-in doesn’t ask', async () => {
-    for (const [identityOnly, named, saved] of [
-      [false, ['wss://phone.example', 'not a relay'], ['wss://phone.example']],
-      [false, null, ['wss://r.invalid']],
-      [true, ['wss://phone.example'], ['wss://r.invalid']],
-    ] as const) {
-      const bp = { relays: ['wss://r.invalid'] }, switchRelays = vi.fn(async () => { if (!named) return false; bp.relays = [...named]; return true; });
-      const phone = phoneWith({ bp, switchRelays });
-      const a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly }, deps({ fromBunker: () => phone }));
-      expect((await a.result).saved.bunker.relays, String(named)).toEqual(saved);
-      expect(switchRelays).toHaveBeenCalledTimes(identityOnly ? 0 : 1);
-    }
-  });
+  /** A phone that answers switch_relays with `answer` after `ms`; every link made to it is noted, with its relays. */
+  const handoff = (answer: unknown, ms = 0) => {
+    const links: { relays: string[]; closed: ReturnType<typeof vi.fn>; pool: unknown }[] = [];
+    const send = vi.fn((method: string) => (method === 'switch_relays' ? new Promise<string>((r) => setTimeout(() => r(JSON.stringify(answer)), ms)) : Promise.reject(new Error(method))));
+    const d = deps({
+      newPool: () => ({ destroy: vi.fn() }),
+      fromBunker: vi.fn((_sk, bp, pool) => { const closed = vi.fn(async () => {}); links.push({ relays: [...bp.relays], closed, pool }); return Object.assign(fakeSigner(), { connect: async () => {}, sendRequest: send, close: closed }); }),
+    });
+    return { d, links, send };
+  };
+  const QR = ['wss://r.invalid'];
+  const settled = async (a: PairingAttempt) => { await vi.advanceTimersByTimeAsync(5000); return (await a.result).saved.bunker.relays; };
 
-  it('a phone that doesn’t answer switch_relays within a second keeps the QR’s relays', async () => {
+  it('ordering on: the phone’s relays, if it names usable ones in time, are the ones the signer uses and the ones saved', async () => {
     vi.useFakeTimers();
     try {
-      const phone = phoneWith({ bp: { relays: ['wss://r.invalid'] }, switchRelays: () => new Promise<boolean>(() => {}) });
-      const a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: false }, deps({ fromBunker: () => phone }));
-      await vi.advanceTimersByTimeAsync(SWITCH_WAIT_MS + 1);
-      expect((await a.result).saved.bunker.relays).toEqual(['wss://r.invalid']);
+      const nine = Array.from({ length: 9 }, (_, i) => `wss://relay${i}.example`);
+      for (const [answer, want] of [
+        [nine, nine.slice(0, 8)], // capped at eight, the same eight for both
+        [['wss://phone.example'], ['wss://phone.example']],
+        [['ws://plain.example', 'wss://user:pass@creds.example', 'wss://phone.example'], ['wss://phone.example']], // plain ws and credentials refused
+        [['ws://plain.example', 'wss://user:pass@creds.example', 'not a relay'], QR], // nothing usable: the QR's stay
+        [QR, QR], // the same list: nothing changes
+        [null, QR],
+      ] as const) {
+        const h = handoff(answer), a = PairingAttempt.qr({ relays: QR, identityOnly: false }, h.d);
+        const saved = await settled(a);
+        expect([saved, h.links.at(-1)!.relays], JSON.stringify(answer)).toEqual([want, want]);
+        // Moved: the first link is let go, and the phone is talked to on a new one, on exactly the saved list.
+        const moved = want !== QR;
+        expect([h.links.length, h.links[0]!.closed.mock.calls.length], JSON.stringify(answer)).toEqual(moved ? [2, 1] : [1, 0]);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('an answer after the second counts for nothing, then or ever; the key-only sign-in never asks', async () => {
+    vi.useFakeTimers();
+    try {
+      const late = handoff(['wss://phone.example'], 1200), a = PairingAttempt.qr({ relays: QR, identityOnly: false }, late.d);
+      expect(await settled(a)).toEqual(QR);
+      await vi.advanceTimersByTimeAsync(5000); // the answer has long arrived
+      expect(late.links.map((l) => l.relays)).toEqual([QR]); // one link, on the QR's relays, never moved
+      const keyOnly = handoff(['wss://phone.example']), b = PairingAttempt.qr({ relays: QR, identityOnly: true }, keyOnly.d);
+      expect(await settled(b)).toEqual(QR);
+      expect(keyOnly.send).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
 

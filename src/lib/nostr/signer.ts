@@ -15,6 +15,7 @@
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/core';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
 import { discoverSigner, type ListeningPool } from './discover';
+import { parseRelays } from './relays';
 import { NOT_AS_ASKED, SafetyError, signedAsAsked, wireOnly } from './giftwrap';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
@@ -60,8 +61,25 @@ export const IDENTITY_PERMISSIONS = ['get_public_key'];
 export const APP_NAME = 'Sofa Market';
 /** How long the phone has to name its preferred relays after pairing, as nostr-tools allowed. */
 export const SWITCH_WAIT_MS = 1000;
-/** A phone naming more relays than this is held to the first few. */
-const MAX_SIGNER_RELAYS = 8;
+
+/**
+ * The relays the phone names in answer to switch_relays within SWITCH_WAIT_MS, as a relay list is read anywhere
+ * here (wss:// only, no credentials, at most 8). Late, refused, or nothing usable: none. An answer after the
+ * wait counts for nothing, ever.
+ */
+export async function preferredRelays(send: (method: string, params: string[]) => Promise<string>): Promise<string[]> {
+  let wait: ReturnType<typeof setTimeout> | undefined;
+  const answer = await Promise.race([
+    send('switch_relays', []).catch(() => null),
+    new Promise<null>((r) => { wait = setTimeout(() => r(null), SWITCH_WAIT_MS); }),
+  ]);
+  clearTimeout(wait);
+  if (typeof answer !== 'string') return [];
+  try {
+    const list: unknown = JSON.parse(answer);
+    return Array.isArray(list) ? parseRelays(list.filter((u): u is string => typeof u === 'string')) : [];
+  } catch { return []; }
+}
 
 /**
  * How long one request may wait for the phone. Nothing leaves the TV until the phone has
@@ -91,10 +109,10 @@ export interface SignerDeps {
   /** The key of the first phone to answer the QR with its secret (see discover.ts), on the attempt's pool. */
   discover(sk: Uint8Array, secret: string, relays: string[], signal: AbortSignal, pool: SignerPool): Promise<string>;
   /**
-   * `connect(perms)`: NIP-46 connect, asking for exactly these permissions. `switchRelays()`: the phone's
-   * preferred relays, now used (`bp.relays`), or false if it named none.
+   * `connect(perms)`: NIP-46 connect, asking for exactly these permissions. `sendRequest`: a raw NIP-46 request
+   * (switch_relays), answered without changing the signer.
    */
-  fromBunker(sk: Uint8Array, bp: BunkerPointer, pool: SignerPool): RemoteSigner & { connect(perms: string[]): Promise<void>; switchRelays?(): Promise<boolean>; bp?: { relays: string[] } };
+  fromBunker(sk: Uint8Array, bp: BunkerPointer, pool: SignerPool): RemoteSigner & { connect(perms: string[]): Promise<void>; sendRequest?(method: string, params: string[]): Promise<string> };
   parseBunkerInput(input: string): Promise<BunkerPointer | null>;
 }
 
@@ -180,18 +198,25 @@ export class PairingAttempt {
       const remote = await deps.discover(clientSecret, secret, options.relays, self.#abort.signal, self.#open());
       self.#closePool();
       self.#check();
-      const signer = deps.fromBunker(clientSecret, { pubkey: remote, relays: [...options.relays], secret: null }, self.#open());
-      self.#signer = signer;
-      // Ordering on: the phone may prefer other relays from now on (NIP-46 switch_relays). They are used, and
-      // saved, if it names any; a phone that doesn't answer within a second keeps the QR's.
       let relays = [...options.relays];
-      if (!options.identityOnly && signer.switchRelays) {
-        let wait: ReturnType<typeof setTimeout> | undefined;
-        const moved = await Promise.race([signer.switchRelays().catch(() => false), new Promise<false>((r) => { wait = setTimeout(() => r(false), SWITCH_WAIT_MS); })]);
-        clearTimeout(wait);
+      let signer = deps.fromBunker(clientSecret, { pubkey: remote, relays, secret: null }, self.#open());
+      self.#signer = signer;
+      // Ordering on: the phone may prefer other relays from now on (NIP-46 switch_relays). Asked here, without
+      // the signer acting on the answer: only a timely one counts, checked like any relay list; then the phone
+      // is talked to on exactly that list, which is the one saved.
+      if (!options.identityOnly && signer.sendRequest) {
+        const named = await preferredRelays(signer.sendRequest.bind(signer));
         self.#check();
-        const named = (signer.bp?.relays ?? []).filter((u) => typeof u === 'string' && /^wss?:\/\/\S+$/.test(u)).slice(0, MAX_SIGNER_RELAYS);
-        if (moved && named.length) relays = named;
+        if (named.length && [...named].sort().join() !== [...relays].sort().join()) {
+          const before = signer;
+          self.#signer = null;
+          try { await before.close?.(); } catch { /* closed anyway */ }
+          self.#closePool();
+          self.#check();
+          relays = named;
+          signer = deps.fromBunker(clientSecret, { pubkey: remote, relays, secret: null }, self.#open());
+          self.#signer = signer;
+        }
       }
       return { signer, clientSecret, bunker: { pubkey: remote, relays } };
     }));
