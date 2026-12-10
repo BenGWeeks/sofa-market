@@ -33,18 +33,24 @@
 
   // How the shop is rated: the reviews of its listings, asked for once they have all been read
   // (at most MAX_REVIEWED of them, in one question). The answer belongs to that set of listings: if
-  // Try again brings a different set, it is asked again, and an answer about an older set is dropped.
-  let reviews = $state.raw<Review[] | null>(null), reviewsFailed = $state(false), reviewsFor = '';
+  // Try again brings a different set, it is asked again, and an answer about an older set is dropped;
+  // if it brings none at all, there is no rating.
+  let reviews = $state.raw<Review[] | null>(null), reviewsFailed = $state(false), reviewsPartial = $state(false), reviewsFor = '';
   const titles = $derived(new Map(live.products.map((p) => [p.address, p.title])));
   const rating = $derived(reviews?.length ? summarise(reviews) : null);
-  const reviewed = $derived(live.ended && !live.down ? live.products.slice(0, MAX_REVIEWED).map((p) => p.address).sort() : []);
+  // null while the listings are still being read: what is shown stays until they have been.
+  const reviewed = $derived(!live.ended ? null : live.down ? [] : live.products.slice(0, MAX_REVIEWED).map((p) => p.address).sort());
   $effect(() => {
-    const addresses = reviewed, key = addresses.join(' ');
-    if (!addresses.length || key === reviewsFor) return;
+    const addresses = reviewed;
+    if (!addresses) return;
+    const key = addresses.join(' ');
+    if (key === reviewsFor) return;
     reviewsFor = key;
     reviews = null;
     reviewsFailed = false;
-    app.catalog.reviewsOf(addresses).then((r) => { if (reviewsFor === key) reviews = r; }, () => { if (reviewsFor === key) reviewsFailed = true; });
+    reviewsPartial = false;
+    if (!addresses.length) return;
+    app.catalog.reviewsOf(addresses).then((r) => { if (reviewsFor === key) { reviews = r.items; reviewsPartial = r.partial; } }, () => { if (reviewsFor === key) reviewsFailed = true; });
   });
 </script>
 
@@ -70,7 +76,7 @@
   {:else if live.products.length}<ProductGrid products={live.products} shops={false} autofocus />
   {:else if live.down}<Unreachable onretry={load} />
   {:else}<p class="empty">This shop has nothing listed right now.</p>{/if}
-  {#if live.ended && live.products.length}<Reviews {reviews} {reviewsFailed} {titles} />{/if}
+  {#if live.ended && live.products.length}<Reviews {reviews} {reviewsFailed} partial={reviewsPartial} {titles} />{/if}
 </section>
 
 <style>

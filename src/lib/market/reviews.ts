@@ -7,8 +7,8 @@
  *     about, and it has a rating labelled exactly "thumb", from 0 to 1;
  *   - one review per author per listing: the newest (it is replaceable), ties to the lower id;
  *   - text is plain, trimmed and capped; categories are short words, and only so many;
- *   - only so many are read (charged before they are even looked at: see REVIEW_INGRESS), and none
- *     dated more than a few minutes ahead;
+ *   - only so many are read from each relay, and in all, rejected ones counting too (see
+ *     REVIEW_BUDGET), and none dated more than a minute ahead;
  *   - a comment counts only with exactly one root (`A`), this listing, and one root kind (`K`), 30402.
  * What is asked for names only the listings, never anything about whoever is watching.
  */
@@ -24,13 +24,16 @@ export const MAX_COMMENTS = 50;
 export const MAX_TEXT = 1000;
 const MAX_CATEGORIES = 6;
 /** A little clock difference is allowed; anything further ahead is not believed. */
-export const AHEAD_S = 5 * 60;
+export const AHEAD_S = 60;
 /**
- * What the relays may send for one page's reviews or comments, all told, counted before any of it
- * is read: rejected messages count too. A real review is a few hundred characters.
+ * How many events one page's reviews or comments may take from each relay (more, and that relay
+ * alone is cut off) and from all of them together. Rejected events count too.
  */
-export const REVIEW_INGRESS = { maxFrameChars: 64 * 1024, maxMessages: 1500, maxChars: 4 * 1024 * 1024 };
-export const COMMENT_INGRESS = { maxFrameChars: 64 * 1024, maxMessages: 600, maxChars: 2 * 1024 * 1024 };
+export const REVIEW_BUDGET = { perRelay: 300, total: 1500 };
+export const COMMENT_BUDGET = { perRelay: 100, total: 500 };
+
+/** What was found, and whether it may not be all: a relay was cut off, didn't answer in time, or was down. */
+export interface Found<T> { items: T[]; partial: boolean }
 
 export interface Review { id: string; author: string; listing: string; thumb: number; categories: [string, number][]; text: string; at: number }
 export interface Comment { id: string; author: string; text: string; at: number }

@@ -124,6 +124,18 @@ describe('reviews on a product', () => {
     expect((scrolled.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.top).toBeGreaterThan(pane.scrollTop);
   });
 
+  it('says when a relay didn’t answer in full, so there may be more', async () => {
+    const events = [listing('vase'), review(0, VASE, '1', 'Lovely glaze.')];
+    await start({ [PLEB]: relay(events) });
+    await open();
+    expect(section()!.querySelector('.warn')).toBeNull();
+    // One relay never answers (one that sends too much is cut off, which says the same: see relays.test).
+    await start({ [PLEB]: relay(events), 'nos.lol': { events: [], after: 'silent' } });
+    await open();
+    expect(section()!.querySelector('.warn')!.textContent).toBe('Some relays didn’t answer: there may be more.');
+    expect(section()!.textContent).toContain('Lovely glaze.');
+  });
+
   it('says which of reviews and comments couldn’t be read, showing whatever could', async () => {
     const events = [listing('vase'), review(0, VASE, '1', 'Lovely glaze.'), signed(people[4]!, 1111, [['A', VASE], ['K', '30402']], 'Does it come in green?', NOW + 5)];
     const silentFor = (kind: number) => { const r = relay(events, (f) => (f.kinds?.includes(kind) ? 'silent' : 10)); return new Proxy({}, { get: () => r }) as Record<string, FakeRelay>; };
@@ -142,22 +154,33 @@ describe('reviews on a product', () => {
   });
 
   it('asks about its reviewers the same way on a TV that has seen them before as on a new one', async () => {
+    const ANN = getPublicKey(people[0]!);
     const events = [listing('vase'), listing('jug'), review(0, VASE, '1', 'Nice'), review(0, JUG, '1', 'Also nice'), review(1, JUG, '0', 'Leaks'), named(0, 'Ann'), named(1, 'Bob')];
     const profiles = () => asked.filter((f) => f.kinds?.includes(0) && f.authors?.some((a) => people.some((p) => getPublicKey(p) === a))).map((f) => JSON.stringify(f));
-    // A new TV opens the jug.
+    // A new TV opens the jug; another new one opens Ann's own shop.
     await start({ [PLEB]: relay(events) });
+    asked = []; // (what the home page asked about is another page's)
     await open(JUG);
-    const cold = profiles();
-    expect(cold.length).toBeGreaterThan(0);
-    // This TV opened the vase first (so knows Ann), then the jug: the same question about the jug's reviewers.
+    const jug = profiles();
+    expect(jug.length).toBeGreaterThan(0);
+    await start({ [PLEB]: relay(events) });
+    asked = [];
+    app.router.push({ name: 'shop', pubkey: ANN }); await pass(9000);
+    const shop = profiles();
+    expect(shop.length).toBeGreaterThan(0);
+    // This TV opened the vase first (Ann's review, with her name), then the jug, then Ann's shop.
     asked = [];
     await start({ [PLEB]: relay(events) });
     await open(VASE);
-    expect(app.face(getPublicKey(people[0]!)).status).toBe('known');
+    expect(section()!.querySelector('article .head strong')!.textContent).toBe('Ann');
     app.router.back(); await pass(1000);
     asked = [];
     await open(JUG);
-    expect(profiles()).toEqual(cold);
+    expect(profiles()).toEqual(jug);
+    app.router.back(); await pass(1000);
+    asked = [];
+    app.router.push({ name: 'shop', pubkey: ANN }); await pass(9000);
+    expect(profiles()).toEqual(shop); // reviewers' names are never shops' names
   });
 
   it('asks the same of the relays, whatever this TV has seen before', async () => {
@@ -178,6 +201,25 @@ describe('reviews on a product', () => {
 });
 
 describe('a shop’s reviews', () => {
+  it('has no rating once Try again finds no listings', async () => {
+    let listed = true;
+    const pleb = relay([listing('vase'), review(0, VASE, '1', 'Lovely.')], (f) => (f.kinds?.includes(30402) && !listed ? 'silent' : 10));
+    const pleb2: FakeRelay = { ...pleb, get events() { return listed ? [listing('vase'), review(0, VASE, '1', 'Lovely.')] : [review(0, VASE, '1', 'Lovely.')]; } };
+    let conduitUp = false;
+    const conduit: FakeRelay = { events: [], after: ((f: Filter) => (f.kinds?.includes(30402) && !conduitUp ? 'silent' : 10)) as never };
+    await start({ [PLEB]: pleb2, 'relay.conduit.market': conduit });
+    app.router.push({ name: 'shop', pubkey: SHOP });
+    for (let i = 0; i < 40 && !document.querySelector('[data-key="retry"]'); i++) await pass(250);
+    await pass(3000);
+    expect([...document.querySelectorAll('.shop .chip')].map((c) => c.textContent)).toContain('Score 100% · 1 review');
+    listed = false; conduitUp = true;
+    pleb2.after = (() => 10) as never;
+    document.querySelector<HTMLElement>('[data-key="retry"]')!.click();
+    await pass(9000);
+    const chips = [...document.querySelectorAll('.shop .chip')].map((c) => c.textContent);
+    expect(chips.some((c) => c?.startsWith('Score'))).toBe(false);
+  });
+
   it('belong to the listings shown: Try again with different ones asks again, and drops the older answer', async () => {
     const CUP = `30402:${SHOP}:cup`;
     const events = [listing('vase'), listing('jug'), review(0, VASE, '1', 'Lovely.'), review(1, CUP, '0', 'Chipped.')];

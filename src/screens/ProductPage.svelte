@@ -86,15 +86,16 @@
   onMount(load);
   // What buyers say about it. Asked for by this listing's address alone, as soon as the page opens.
   // Each read has its own outcome: one failing never makes the other look empty.
-  let reviews = $state.raw<Review[] | null>(null), comments = $state.raw<Comment[] | null>(null), reviewsFailed = $state(false), commentsFailed = $state(false);
+  let reviews = $state.raw<Review[] | null>(null), comments = $state.raw<Comment[] | null>(null), reviewsFailed = $state(false), commentsFailed = $state(false), reviewsPartial = $state(false);
   onMount(() => {
     let gone = false;
     void Promise.allSettled([app.catalog.reviewsOf([address]), app.catalog.commentsOn(address)]).then(([r, c]) => {
       if (gone) return;
-      reviews = r.status === 'fulfilled' ? r.value : null;
+      reviews = r.status === 'fulfilled' ? r.value.items : null;
       reviewsFailed = r.status === 'rejected';
-      comments = c.status === 'fulfilled' ? c.value : null;
+      comments = c.status === 'fulfilled' ? c.value.items : null;
       commentsFailed = c.status === 'rejected';
+      reviewsPartial = (r.status === 'fulfilled' && r.value.partial) || (c.status === 'fulfilled' && c.value.partial);
     });
     return () => { gone = true; };
   });
@@ -220,7 +221,7 @@
       {/if}
     </div>
   </section>
-  <Reviews {reviews} {reviewsFailed} {comments} {commentsFailed} />
+  <Reviews {reviews} {reviewsFailed} {comments} {commentsFailed} partial={reviewsPartial} />
 {/if}
 
 <style>

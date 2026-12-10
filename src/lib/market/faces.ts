@@ -86,27 +86,10 @@ export class Faces {
     if (this.opts.store) this.#saving ??= setTimeout(() => this.#save(), SAVE_MS);
   }
 
-  /**
-   * Ask about every one of these, known or not, together (sorted, in batches), and never again by
-   * itself afterwards. For a page whose questions must depend only on the page, never on what this
-   * TV happened to see before (reviewers): what is already known just shows sooner.
-   */
-  async lookUp(pubkeys: Iterable<string>): Promise<void> {
-    const all = [...new Set(pubkeys)].sort();
-    for (const p of all) { const a = this.#asked.get(p); this.#asked.set(p, { tries: (a?.tries ?? 0) + 1, next: Infinity, ended: !!a?.ended }); }
-    await this.#ask(all, false);
-  }
-
   async #flush(): Promise<void> {
     this.#gather = undefined;
     const all = [...this.#queue].sort();
     this.#queue.clear();
-    await this.#ask(all, true);
-    this.#planRetry();
-  }
-
-  /** `retry`: one not found may be asked about again later (see RETRY_MS). */
-  async #ask(all: string[], retry: boolean): Promise<void> {
     const batches: string[][] = [];
     for (let i = 0; i < all.length; i += BATCH) batches.push(all.slice(i, i + BATCH));
     await Promise.all(batches.map(async (batch) => {
@@ -116,10 +99,11 @@ export class Faces {
       } catch { /* nobody answered: the same as not found, for now */ }
       for (const p of batch) {
         const tries = this.#asked.get(p)?.tries ?? 1;
-        this.#asked.set(p, { tries, ended: true, next: retry && missed.has(p) ? this.#now() + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]! : Infinity });
+        this.#asked.set(p, { tries, ended: true, next: missed.has(p) ? this.#now() + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]! : Infinity });
       }
       this.opts.onChange?.();
     }));
+    this.#planRetry();
   }
 
   #now(): number { return (this.opts.now ?? Date.now)(); }

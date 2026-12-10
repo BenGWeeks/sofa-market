@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import type { Filter } from 'nostr-tools/filter';
 import { describe, expect, it } from 'vitest';
 import { Catalog, MAX_REVIEWED } from '../src/lib/market/catalog';
-import { asPercent, MAX_REVIEWS, MAX_TEXT, newestComments, newestPerAuthor, parseComment, parseReview, REVIEW_INGRESS, reviewScore, summarise, type Review } from '../src/lib/market/reviews';
+import { asPercent, MAX_REVIEWS, MAX_TEXT, newestComments, newestPerAuthor, parseComment, parseReview, REVIEW_BUDGET, reviewScore, summarise, type Review } from '../src/lib/market/reviews';
 import type { Query } from '../src/lib/nostr/query';
 import { fakeQuery, MERCHANT, signed } from './helpers/fakes';
 
@@ -39,12 +39,12 @@ describe('which reviews count', () => {
     }
   });
 
-  it('is not believed from more than five minutes in the future', () => {
+  it('is not believed from more than a minute in the future', () => {
     const at = (t: number) => parseReview(review(0, `a:${VASE}`, [['1', 'thumb']], 'x', t), listings, NOW);
-    expect([at(NOW + 3600), at(NOW + 301)]).toEqual([null, null]);
-    expect([at(NOW + 60), at(NOW + 300)].every(Boolean)).toBe(true);
+    expect([at(NOW + 3600), at(NOW + 300), at(NOW + 61)]).toEqual([null, null, null]);
+    expect([at(NOW + 30), at(NOW + 60)].every(Boolean)).toBe(true);
     const comment = (t: number) => parseComment(signed(people[1]!, 1111, [['A', VASE], ['K', '30402']], 'x', t), VASE, NOW);
-    expect([comment(NOW + 301), !!comment(NOW + 300)]).toEqual([null, true]);
+    expect([comment(NOW + 61), !!comment(NOW + 60)]).toEqual([null, true]);
   });
 
   it('keeps its text plain, without tricks, and capped', () => {
@@ -118,7 +118,7 @@ describe('asking for them', () => {
       signed(curator, 10000, [['p', getPublicKey(muted)]]),
     ];
     const catalog = new Catalog({ relays: ['wss://r.invalid'], query: fakeQuery(events, log), curatorPubkey: getPublicKey(curator) });
-    const got = await catalog.reviewsOf([VASE, JUG]);
+    const got = (await catalog.reviewsOf([VASE, JUG])).items;
     expect(got.map((x) => [x.listing, x.thumb, x.text])).toEqual([[VASE, 0, 'changed my mind'], [JUG, 1, 'Lovely.']]);
     const asked = log.filter((f) => f.kinds?.includes(31555));
     expect(asked).toEqual([{ kinds: [31555], '#d': [`a:${VASE}`, `a:${JUG}`], limit: 200 }]);
@@ -136,9 +136,9 @@ describe('asking for them', () => {
     const mine = [review(0, `a:${VASE}`, [['1', 'thumb']], 'first thoughts', NOW), review(0, `a:${VASE}`, [['0', 'thumb']], 'changed my mind', NOW + 10)];
     let options: Parameters<Query>[2];
     const query: Query = async (_r, _f, o) => { options = o; return [mine[0]!, ...crowd, mine[1]!]; };
-    const got = await new Catalog({ relays: ['wss://r.invalid'], query }).reviewsOf([VASE]);
+    const got = (await new Catalog({ relays: ['wss://r.invalid'], query }).reviewsOf([VASE])).items;
     expect(got).toHaveLength(MAX_REVIEWS);
     expect(got.filter((x) => x.author === getPublicKey(people[0]!)).map((x) => x.text)).toEqual(['changed my mind']);
-    expect(options?.ingress).toEqual(REVIEW_INGRESS); // and the relays' messages were charged before they were read
+    expect(options?.budget).toEqual(REVIEW_BUDGET); // bounded per relay and in all
   });
 });

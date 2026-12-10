@@ -217,7 +217,8 @@ there. Down scrolls through them like any text.
 
 A shop's page has the same section, made from the reviews of its listings, each saying which listing
 it is about. Its score also sits beside the listing count. If "Try again" brings a different set of
-listings, their reviews are asked for again, and an answer about the old set is ignored.
+listings, their reviews are asked for again, and an answer about the old set is ignored. If it brings
+none, there is no score.
 
 Everything in a review comes from a stranger, so:
 
@@ -228,16 +229,17 @@ Everything in a review comes from a stranger, so:
 - **One review per person per listing:** the newest of everything received, chosen before the list
   is cut to length.
 - **Limits.** Text is plain and capped at 1,000 characters. At most 200 reviews and 50 comments are
-  shown, none dated more than five minutes ahead. What the relays may send for them is limited before
-  any of it is read: a message over 64 KB is dropped unread, rejected messages count too, and once
-  the budget is spent the request is closed. A shop's reviews come from its first 60 listings, in one
-  request.
-- **Pictures and names** come from reviewers' profiles. They follow the same picture rules as shop
-  pictures, and are shown small and loaded only when on screen. Authors the curator has muted are
-  left out.
+  shown, none dated more than a minute ahead. Each relay may send at most 300 events for a page's
+  reviews (100 for comments), rejected ones counting too: past that, that relay alone is cut off.
+  At most 1,500 (500) are read from all of them together. If a relay was cut off, didn't answer in
+  time, or was down, the section says "Some relays didn't answer: there may be more." A shop's
+  reviews come from its first 60 listings, in one request.
+- **Pictures and names** come from reviewers' profiles, asked for by each page and kept nowhere:
+  not on this TV, and not with shops' names. Pictures follow the same rules as shop pictures, and
+  are shown small and loaded only when on screen. Authors the curator has muted are left out.
 - **Nothing about you is asked for.** Each request names only the listings, and the profile request
-  names every reviewer on the page, even ones this TV already knows. So the requests are the same
-  whatever this TV has looked at before.
+  names every reviewer on the page. So the requests are the same whatever this TV has looked at
+  before, and so are the requests of every later page.
 - **Nothing is posted.** The TV never writes a review or a comment.
 
 If no relay answers about reviews, or about comments, the section says which, quietly, and still

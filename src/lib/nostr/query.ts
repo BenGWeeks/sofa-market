@@ -24,19 +24,19 @@ export interface QueryOptions {
   /** The relays that matter most for this question: these get longer (KEY_WAIT_MS) to answer. */
   key?: string[];
   /** Called once, when reading has really ended: everything found, and which key relays hadn't finished. */
-  onDone?: (all: NostrEvent[], missing: string[]) => void;
+  onDone?: (all: NostrEvent[], missing: string[], complete: boolean) => void;
+  /**
+   * For strangers' content (reviews, comments): every event a relay sends counts, rejected ones
+   * too. A relay that sends more than `perRelay` is cut off (only that relay); once `total` have
+   * come from all of them, reading stops. `complete` (onDone) then says whether every relay
+   * answered in full: none cut off, none still to answer, none down.
+   */
+  budget?: { perRelay: number; total: number };
   /** Wait for the `key` relays for as long as there is, not just a little longer than for the others. */
   patient?: boolean;
   /** Stop waiting for stragglers as soon as this says there is enough. `open`: key relays still to finish. */
   enough?: (open: number) => boolean;
-  /**
-   * For strangers' content (reviews, comments): limits charged on every message a relay sends for
-   * this question before it is even read, wanted or not. A message over `maxFrameChars` is dropped
-   * unread; once `maxMessages` or `maxChars` is spent, the question ends with what it has.
-   */
-  ingress?: Ingress;
 }
-export interface Ingress { maxFrameChars: number; maxMessages: number; maxChars: number }
 export type Query = (relays: string[], filter: Filter, options?: QueryOptions) => Promise<NostrEvent[]>;
 
 /** Too few relays answered to say that there is nothing to show. */
@@ -46,11 +46,7 @@ export class RelaysDownError extends Error {
 
 /** The part of a relay connection this needs (so tests can stand in for one). */
 export interface RelayLike {
-  subscribe(filters: Filter[], on: {
-    onevent: (ev: NostrEvent) => void; oneose: () => void; onclose: () => void; alreadyHaveEvent: (id: string) => boolean; eoseTimeout: number;
-    /** Each message for this subscription, by its length, before it is read. False: drop it unread. */
-    onframe?: (chars: number) => boolean;
-  }): { close(): void };
+  subscribe(filters: Filter[], on: { onevent: (ev: NostrEvent) => void; oneose: () => void; onclose: () => void; alreadyHaveEvent: (id: string) => boolean; eoseTimeout: number; oninvalidevent?: (ev: unknown) => void }): { close(): void };
 }
 export type Connect = (url: string, timeoutMs: number) => Promise<RelayLike>;
 
@@ -89,17 +85,17 @@ export function tidy(filter: Filter): Filter {
   return out as Filter;
 }
 
-export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone, ingress } = {}) =>
+export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone, budget } = {}) =>
   new Promise((resolve, reject) => {
-    if (!relays.length) { onDone?.([], []); resolve([]); return; }
+    if (!relays.length) { onDone?.([], [], true); resolve([]); return; }
     const filter = tidy(asked);
     const found = new Map<string, NostrEvent>();
     const subs: { close(): void }[] = [];
     // Key relays that haven't sent everything (yet).
     const missing = new Set(key.filter((url) => relays.includes(url)));
     const keys = missing.size;
-    const perRelay = Math.min(filter.limit ?? MAX_PER_RELAY, MAX_PER_RELAY);
-    let answered = 0, ended = 0, chars = 0, over = false;
+    const perRelay = budget?.perRelay ?? Math.min(filter.limit ?? MAX_PER_RELAY, MAX_PER_RELAY);
+    let answered = 0, ended = 0, chars = 0, over = false, cut = false, received = 0;
     let keysOpen = keys;
     let grace: ReturnType<typeof setTimeout> | undefined, patience: ReturnType<typeof setTimeout> | undefined, early: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
@@ -112,18 +108,9 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
       for (const s of subs) s.close();
       // Nothing found proves nothing if most relays, or all the ones that matter, never answered.
       if (!found.size && (answered * 2 < relays.length || (keys && missing.size === keys))) reject(new RelaysDownError());
-      else { onDone?.([...found.values()], [...missing]); resolve([...found.values()]); }
+      else { onDone?.([...found.values()], [...missing], !cut && answered === relays.length); resolve([...found.values()]); }
     };
     const limit = setTimeout(finish, maxWaitMs);
-    // Charged before anything is read, so a relay sending junk (or too much) costs little.
-    let frames = 0, frameChars = 0;
-    const onframe = ingress && ((n: number): boolean => {
-      if (over) return false;
-      frames++;
-      frameChars += n;
-      if (frames > ingress.maxMessages || frameChars > ingress.maxChars) { finish(); return false; }
-      return n <= ingress.maxFrameChars;
-    });
 
     for (const url of relays) {
       let done = false, sent = 0;
@@ -146,7 +133,9 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
       };
       /** One more event from this relay. False once it has sent more than it was asked for. */
       const within = (): boolean => {
+        if (budget && ++received > budget.total) { cut = true; finish(); return false; }
         if (++sent <= perRelay) return true;
+        if (budget) cut = true;
         if (!done) { end(true); sub?.close(); }
         return false;
       };
@@ -158,7 +147,7 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
             const size = sizeOf(ev);
             if (size === Infinity) return;
             chars += size;
-            if (chars > MAX_TOTAL_CHARS) { finish(); return; }
+            if (chars > MAX_TOTAL_CHARS) { cut = true; finish(); return; }
             found.set(ev.id, ev);
             onEvent?.(ev);
             if (enough?.(keysOpen)) grace ??= setTimeout(finish, GRACE_MS);
@@ -166,10 +155,11 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
           oneose: () => end(true),
           onclose: () => end(false),
           // Checking a signature is the slow part, so don't check the same event once per relay.
-          alreadyHaveEvent: (id) => { const had = found.has(id); if (had) within(); return had || done; },
+          alreadyHaveEvent: (id) => { const had = found.has(id); if (had && !done && !over) within(); return had || done; },
           // The library would otherwise call a silent relay "finished" after its own timeout.
           eoseTimeout: maxWaitMs + 60_000,
-          ...(onframe ? { onframe } : {}),
+          // With a budget, what the library turned away (wrong kind, bad signature) counts as well.
+          ...(budget ? { oninvalidevent: () => { if (!over && !done) within(); } } : {}),
         });
         if (over || done) sub.close(); else subs.push(sub);
       }).catch(() => end(false));
