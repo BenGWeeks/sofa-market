@@ -168,11 +168,15 @@ marketplace takes part. Every kind 30402 listing is treated the same, whichever 
 | Status | shop; buyer only to cancel | 16, `3` | order number, `pending` / `confirmed` / `processing` / `completed` / `cancelled` |
 | Shipping | shop | 16, `4` | order number, `processing` / `shipped` / `delivered` / `exception`, tracking |
 | Note | either | 14 | order number, plain text |
-| Receipt | buyer | 17 | order number, amount, the invoice and its proof |
+| Receipt | buyer | 17 | order number, amount, the invoice and its proof (never without the proof) |
 
 Each one is an unsigned message, sealed by your phone (kind 13) and put in a gift wrap (kind 1059)
-that only the shop can open. A second copy is wrapped to you. **Nothing about an order is public**, and
-the code refuses to send anything but a gift wrap.
+that only the shop can open. A second copy is wrapped to you. The code refuses to send anything but a
+gift wrap for an order.
+
+**What counts as an answer.** Only a message sealed by that shop, naming this order, in the spec's
+format and in date. One that is older than what was already acted on changes nothing, also after a
+restart. Seals with tags, and messages that are signed, are refused as NIP-59 says.
 
 **Where it goes.** To the relays in the shop's kind 10050 list (NIP-17), and nowhere else. If the shop
 has no list, or the list can't be read, there is no order and the screen says which of the two it was.
@@ -180,19 +184,23 @@ Answers are read from your own kind 10050 relays, so you need a list too; this a
 you. The marketplaces' relays are used for reading listings. They carry an order only if the shop lists
 them.
 
-**Who can see what.**
+**Who can see what.** The order and your delivery details are private between you and the shop. Relays
+and the payment provider still see some facts:
 
 | Who | What they can see |
 |---|---|
 | The shop | The order, your delivery details and your public key |
-| The shop's inbox relays | That the shop received a message, roughly when, how big it was, and this TV's internet address |
+| The shop's inbox relays | That the shop received a message, when it arrived, roughly how big it was, and this TV's internet address |
 | Your own inbox relays | The same about you, and that you read your inbox |
 | The relays listings and profiles are read from | Which listings and shop this TV looked up and, asked separately, your public key (to find your inbox list) |
-| The shop's payment provider | The amount, and this TV's internet address |
+| The shop's payment provider | The amount, when it's paid and, if the TV asks it for the invoice, this TV's internet address |
 | Your signer's relay | That the TV and your phone are talking |
 
-A relay that is on both lists could guess, from the address and the timing, that you and the shop are
-in touch.
+A relay that is on both lists, or two that compare notes, could guess from the address and the timing
+that you and the shop are in touch.
+
+**A marketplace's website** is offered at checkout only when the shop can't take a direct order (no inbox
+list, no usable shipping, or ecash only). The button says that you leave for that website.
 
 ### Paying
 
@@ -201,27 +209,53 @@ The shop chooses, with `payment_preference` in its profile:
 - **`manual`, or nothing set:** the order is sent, and the TV waits for the shop's own payment request.
   It never fetches an invoice by itself.
 - **`manual`, with a recommended app** (kinds 31989 and 31990): the spec says the buyer must be sent to
-  that app. The TV shows its link as a QR code and sends no order.
+  that app. This comes before every other check. The TV shows the app's own link as a QR code and sends
+  no order.
 - **`lud16`:** the spec lets the buyer pay the shop's Lightning address directly. Many shops' software
   can't read these orders yet, so the TV first waits for any answer from the shop. `LUD16_PAYMENT` in
-  `src/lib/market/preferences.ts` is the one setting for this.
+  `src/lib/market/preferences.ts` is the one setting for this. If the shop stays silent you can keep
+  waiting or cancel. The invoice shows only once the shop's inbox has the message that goes with it.
 - **`ecash`:** not supported yet, and the screen says so.
 
 A payment request counts only if its seal is the shop's, it names this order, and the invoice is for the
 amount it says. If that isn't the amount you agreed, both are shown and you decide. Every invoice is
-checked for its checksum, mainnet, amount and expiry.
+checked for its checksum, signature, mainnet, amount and expiry.
 
-**You pay from your phone**, by scanning the QR code. If the TV can see the payment (LUD-21 `verify`, or the shop
-says so) it sends the receipt itself. If not, press "I've paid". A receipt that can't be delivered stays
-pending, is kept across restarts, and is tried again.
+**Who gets the money.** The screen names the payment provider, or the Lightning node that signed the
+invoice. The TV can check that the shop chose that address. It can't prove that the provider passes the
+money on to the shop.
+
+**You pay from your phone**, by scanning the QR code. Four things are kept apart, on screen and in storage:
+
+- **Proven:** the TV has the payment's proof (its preimage), from the provider (LUD-21 `verify`) or typed in
+  from your wallet, and it fits that invoice. Only then is a receipt sent. One that can't be delivered stays
+  pending, is kept across restarts, and is tried again.
+- **The provider says it's paid,** without proof.
+- **You say you've paid.** The shop gets that as a plain message, not as a receipt.
+- **The shop says it's paid.**
+
+**Not paying twice.** Every invoice that was shown stays on record and is watched until a day after it runs
+out, also when it was replaced or the order was cancelled. No other invoice is shown until you say that
+the last one wasn't paid. If two were paid, or a cancelled order was, the screen says so and can ask the
+shop for the money back.
 
 ### What else it does
 
 - **Fresh at checkout.** The listing, stock, shipping option and exchange rate are read again. An
-  exchange rate older than five minutes is refused, and so is a shipping option that doesn't cover the country.
+  exchange rate older than ten minutes is refused, and so is a shipping option that doesn't cover the country.
+- **Delivery the TV can't price.** If an option has a weight, size or region limit, or a price that depends
+  on weight, size or distance, the order asks the shop for the total. Nothing is paid until the shop has
+  named it and you have agreed.
+- **Posted or digital?** If a listing has shipping options but doesn't say it's physical, you are asked. Your
+  address is only needed, and only sent, if something is posted.
 - **One order, once.** It is saved as "sending" before anything leaves, so a timeout or a restart
-  carries on with the same order instead of making a second one. Only ciphertext is saved.
-- **Cancel** before paying sends the shop a `cancelled` status.
+  carries on with the same order instead of making a second one. The same filled cart can't be ordered
+  twice. Only ciphertext is saved.
+- **One window.** A second window of the app can't order anything or change an order.
+- **Each account has its own orders.** Signing out, or in with another key, hides them, stops their messages
+  and clears what was read.
+- **Cancel** before paying sends the shop a `cancelled` status. A cancellation stays on screen whatever
+  shipping message comes later.
 - **Cart per shop.** Each shop is a separate order and payment, as the protocol needs.
 - **Sign in only with a NIP-46 remote signer.** Scan a `nostrconnect://` QR code with a signer
   on your phone (for example Amber), or enter a `bunker://` link. An `nsec`, `ncryptsec` or raw
@@ -272,13 +306,18 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
   (NIP-46). The only keys here are a throwaway NIP-46 client key and a single-use gift-wrap
   key per message. Neither can act as you.
 - **No wallet on the TV.** It shows an invoice as a QR code and never pays. When it asks a Lightning
-  address for one (`lud16` shops only), it sends the amount and nothing about the order, and only talks
-  https to public names.
+  address for one (`lud16` shops only), it sends the amount and nothing about the order. It only talks
+  https to public names, follows no redirects, and stops after 15 seconds or 256 KB. A browser can't see
+  which internet address a name leads to; a name that led to a device at home would still need a valid
+  certificate for that name.
 - **Delivery details** leave only inside a gift wrap to the shop (and your own copy). They are never
   logged, and never stored in readable form. The order history keeps a fixed list of fields, none of
   them an address. Previews show them redacted.
-- **`tests/capture.test.ts` checks all this** against fake relays and a fake payment server on this
-  machine: it searches every frame, request, stored value and log line for the buyer's details.
+- **A payment's proof** is stored readable on this TV from the moment it's known until the receipt is
+  delivered, so a restart can't lose it. Then it's removed.
+- **`tests/capture.test.ts` checks this** against fake relays and a fake payment server on this
+  machine: it searches every frame, request, stored value and log line for the buyer's details, and opens
+  the messages with a decoder that shares no code with the app.
 
 ## Status: what's done, and the gaps
 
@@ -296,8 +335,8 @@ Gaps and next steps:
 3. **Splits** (a share of the price for other people) aren't paid: the shop gets the whole total.
 4. **Ways to pay:** Lightning only. Payment requests for on-chain Bitcoin or ecash are shown as not supported.
 5. **Product variants**: sizes and colours show on the main listing. Choosing one happens on your phone.
-6. **Shipping**: regions, weight and size limits aren't checked, only mentioned. Conduit's
-   weight-table shipping policy isn't supported, so those items can't be checked out.
+6. **Shipping**: region, weight and size limits can't be checked, so those orders wait for the shop's own
+   price. Conduit's weight-table shipping policy isn't supported, so those items can't be checked out.
 7. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
 8. **Reviews** (kind 31555): no marketplace shows them yet, so neither does this app.
 9. **Featured** uses a curator list only if you set `VITE_CURATOR_PUBKEY`. Otherwise it shows
@@ -312,3 +351,7 @@ Gaps and next steps:
 12. **On-screen polish**: no UI test harness yet. Home, a product, a shop, search and Settings
     have been checked in headless Chromium at 1920x1080 against real listings, but not yet
     driven with the TV's remote.
+13. **Some inbox relays only take members.** Sofa Market logs in to relays with a throwaway key, so they
+    can't tell who you are. A relay that wants your real key won't take the order, and the screen says so.
+14. **Long inboxes.** The TV reads up to 4,000 recent messages at a time and says when there are more. It
+    follows an order for 90 days.
