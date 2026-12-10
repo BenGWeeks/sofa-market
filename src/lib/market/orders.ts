@@ -112,25 +112,18 @@ const mayHaveArrived = (r: OrderRecord): boolean => r.stage === 'sent' || !!r.an
  */
 const isOwedNotice = (r: OrderRecord, o: Outgoing): boolean =>
   o.to === 'shop' && (o.what === 'cancel' || o.what === 'unpaid' || (o.what === 'receipt' && r.attempts.some((a) => a.hash === o.hash && a.provenAt)));
-/** The shop's message a buyer's copy was queued with (right before it), while it is still queued. */
-const twinOf = (outbox: Outgoing[], mine: Outgoing): Outgoing | undefined => {
-  const before = outbox[outbox.findIndex((o) => o.wrap.id === mine.wrap.id) - 1];
-  return before && before.to === 'shop' && before.what === mine.what && before.hash === mine.hash ? before : undefined;
-};
+/** The shop's wrap a buyer's copy is a copy of (by its id, see `Outgoing.of`), while that is still queued. */
+const twinOf = (outbox: Outgoing[], mine: Outgoing): Outgoing | undefined =>
+  mine.of ? outbox.find((o) => o.to === 'shop' && o.wrap.id === mine.of) : undefined;
 /**
- * Takes the shop's messages that `gone` picks out of the queue for good. Each is queued for the shop
- * and then, right after it, for the buyer: the buyer's copy goes with it, unless the shop may have
- * it (it was tried), and then the copy is still sent.
+ * Takes the shop's messages that `gone` picks out of the queue for good. A buyer's copy of one goes
+ * with it, unless the shop may have it (it was tried), and then the copy is still sent. Copies are
+ * matched by the id of their own shop wrap, never by where they are queued.
  */
 const retire = (outbox: Outgoing[], gone: (o: Outgoing) => boolean): Outgoing[] => {
-  const out: Outgoing[] = [];
-  let dropped: Outgoing | null = null;
-  for (const o of outbox) {
-    if (o.to === 'shop') { dropped = gone(o) ? o : null; if (!dropped) out.push(o); continue; }
-    if (!(dropped && !dropped.tried && dropped.what === o.what && dropped.hash === o.hash)) out.push(o);
-    dropped = null;
-  }
-  return out;
+  const dropped = outbox.filter((o) => o.to === 'shop' && gone(o)), ids = new Set(dropped.map((o) => o.wrap.id));
+  const neverTried = new Set(dropped.filter((o) => !o.tried).map((o) => o.wrap.id));
+  return outbox.filter((o) => (o.to === 'shop' ? !ids.has(o.wrap.id) : !(o.of && neverTried.has(o.of))));
 };
 /**
  * Finished (cancelled, completed, received, closed here): everything still queued for the shop is
@@ -386,7 +379,7 @@ export class Orders {
       if (ended()) return refuse('Something in this order has just run out at the shop. Check the order again.');
       // From here on the order exists: saved first, then sent, then resumed for as long as it takes.
       try {
-        history.add(recordFromDraft(draft, 'live', pays, cartRev, [{ what: 'order', to: 'shop', wrap: wraps.shop }, { what: 'order', to: 'me', wrap: wraps.me }]));
+        history.add(recordFromDraft(draft, 'live', pays, cartRev, [{ what: 'order', to: 'shop', wrap: wraps.shop }, { what: 'order', to: 'me', wrap: wraps.me, of: wraps.shop.id }]));
       } catch (e) { return refuse(`This TV couldn’t save the order (${messageOf(e)}).`); }
       this.d.onChange?.();
       return { state: 'placed', waiting: await this.flush(form.orderId).catch(messageOf) };
@@ -403,7 +396,7 @@ export class Orders {
     // Anything else is saved whole, both wraps, or not at all, and sent at once.
     if (!AGAIN.includes(what)) {
       const shop = await this.sign(orderId, 'shop', template), me = await this.sign(orderId, 'me', template), more = also();
-      this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: shop }, { ...item, to: 'me', wrap: me }] });
+      this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: shop }, { ...item, to: 'me', wrap: me, of: shop.id }] });
       return this.flush(orderId);
     }
     const shop = await this.sign(orderId, 'shop', template), more = also(), now = this.own(orderId);
@@ -438,7 +431,7 @@ export class Orders {
     if (!template || createRumor(template, r.buyer).id !== c.rumor) { this.update(orderId, { copiesOwed: r.copiesOwed.filter((x) => !same(x)) }); return; }
     const me = await this.sign(orderId, 'me', template), now = this.own(orderId);
     if (!now.copiesOwed?.some(same)) return;
-    const at = now.outbox.findIndex((o) => o.wrap.id === c.shopWrap), mine: Outgoing = { what: c.what, ...(c.hash ? { hash: c.hash } : {}), to: 'me', wrap: me };
+    const at = now.outbox.findIndex((o) => o.wrap.id === c.shopWrap), mine: Outgoing = { what: c.what, ...(c.hash ? { hash: c.hash } : {}), to: 'me', wrap: me, of: c.shopWrap };
     const outbox = at < 0 ? [...now.outbox, mine] : [...now.outbox.slice(0, at + 1), mine, ...now.outbox.slice(at + 1)];
     const copiesOwed = now.copiesOwed.filter((x) => !same(x)), a = c.what === 'receipt' ? now.attempts.find((x) => x.hash === c.hash) : undefined;
     // The receipt is with the shop and now in the buyer's copy too: the proof isn't kept any longer.
@@ -500,6 +493,8 @@ export class Orders {
           if (item.to === 'shop' && !now.outbox.find(same)!.tried) {
             const outbox = now.outbox.map((o) => (same(o) ? { ...o, tried: true as const } : o));
             if (item.what === 'paid' && now.attempts.find((a) => a.hash === item.hash)?.notice === 'pending') this.patchAttempt(orderId, item.hash!, { notice: 'tried' }, { outbox });
+            // A correction that may reach the shop: from now on, the shop's latest word may be that it wasn't paid.
+            else if (item.what === 'unpaid') this.patchAttempt(orderId, item.hash!, { paidAccepted: undefined }, { outbox });
             else this.update(orderId, { outbox });
           }
           return true;
@@ -507,7 +502,7 @@ export class Orders {
           return false; // signed out, or it couldn't be saved: not sent
         }
       };
-      const triedBefore = !!item.tried;
+      const triedBefore = !!item.tried, hadAccepted = !!r.attempts.find((a) => a.hash === item.hash)?.paidAccepted;
       const { accepted, refused } = await dispatcher.deliver(item.wrap, { recipient, buyer: r.buyer, relays: inbox.relays }, mailbox, 'live', ready);
       if (!accepted.length) {
         const now = this.own(orderId);
@@ -516,6 +511,7 @@ export class Orders {
         if (!triedBefore && now.outbox.find(same)!.tried && refused.every((x) => !x.unclear)) {
           const outbox = now.outbox.map((o) => (same(o) ? without(o, 'tried') : o));
           if (item.what === 'paid' && now.attempts.find((a) => a.hash === item.hash)?.notice === 'tried') this.patchAttempt(orderId, item.hash!, { notice: 'pending' }, { outbox });
+          else if (item.what === 'unpaid' && hadAccepted) this.patchAttempt(orderId, item.hash!, { paidAccepted: true }, { outbox });
           else this.update(orderId, { outbox });
         }
         stuck ??= item;
@@ -524,7 +520,7 @@ export class Orders {
       }
       // The proof stays while the buyer's copy of the receipt is still to be made from it.
       const copyOwed = this.own(orderId).copiesOwed?.some((c) => c.what === 'receipt' && c.hash === item.hash);
-      if (item.to === 'shop' && item.hash && ['receipt', 'paid', 'unpaid'].includes(item.what)) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', ...(copyOwed ? {} : { preimage: undefined }) } : item.what === 'paid' ? { notice: 'sent' } : { correction: 'sent', toldPaid: undefined }, drop());
+      if (item.to === 'shop' && item.hash && ['receipt', 'paid', 'unpaid'].includes(item.what)) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', ...(copyOwed ? {} : { preimage: undefined }) } : item.what === 'paid' ? { notice: 'sent', paidAccepted: true } : { correction: 'sent', toldPaid: undefined, paidAccepted: undefined }, drop());
       else this.update(orderId, { ...drop(), ...(item.to === 'shop' && item.what === 'order' ? { stage: 'sent' } : {}), ...(item.to === 'shop' && item.what === 'cancel' ? { cancelNotice: 'sent' } : {}) });
     }
     return waiting;
@@ -828,7 +824,9 @@ export class Orders {
         // The question the provider reopened is answered on a finished order too. The shop already has "I've paid"
         // (that is why there is a correction): the correction is withdrawn, and nothing new is sent.
         this.patchAttempt(orderId, hash, { correction: undefined, reopened: undefined, notPaid: undefined }, { outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
-        return 'The shop already has your message that you’ve paid, so nothing more is sent.';
+        // Only said for sure when a relay took the claim and no correction has been tried since.
+        return a.paidAccepted ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
+          : 'This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
       }
       // "I didn't pay it" is taken back in the same write: a correction still queued never goes.
       if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined, correction: undefined, reopened: undefined }, { outbox: retire(this.own(orderId).outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
@@ -921,8 +919,8 @@ export class Orders {
         // News, so it counts for more than an earlier "I didn't pay it": the buyer is asked once more,
         // and a correction still waiting for this word isn't sent.
         const a = this.own(orderId).attempts.find((x) => x.hash === hash);
-        // A correction still waiting is held: it goes only once the buyer says again that they didn't pay.
-        if (!a?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined, ...(a?.verifying ? { correction: undefined, verifying: undefined } : a?.correction === 'pending' ? { reopened: true } : {}) });
+        // A correction still waiting, also one just asked for, is held: it goes only once the buyer says again that they didn't pay.
+        if (!a?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined, ...(a?.correction === 'pending' ? { reopened: true, verifying: undefined } : {}) });
       } else if (await preimageMatches(answer.preimage, hash)) this.settle(orderId, hash, answer.preimage);
       // A proof that doesn't fit the invoice means the answer isn't about this payment.
     }
@@ -935,8 +933,9 @@ export class Orders {
   private async lastWord(orderId: string, hash: string): Promise<boolean> {
     const find = () => this.own(orderId).attempts.find((a) => a.hash === hash)!, before = find();
     await this.poll(orderId, [before]);
+    // Proven: settle has withdrawn the correction. Newly settled: poll has held it for the buyer's answer (reopened).
     const a = find(), paid = !!a.provenAt || (!!a.settledAt && !before.settledAt);
-    this.patchAttempt(orderId, hash, { verifying: undefined, ...(paid ? { correction: undefined } : {}) });
+    this.patchAttempt(orderId, hash, { verifying: undefined });
     return paid;
   }
 

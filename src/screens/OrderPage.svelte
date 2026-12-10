@@ -170,11 +170,15 @@
     return r && hasWork(r) ? 'Not through yet. This TV keeps trying.' : '';
   }, 'Nothing is waiting to be sent any more'); // accepted, or no longer needed
 
+  /** Enough of the payment hash to tell two invoices for the same amount apart in a wallet. */
+  const shortHash = (a: PaymentAttempt) => `${a.hash.slice(0, 6)}…${a.hash.slice(-6)}`;
+  const which = (a: PaymentAttempt) => `${app.satsWithFiat(a.amountSats)}, payment hash ${shortHash(a)} (find this in your wallet)`;
+
   // Each dialog is about the invoice that was on screen when it opened, whatever arrives meanwhile.
   function sayPaid(a: PaymentAttempt) {
     app.router.openDialog({
       kind: 'confirm', title: 'Have you paid?',
-      body: `Say yes only if your wallet shows that ${app.satsWithFiat(a.amountSats)} went through. The shop gets a message from you, not a receipt, and checks its own wallet. If your wallet shows a proof of payment, you can enter that instead.`,
+      body: `Say yes only if your wallet shows that the payment of ${which(a)} went through. The shop gets a message from you, not a receipt, and checks its own wallet. If your wallet shows a proof of payment, you can enter that instead.`,
       confirmLabel: 'Yes, I’ve paid', cancelLabel: 'Not yet', onConfirm: () => act(() => app.orders.sayPaid(orderId, a.hash), () => ownSay(app.history.get(orderId), 'paid', a.hash)),
     });
   }
@@ -190,7 +194,7 @@
   function notPaid(a: PaymentAttempt) {
     app.router.openDialog({
       kind: 'confirm', danger: true, title: 'Sure you haven’t paid?',
-      body: `Look in your wallet first. If the payment of ${app.satsWithFiat(a.amountSats)} went through, or is still on its way, you’d pay twice. This TV can’t take a payment back.`,
+      body: `Look in your wallet first. If the payment of ${which(a)} went through, or is still on its way, you’d pay twice. This TV can’t take a payment back.`,
       confirmLabel: 'I haven’t paid', cancelLabel: 'Go back', onConfirm: () => act(() => app.orders.sayNotPaid(orderId, a.hash), () => ownSay(app.history.get(orderId), 'unpaid', a.hash)),
     });
   }
@@ -253,7 +257,7 @@
         {#if live}
           {#each record.attempts.filter((x) => x.reopened && !x.provenAt) as a (a.hash)}
             <div class="stack" data-key="reopened">
-              <p>The payment provider now says the invoice for {app.satsWithFiat(a.amountSats)} was paid, after you said you hadn’t paid it. Did you pay this invoice?</p>
+              <p>The payment provider now says the invoice for {which(a)} was paid, after you said you hadn’t paid it. Did you pay this invoice?</p>
               <div class="row">
                 <button class="btn" data-focusable data-key="reopened-paid" disabled={busy} onclick={() => sayPaid(a)}>I’ve paid</button>
                 <button class="btn" data-focusable data-key="reopened-not-paid" disabled={busy} onclick={() => notPaid(a)}>I didn’t pay it</button>

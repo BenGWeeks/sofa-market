@@ -730,7 +730,7 @@ describe('paying: what is said, what is reported and what is proven are three th
       for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
       await w.orders.work();
       expect(await texts(w)).toEqual([expect.stringContaining('I’ve paid')]);
-      expect(w.record.attempts[0]).not.toHaveProperty('correction');
+      expect(w.record.attempts[0]).toMatchObject({ correction: 'pending', reopened: true }); // held for the buyer's answer, not sent
       expect(w.record.attempts[0]).not.toHaveProperty('verifying');
     });
     it('a proof after that drops the correction that hasn’t gone yet', async () => {
@@ -968,7 +968,7 @@ describe('one unresolved invoice at a time', () => {
     w.now += 700;
     w.pay(0, '');
     await expect(w.orders.sayNotPaid(ORDER_ID, hash)).rejects.toThrow(/just said that it was paid/);
-    expect(w.record.attempts[0]).not.toHaveProperty('correction');
+    expect(w.record.attempts[0]).toMatchObject({ correction: 'pending', reopened: true }); // held for the buyer's answer, not sent
     await w.orders.work();
     expect((await w.shopReads()).filter((m) => m.rumor.kind === 14).map((m) => m.rumor.content)).toEqual([expect.stringContaining('I’ve paid')]);
   });
@@ -2426,7 +2426,9 @@ describe('one open order at a time', () => {
     Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' }); // the provider says paid, without the proof, just then
     await expect(w.orders.sayNotPaid(ORDER_ID, hash)).rejects.toThrow(/provider has just said that it was paid/);
     const a = () => w.record.attempts.find((x) => x.hash === hash)!;
-    expect([a().correction, a().toldPaid]).toEqual([undefined, true]); // the shop's claim isn't forgotten
+    expect([a().correction, a().reopened, a().toldPaid]).toEqual(['pending', true, true]); // held for the answer; the shop's claim isn't forgotten
+    w.restart();
+    expect([a().correction, a().reopened]).toEqual(['pending', true]); // still to be answered after a restart
     await w.orders.sayNotPaid(ORDER_ID, hash); // checked the wallet: no
     w.restart();
     await w.orders.work();
@@ -2490,6 +2492,75 @@ describe('one open order at a time', () => {
     const shopClaims = (await w.shopReads()).filter((m) => /I’ve paid/.test(m.rumor.content)).map((m) => m.rumor.id);
     expect([claims.map((r) => r.id), corrections.length, (await shopGot(w)).filter((x) => x === 'unpaid').length]).toEqual([shopClaims, 1, 1]);
     expect(shopClaims.length).toBe(1);
+  });
+
+  it.each([
+    ['the claim taken, the correction stored with its answer lost', 'taken', 'unanswered', false],
+    ['the claim never stored, the correction refused', 'unanswered', 'refused', false],
+    ['the claim taken, the correction refused', 'taken', 'refused', true],
+  ] as const)('the reviewer’s case: “I’ve paid” on a finished order says the shop has it only when that is sure (%s)', async (_name, claim, correction, sure) => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    const set = (how: 'taken' | 'unanswered' | 'refused' | 'ok') => { for (const u of SHOP_INBOX) Object.assign(w.relay(u), { unanswered: how === 'unanswered', refuses: how === 'refused' ? 'blocked: not now' : undefined }); };
+    set(claim);
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {});
+    w.now = expiresAt;
+    set(correction);
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    set('ok');
+    Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
+    await w.orders.work(); // the provider reopens the question
+    await w.shopSays(says(w, 'cancelled'));
+    await w.orders.check(); // and the order is finished
+    const before = (await w.shopReads()).length;
+    expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe(sure ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
+      : 'This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
+    for (let i = 0; i < 2; i++) { w.restart(); await w.orders.work(); }
+    expect([(await w.shopReads()).length, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual([before, []]); // nothing more is sent
+  });
+
+  it('the reviewer’s case: retracting a refused renewed claim keeps the first claim’s buyer copy, signed late and queued next to it', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!, { signEvent, nip44Encrypt } = w.phone;
+    let lockedFor = '', mineAllowed = 0; // the phone signs the buyer's own seals only when allowed
+    w.phone.nip44Encrypt = async (peer, text) => { lockedFor = peer; return nip44Encrypt(peer, text); };
+    w.phone.signEvent = async (t) => { if (t.kind === 13 && lockedFor === w.phone.pubkey && mineAllowed-- <= 0) throw new Error('no'); return signEvent(t); };
+    await w.orders.sayPaid(ORDER_ID, hash); // the first claim: the shop has it, the buyer's copy is owed
+    const first = (await w.shopReads()).find((m) => /I’ve paid/.test(m.rumor.content))!.rumor.id;
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
+    await w.orders.work(); // reopened
+    w.relay(MY_INBOX).down = true;
+    mineAllowed = 1; // only the first claim's copy is approved
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {}); // a renewed claim, refused; the first claim's copy queued after it
+    const outbox = w.record.outbox.filter((o) => o.what === 'paid');
+    expect(outbox.map((o) => o.to)).toEqual(['shop', 'me']);
+    expect(outbox[1]!.of).not.toBe(outbox[0]!.wrap.id);
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {}); // the renewed claim taken back
+    expect(w.record.outbox.filter((o) => o.what === 'paid').map((o) => o.to)).toEqual(['me']);
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    w.relay(MY_INBOX).down = false;
+    w.phone.signEvent = signEvent;
+    w.restart();
+    await w.orders.work();
+    expect((await mineGot(w)).filter((r) => /I’ve paid/.test(r.content)).map((r) => r.id)).toEqual([first]);
+  });
+
+  it('the first claim’s late buyer copy, queued next to a refused renewed claim, goes to the buyer at once: it waits only for its own shop wrap', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!, { signEvent, nip44Encrypt } = w.phone;
+    let lockedFor = '', mineAllowed = 0;
+    w.phone.nip44Encrypt = async (peer, text) => { lockedFor = peer; return nip44Encrypt(peer, text); };
+    w.phone.signEvent = async (t) => { if (t.kind === 13 && lockedFor === w.phone.pubkey && mineAllowed-- <= 0) throw new Error('no'); return signEvent(t); };
+    await w.orders.sayPaid(ORDER_ID, hash);
+    const first = (await w.shopReads()).find((m) => /I’ve paid/.test(m.rumor.content))!.rumor.id;
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
+    await w.orders.work();
+    mineAllowed = 1;
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {}); // the renewed claim is stuck; the first claim's copy isn't
+    expect([(await mineGot(w)).filter((r) => /I’ve paid/.test(r.content)).map((r) => r.id), w.record.outbox.filter((o) => o.what === 'paid').map((o) => o.to)]).toEqual([[first], ['shop']]);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

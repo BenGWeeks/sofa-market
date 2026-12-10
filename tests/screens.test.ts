@@ -424,13 +424,13 @@ describe('a finished order on its page', () => {
 });
 
 describe('an invoice the provider reopened, after “I didn’t pay it”', () => {
-  const reopened = (over: Partial<OrderRecord>, otherProven = false) => {
+  const reopened = (over: Partial<OrderRecord>, otherProven = false, sure = true) => {
     const invoice = makeInvoice({ sats: TOTAL, at: NOW - 7200 }), i = checkInvoice(invoice, { sats: TOTAL, now: NOW - 7100 });
     const other = makeInvoice({ sats: TOTAL, at: NOW - 3000, preimage: '44'.repeat(32) }), j = checkInvoice(other, { sats: TOTAL, now: NOW - 2900 });
     return order({
       answered: true, ...over,
       attempts: [
-        { hash: i.paymentHash, invoice, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 7200, payee: i.payee, settledAt: NOW - 200, correction: 'pending', reopened: true, toldPaid: true },
+        { hash: i.paymentHash, invoice, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 7200, payee: i.payee, settledAt: NOW - 200, correction: 'pending', reopened: true, toldPaid: true, ...(sure ? { paidAccepted: true as const } : {}) },
         ...(otherProven ? [{ hash: j.paymentHash, invoice: other, amountSats: TOTAL, expiresAt: j.expiresAt, offeredAt: NOW - 3000, payee: j.payee, provenAt: NOW - 100, receipt: 'sent' as const }] : []),
       ],
     });
@@ -452,6 +452,17 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
     await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]).toMatchObject({ correction: 'sent' }));
     expect([relays['shop-inbox.example']!.events.length, app.history.get(ORDER_ID)!.attempts[0]!.reopened, page()]).toEqual([before + 1, undefined, expect.not.stringMatching(/Did you pay this invoice\?/)]);
   });
+  it.each(STATES)('names the invoice by amount and a short payment hash, there and in its confirmation (%s)', async (_name, over, otherProven) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven)));
+    await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
+    const { hash } = app.history.get(ORDER_ID)!.attempts[0]!, id = `payment hash ${hash.slice(0, 6)}…${hash.slice(-6)} (find this in your wallet)`;
+    expect(page()).toContain(id);
+    for (const [key, label] of [['reopened-paid', 'Not yet'], ['reopened-not-paid', 'Go back']] as const) {
+      await press(key);
+      expect(dialog()).toMatchObject({ kind: 'confirm', body: expect.stringContaining(id) });
+      await press(label);
+    }
+  });
   it.each(STATES)('can be answered “I’ve paid” when the order is %s: the correction is withdrawn', async (_name, over, otherProven) => {
     await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven)));
     await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
@@ -463,6 +474,15 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
     // A finished order sends nothing more: the shop already has "I've paid". An open one says it again.
     if (otherProven) await until(() => expect(relays['shop-inbox.example']!.events.length).toBe(before + 1));
     else expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['The shop already has your message that you’ve paid, so nothing more is sent.']]);
+  });
+  it.each(STATES.filter(([, , open]) => !open))('on a finished order (%s), "I’ve paid" doesn’t claim the shop has it when that isn’t sure', async (_name, over) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, false, false)));
+    await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('reopened-paid');
+    await press('Yes, I’ve paid');
+    await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
+    expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.']]);
   });
 });
 

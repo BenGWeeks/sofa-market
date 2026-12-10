@@ -31,6 +31,8 @@ export interface Outgoing {
   hash?: string;
   /** Saved right before its first try at a relay: from then on the shop may have it, answer or not. */
   tried?: true;
+  /** A buyer's copy: the id of the shop's wrap it is a copy of. It goes or stays with that wrap, wherever it is queued. */
+  of?: string;
 }
 
 /**
@@ -106,6 +108,11 @@ export interface PaymentAttempt {
   toldPaid?: true;
   /** The provider has said it was paid since the buyer said it wasn't: the correction waits for the buyer's answer. */
   reopened?: true;
+  /**
+   * A shop relay took "I've paid", and no correction has been tried since: the shop's latest word from the buyer
+   * on this invoice is, for sure, that it was paid.
+   */
+  paidAccepted?: true;
 }
 
 export interface OrderRecord {
@@ -326,7 +333,7 @@ const FIELDS = new Set<string>([
   'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt', 'closedAt', 'completedAt', 'copiesOwed',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
-  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying', 'toldPaid', 'reopened',
+  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying', 'toldPaid', 'reopened', 'paidAccepted',
 ] satisfies (keyof PaymentAttempt)[]);
 
 function assertSafe(r: OrderRecord): void {
