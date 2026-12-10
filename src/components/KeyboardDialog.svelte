@@ -7,8 +7,9 @@
   let value = $state('');
   $effect.pre(() => { value = dialog.value ?? ''; });
   async function submit(v: string) {
+    const { onSubmit } = dialog; // `dialog` is gone once this has closed
     await app.router.closeDialog();
-    await dialog.onSubmit(v);
+    await onSubmit(v);
   }
 </script>
 

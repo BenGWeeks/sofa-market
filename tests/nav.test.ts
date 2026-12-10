@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { pickNext, type Rect } from '../src/lib/nav/spatial';
 
@@ -29,5 +30,14 @@ describe('spatial focus', () => {
 
   it('nothing that way: stays put', () => {
     expect(pickNext(box(0, 0), [box(0, 0)], 'up')).toBe(-1);
+  });
+});
+
+describe('dialogs', () => {
+  it('take what they need from `dialog` before closing: it is gone afterwards, and the button would do nothing', () => {
+    for (const name of ['KeyboardDialog', 'ConfirmDialog', 'ListeningDialog', 'PairDialog', 'PreviewDialog', 'PhoneDialog']) {
+      const source = readFileSync(new URL(`../src/components/${name}.svelte`, import.meta.url), 'utf8');
+      expect(source, name).not.toMatch(/closeDialog\(\);\s*(await\s+)?dialog\./);
+    }
   });
 });
