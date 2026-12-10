@@ -198,6 +198,23 @@ A seller chooses their own name and picture, so one shop can look like another. 
 the phone code therefore also show a piece of the seller's public key, which can't be copied, and
 "Saved shop" if that exact key is one of your favourites.
 
+## Your account
+
+The foot of the menu says who is signed in: your Nostr display name (else your name, else a short
+npub) and your picture, or your initial if there is none or it won't load. Signed out, it says "Sign
+in", and OK there opens the same phone pairing as Settings. You sign in only with a NIP-46 remote
+signer on your phone. OK on your name opens the Account page, which shows:
+
+- your name, npub, nip05 and about;
+- a QR code of `nostr:npub…` to open your profile on your phone;
+- "Sign out", which asks first.
+
+Settings links to the same page. Only your own profile (kind 0) is asked for, from the relays the
+app already reads, at most once a session. It is kept on this TV (`sofa-market:accounts`, up to 4
+keys), so it shows at once next time. The picture follows the same rules as every other picture:
+public https addresses only. Your phone's signer is never asked to sign anything here. With ordering
+switched off, it isn't even contacted after a restart: the TV only remembers who you are.
+
 ## Voice search: Sofa listens, not this page
 
 The page never uses the microphone, asks for permission or sends audio anywhere. The Speak

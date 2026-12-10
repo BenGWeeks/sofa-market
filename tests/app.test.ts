@@ -35,16 +35,17 @@ describe('starting the app with ordering switched off', () => {
   // A phone signer's session left in storage by an older version.
   const session = { clientSecret: 'a'.repeat(64), userPubkey: 'b'.repeat(64), bunker: { pubkey: 'c'.repeat(64), relays: ['wss://signer.example'], secret: null } };
 
-  it.each(['/', '/?q=coffee', '/?screen=checkout', '/#/orders'])('leaves an old signer session alone (opened at %s)', async (url) => {
+  it.each(['/', '/?q=coffee', '/?screen=checkout', '/#/orders'])('knows who signed in, but never calls their signer (opened at %s)', async (url) => {
     const saved = JSON.stringify(session);
     localStorage.setItem('sofa-market:signer', saved);
     const app = await start(url);
     expect(app.signer).toBeNull();
-    expect(app.userPubkey).toBe('');
+    expect(app.userPubkey).toBe('b'.repeat(64)); // only to say who it is, in the menu
     expect(opened.length).toBeGreaterThan(0); // it did look for listings…
     expect(opened).not.toContain('signer.example'); // …but never called the signer
     expect(localStorage.getItem('sofa-market:signer')).toBe(saved);
-    expect([...document.querySelectorAll('.tab')].map((t) => t.textContent?.trim())).toEqual(['Home', 'Shops', 'Categories', 'Search', 'Settings']);
+    expect([...document.querySelectorAll('.tab:not(.account)')].map((t) => t.textContent?.trim())).toEqual(['Home', 'Shops', 'Categories', 'Search', 'Settings']);
+    expect(document.querySelector('.account .who')!.textContent).toMatch(/^npub1/);
     expect(document.body.textContent).not.toMatch(/sign in|checkout|dry run/i);
   });
 });

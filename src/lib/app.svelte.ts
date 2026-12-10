@@ -11,6 +11,7 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
+import { localAccountStore, parseAccount, type Account } from './market/account';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
@@ -87,11 +88,13 @@ export class AppState {
 
   constructor() {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
-    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
-    if (!ORDERING) return;
     try {
       const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
-      if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false);
+      if (!isSavedSession(saved)) return;
+      // With ordering off there is nothing to sign, so the phone's signer isn't even contacted:
+      // signing in only says who you are (the menu's account item).
+      if (ORDERING) this.adopt(resumeSession(saved), saved, false);
+      else { this.userPubkey = saved.userPubkey; this.#knowAccount(saved.userPubkey); }
     } catch { /* no saved session */ }
   }
 
@@ -312,12 +315,37 @@ export class AppState {
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    this.#knowAccount(saved.userPubkey);
+  }
+
+  /** The signed-in key's own profile (kind 0): name and picture for the menu and the Account screen. */
+  account = $state.raw<Account | null>(null);
+  #accounts = localAccountStore();
+  /** Keys whose profile was asked for this session: once each. */
+  #accountAsked = new Set<string>();
+  #knowAccount(pubkey: string): void {
+    this.account = this.#accounts.load(pubkey);
+    if (this.#accountAsked.has(pubkey)) return;
+    this.#accountAsked.add(pubkey);
+    void this.#askAccount(pubkey);
+  }
+  async #askAccount(pubkey: string): Promise<void> {
+    let newest: Account | null = null;
+    try {
+      const found = await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: [pubkey] });
+      for (const ev of found) { const a = ev.pubkey === pubkey ? parseAccount(ev) : null; if (a && (!newest || a.at > newest.at)) newest = a; }
+    } catch { return; /* what is kept, if anything, stays */ }
+    const had = this.#accounts.load(pubkey);
+    if (!newest || (had && had.at >= newest.at)) return;
+    this.#accounts.save(pubkey, newest);
+    if (this.userPubkey === pubkey) this.account = newest;
   }
 
   async signOut(): Promise<void> {
     try { await this.signer?.close?.(); } catch { /* ignore */ }
     this.signer = null;
     this.userPubkey = '';
+    this.account = null;
     localStorage.removeItem(SESSION_KEY);
     this.setMode('dry-run');
   }
