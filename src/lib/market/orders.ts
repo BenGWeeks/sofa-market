@@ -386,6 +386,8 @@ export class Orders {
         return SHOP_INBOX_PROBLEM[inbox.state];
       }
       this.own(orderId);
+      // Again right before it goes: news may have been written down while the shop's relays were looked up.
+      if (this.waitingNews(orderId)) return WAITING_NEWS;
       if (item.to === 'me') this.ownWraps.add(item.wrap.id);
       const { accepted } = await dispatcher.deliver(item.wrap, { recipient, buyer: r.buyer, relays: inbox.relays }, mailbox, 'live');
       if (!accepted.length) {
@@ -468,8 +470,10 @@ export class Orders {
     this.reveals.add(reveal);
     return this.locked('', () => this.locked(orderId, async () => {
       const account = this.d.account();
-      if (reveal.stopped) return { problem: '' };
-      if (!account) return { problem: 'Sign in with your phone to read the shop’s answer.' };
+      if (reveal.stopped || !account) {
+        this.reveals.delete(reveal);
+        return { problem: reveal.stopped ? '' : 'Sign in with your phone to read the shop’s answer.' };
+      }
       // The time counts from the start of the reading, on the clock and on a timer the clock can't move.
       const start = this.now(), started = performance.now();
       const left = () => Math.min(start + SHOW_S - this.now(), SHOW_S - (performance.now() - started) / 1000);
@@ -555,17 +559,27 @@ export class Orders {
    */
   private noteFor(orderId: string, messages: OrderMessage[]): void {
     if (!this.busy.has(orderId)) { try { this.take(orderId, messages); return; } catch { /* written down instead */ } }
-    const r = this.own(orderId), entries = this.journal();
-    for (const m of messages) {
-      const decision = m.type === 'status' ? (m.status === 'cancelled' ? 'cancelled' : 'moved-on') : m.type === 'payment-request' ? 'superseded' : m.type === 'shipping' ? 'moved-on' : 'answered';
-      if (!entries.some((e) => e.id === m.id)) entries.push({ orderId, buyer: r.buyer, id: m.id, decision, until: m.expiresAt });
-    }
-    this.d.journal?.save(entries.slice(-MAX_JOURNAL));
+    const r = this.own(orderId), decisionOf = (m: OrderMessage): JournalEntry['decision'] =>
+      m.type === 'status' ? (m.status === 'cancelled' ? 'cancelled' : 'moved-on') : m.type === 'payment-request' ? 'superseded' : m.type === 'shipping' ? 'moved-on' : 'answered';
+    // One note per order: the strongest decision, of what is noted already and what was just read (the newest of equals).
+    const before = this.journal(), old = before.find((e) => e.orderId === orderId && e.buyer === r.buyer);
+    const notes = [...(old ? [old] : []), ...messages.map((m) => ({ orderId, buyer: r.buyer, id: m.id, decision: decisionOf(m), until: m.expiresAt }))];
+    const note = notes.reduce((best, n) => (DECISIONS.indexOf(n.decision) <= DECISIONS.indexOf(best.decision) ? n : best));
+    const entries = [...before.filter((e) => e !== old), note];
+    // Full: answers make room first. A decision is never dropped.
+    for (let i = 0; entries.length > MAX_JOURNAL && i < entries.length; ) if (entries[i]!.decision === 'answered' && entries[i] !== note) entries.splice(i, 1); else i++;
+    this.d.journal?.save(entries);
     void this.locked(orderId, async () => this.settleJournal(orderId)).catch(() => {});
   }
   private journal(): JournalEntry[] {
-    const loaded = this.d.journal?.load();
-    return Array.isArray(loaded) ? loaded.filter((e): e is JournalEntry => typeof e?.orderId === 'string' && typeof e.buyer === 'string' && typeof e.id === 'string' && DECISIONS.includes(e.decision)) : [];
+    const loaded = this.d.journal?.load(), all = Array.isArray(loaded) ? (loaded as unknown[]) : [];
+    const good = all.filter((e): e is JournalEntry => {
+      const x = e as JournalEntry;
+      return !!x && typeof x.orderId === 'string' && typeof x.buyer === 'string' && typeof x.id === 'string' && DECISIONS.includes(x.decision) && (x.until === null || typeof x.until === 'number') && Object.keys(x).length === 5;
+    });
+    // No build that kept notes in any other shape was ever given out, so anything else is deleted, not read.
+    if (good.length !== all.length) try { this.d.journal?.save(good); } catch { /* deleted next time */ }
+    return good;
   }
   /** Is something written down for this order that it hasn't taken in yet? */
   private waitingNews(orderId: string): boolean {
@@ -577,9 +591,11 @@ export class Orders {
    * note itself; a newer request or a step on needs its message, read again from the relays.
    */
   private settleJournal(orderId: string): void {
-    const entries = this.journal(), r = this.d.history.get(orderId);
-    const mine = entries.filter((e) => r && e.orderId === orderId && e.buyer === r.buyer);
-    if (!r || !mine.length) return;
+    const entries = this.journal(), r = this.d.history.get(orderId), buyer = this.d.account()?.pubkey;
+    // Only the signed-in buyer's own: anybody else's note doesn't even pick a reader.
+    if (!r || !buyer || r.buyer !== buyer) return;
+    const mine = entries.filter((e) => e.orderId === orderId && e.buyer === buyer);
+    if (!mine.length) return;
     const reader = this.readerFor(r.buyer), done = new Set<JournalEntry>();
     for (const e of mine) {
       if (e.decision === 'cancelled') { if (!this.own(orderId).cancelled) this.update(orderId, { cancelled: 'shop', ...retired(this.own(orderId)) }); }
@@ -596,7 +612,8 @@ export class Orders {
   }
   /** For the orders that are free, and `held`, whose lock the caller has. */
   private replayJournal(held = ''): void {
-    for (const orderId of new Set(this.journal().map((e) => e.orderId))) {
+    const buyer = this.d.account()?.pubkey;
+    for (const orderId of new Set(this.journal().filter((e) => e.buyer === buyer).map((e) => e.orderId))) {
       if (orderId === held || !this.busy.has(orderId)) try { this.settleJournal(orderId); } catch { /* tried again next time */ }
     }
   }
@@ -630,6 +647,8 @@ export class Orders {
   /** Get one if one is due. Whatever goes wrong is noted, and only tried again when the buyer or the shop asks. */
   private async offer(orderId: string): Promise<void> {
     const r = this.own(orderId), { request } = r;
+    // News waiting to be taken in may change what is owed: nothing is fetched or asked for until it has been.
+    if (this.waitingNews(orderId)) return;
     if (!wantsInvoice(r, this.now(), (this.d.lud16Payment ?? LUD16_PAYMENT) === 'straight-away')) return;
     const stop = (problem: string) => { this.update(orderId, { problem }); };
     let pay = request?.lightning ?? '';

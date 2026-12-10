@@ -1934,6 +1934,7 @@ describe('a code to pay shows only right after the shop’s latest word has been
     w.onListen = async () => { listened = true; };
     expect(await showing).toBe('');
     expect([w.relay(MY_INBOX).asked.length, listened]).toEqual([asked, false]);
+    expect((w.orders as unknown as { reveals: Set<unknown> }).reveals.size).toBe(0); // and it is gone
   });
 
   it('the buyer’s own copies, sent during the reveal, are no news', async () => {
@@ -2036,6 +2037,71 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect([journal(w), w.history.get(other)!.shippingStatus]).toEqual([[], 'shipped']);
     await w.orders.work();
     expect(w.relay(SHOP_INBOX[0]!).received.length).toBeGreaterThan(sent);
+  });
+
+  it('notes in any other shape are deleted on load, not read', async () => {
+    const w = await invoiced();
+    w.disk.set('journal', JSON.stringify([
+      { orderId: ORDER_ID, buyer: w.phone.pubkey, messages: [{ type: 'shipping', tracking: 'TRACK-123' }] },
+      { orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'ab'.repeat(32), decision: 'cancelled', until: null, note: 'words' },
+    ]));
+    w.restart();
+    expect(await w.show()).toBe('code');
+    expect(journal(w)).toEqual([]);
+  });
+
+  it('one note per order, the strongest decision; when full, answers go first and no decision is ever dropped', async () => {
+    const { w, other } = await busyOther((x, o) => statusUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'cancelled' }));
+    for (let i = 0; i < 3; i++) await w.shopSays(chat({ order: other, to: w.phone.pubkey, at: w.now + i }));
+    const filler = (decision: string) => Array.from({ length: 100 }, (_, i) => ({ orderId: `gone-${decision}-${i}`, buyer: w.phone.pubkey, id: String(i).padStart(64, '0'), decision, until: null }));
+    w.disk.set('journal', JSON.stringify(filler('answered')));
+    expect(await w.show()).toBe('code');
+    const notes = journal(w) as { orderId: string; decision: string }[];
+    expect(notes.filter((n) => n.orderId === other)).toMatchObject([{ decision: 'cancelled' }]);
+    expect(notes).toHaveLength(100);
+    // Full of decisions: none of them goes, nor the new one.
+    w.disk.set('journal', JSON.stringify(filler('superseded')));
+    w.now += 5;
+    await w.shopSays(chat({ order: other, to: w.phone.pubkey, at: w.now }));
+    expect(await w.show()).toBe('code');
+    expect(journal(w)).toHaveLength(101);
+  });
+
+  it('news written down while the shop’s relays are looked up: nothing goes out', async () => {
+    const w = await invoiced(), { hash } = w.due!;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+    await w.orders.sayPaid(ORDER_ID, hash);
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    const before = w.relay(SHOP_INBOX[0]!).received.length, ask = w.mailbox.ask;
+    w.mailbox.ask = async (relays, filters) => {
+      if (filters[0]?.kinds?.includes(10050) && filters[0].authors?.includes(MERCHANT)) w.disk.set('journal', JSON.stringify([{ orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'ab'.repeat(32), decision: 'superseded', until: null }]));
+      return ask(relays, filters);
+    };
+    await w.orders.work();
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBe(before);
+    expect(w.record.outbox.map((o) => o.what)).toContain('paid'); // still owed, once the news is in
+  });
+
+  it('an order with news waiting asks for no invoice', async () => {
+    const w = new World();
+    w.publish(READ, profile([['payment_preference', 'lud16']]));
+    await w.place();
+    w.disk.set('journal', JSON.stringify([{ orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'ab'.repeat(32), decision: 'moved-on', until: null }]));
+    w.now += 60;
+    await w.shopSays(says(w, 'pending'));
+    await w.orders.check(ORDER_ID);
+    expect([w.record.attempts, w.provider.invoices.length, w.record.outbox.filter((o) => o.what === 'payment-request')]).toEqual([[], 0, []]);
+  });
+
+  it('another account’s note is left alone, and doesn’t touch this buyer’s reading', async () => {
+    const w = await invoiced(), someone = getPublicKey(generateSecretKey()), theirs = '7c1f2f0e-0000-4000-8000-000000000009';
+    w.history.add({ ...w.record, orderId: theirs, buyer: someone, attempts: [], outbox: [], cartRev: 'another-cart' });
+    w.disk.set('journal', JSON.stringify([{ orderId: theirs, buyer: someone, id: 'ab'.repeat(32), decision: 'cancelled', until: null }]));
+    const readerOf = () => (w.orders as unknown as { reader: { buyer: string } }).reader, reader = readerOf();
+    for (let i = 0; i < 2; i++) { w.now += 5; expect(await w.show()).toBe('code'); }
+    expect(readerOf()).toBe(reader); // never swapped, not even for a moment
+    expect(reader.buyer).toBe(w.phone.pubkey);
+    expect([w.history.get(theirs)!.cancelled, journal(w)]).toEqual([undefined, [expect.objectContaining({ buyer: someone })]]);
   });
 
   it('a decision written down for this very order: no code until it is taken in', async () => {
