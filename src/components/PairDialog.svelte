@@ -80,9 +80,12 @@
     else begin();
     return stop;
   });
-  // Back (the remote's, or Escape) cancels at once, before the page has gone back.
+  // Back cancels at once, before the page has gone back: keydown comes before the browser moves.
+  // That includes Alt+Left, which is how Sofa sends the remote's Back and which the browser itself
+  // acts on (so it is listened to here, in the capture phase, and left for the browser to do).
   function onKey(e: KeyboardEvent) {
-    if (onTop() && ['Escape', 'BrowserBack', 'GoBack', 'Backspace'].includes(e.key)) stop();
+    const back = ['Escape', 'BrowserBack', 'GoBack', 'Backspace'].includes(e.key) || (e.altKey && e.key === 'ArrowLeft');
+    if (back && onTop()) stop();
   }
 
   function cancel() { stop(); void app.router.closeDialog(); }

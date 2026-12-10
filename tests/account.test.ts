@@ -161,6 +161,25 @@ describe('the menu’s account item and the Account page', () => {
     expect([qr!.close.mock.calls.length > 0, qr!.destroyed()]).toEqual([true, true]);
   });
 
+  it('Back, as Sofa sends it (Alt+Left) or as BrowserBack or Escape, cancels before the browser goes back', async () => {
+    for (const init of [{ key: 'ArrowLeft', altKey: true }, { key: 'BrowserBack' }, { key: 'Escape' }]) {
+      const phone = fakePhone();
+      await start({ [PLEB]: mine() }, { phone });
+      item().click(); await pass(300); await ticks();
+      const [qr] = phone.tries;
+      qr!.scan.ok(); await ticks();
+      const back = vi.spyOn(history, 'back').mockImplementation(() => {}); // the browser hasn't moved yet
+      const e = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      (document.activeElement ?? document.body).dispatchEvent(e);
+      expect([qr!.close.mock.calls.length > 0, qr!.destroyed()], init.key).toEqual([true, true]);
+      if (init.altKey) expect(e.defaultPrevented).toBe(false); // still the browser's to do
+      qr!.key.ok(ME); await ticks(); await pass(300);
+      expect(app.userPubkey, init.key).toBe('');
+      expect(toasts(), init.key).not.toContain('Signed in with your phone');
+      back.mockRestore();
+    }
+  });
+
   it('a late answer after the dialog has gone closes no other dialog', async () => {
     const phone = fakePhone();
     await start({ [PLEB]: mine() }, { phone });
