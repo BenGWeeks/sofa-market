@@ -56,15 +56,21 @@ export function scrollPane(pane: HTMLElement, top: number, instant = false): voi
   pane.scrollTo({ top, behavior: instant ? 'instant' : 'smooth' });
 }
 
-/** Scroll a sideways strip (product pictures, favourite shops) so the element is in it. */
-function revealSideways(el: HTMLElement, pane: HTMLElement | null, instant: boolean): void {
+/** The sideways strip an element is in (product pictures, favourite shops), if it is in one. */
+function stripOf(el: HTMLElement, pane: HTMLElement | null): HTMLElement | null {
   for (let box = el.parentElement; box && box !== pane; box = box.parentElement) {
-    if (box.scrollWidth <= box.clientWidth + 1 || !/auto|scroll/.test(getComputedStyle(box).overflowX)) continue;
-    const b = box.getBoundingClientRect(), r = el.getBoundingClientRect(), gap = margin() / 2;
-    const by = r.left - gap < b.left ? r.left - gap - b.left : r.right + gap > b.right ? r.right + gap - b.right : 0;
-    if (by) box.scrollTo({ left: box.scrollLeft + by, behavior: instant ? 'instant' : 'smooth' });
-    return;
+    if (box.scrollWidth > box.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(box).overflowX)) return box;
   }
+  return null;
+}
+
+/** Scroll that strip so the element is in it. */
+function revealSideways(el: HTMLElement, pane: HTMLElement | null, instant: boolean): void {
+  const box = stripOf(el, pane);
+  if (!box) return;
+  const b = box.getBoundingClientRect(), r = el.getBoundingClientRect(), gap = margin() / 2;
+  const by = r.left - gap < b.left ? r.left - gap - b.left : r.right + gap > b.right ? r.right + gap - b.right : 0;
+  if (by) box.scrollTo({ left: box.scrollLeft + by, behavior: instant ? 'instant' : 'smooth' });
 }
 
 /** Focus an element and scroll it into view (the rule is in ./scroll). */
@@ -79,24 +85,34 @@ export function focusEl(el: HTMLElement | null | undefined, instant = false): bo
 
 const inPane = (pane: HTMLElement): HTMLElement[] => focusables(topScope()).filter((el) => paneOf(el) === pane);
 
+/** Less than half of it is on screen at this moment, whatever a running scroll is heading for. */
+function outOfSight(el: HTMLElement, pane: HTMLElement): boolean {
+  const r = el.getBoundingClientRect(), p = pane.getBoundingClientRect();
+  if (hidden({ top: 0, height: pane.clientHeight, max: 0 }, { top: r.top - p.top - pane.clientTop, bottom: r.bottom - p.top - pane.clientTop })) return true;
+  const strip = stripOf(el, pane)?.getBoundingClientRect();
+  return !!strip && Math.min(r.right, strip.right) - Math.max(r.left, strip.left) < r.width / 2;
+}
+
 /**
- * If the focused item has been scrolled off screen (by reading on past it), bring it back.
- * True if it had to: that press of OK should then do nothing else.
+ * If the focused item is off screen (scrolled past by reading on, or not there yet because the
+ * page is still moving), show it at once. True if it had to: that press of OK should then do
+ * nothing else, so it never opens something the viewer hasn't seen.
  */
 export function bringBack(): boolean {
   const el = document.activeElement as HTMLElement | null;
   const pane = el?.matches('[data-focusable]') ? paneOf(el) : null;
-  if (!el || !pane || !hidden(viewOf(pane), spanOf(el, pane))) return false;
-  return focusEl(el);
+  if (!el || !pane || !outOfSight(el, pane)) return false;
+  return focusEl(el, true);
 }
 
 /**
  * Where focus goes when nothing more specific asks: a data-autofocus element, else the first
  * thing inside the page's own content (marked data-focus-home), else the first of all. So a
- * page opens on its first listing or main button, not on the menu.
+ * page opens on its first listing or main button, not on the menu. (Something marked
+ * data-focus-last, such as a notice above the listings, only if there is nothing else.)
  */
 export function preferred(list: HTMLElement[]): HTMLElement | undefined {
-  return list.find((el) => el.hasAttribute('data-autofocus')) ?? list.find((el) => el.closest('[data-focus-home]')) ?? list[0];
+  return list.find((el) => el.hasAttribute('data-autofocus')) ?? list.find((el) => el.closest('[data-focus-home]') && !el.hasAttribute('data-focus-last')) ?? list.find((el) => el.closest('[data-focus-home]')) ?? list[0];
 }
 
 /** Focus the element with this key, else the preferred one. */
