@@ -68,7 +68,7 @@ describe('helpers', () => {
   });
 
   it('keeps only the newest version of each listing', () => {
-    const a = { address: 'a', createdAt: 1 }, b = { address: 'a', createdAt: 2 }, c = { address: 'c', createdAt: 3 };
+    const a = { address: 'a', id: '1', createdAt: 1 }, b = { address: 'a', id: '2', createdAt: 2 }, c = { address: 'c', id: '3', createdAt: 3 };
     expect(latestByAddress([a, b, c])).toEqual([c, b]);
   });
 

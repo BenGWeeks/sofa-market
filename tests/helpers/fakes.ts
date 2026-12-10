@@ -22,17 +22,18 @@ export function fakeSigner(sk: Uint8Array = generateSecretKey()): FakeSigner {
   };
 }
 
-/** A relay double: returns stored events matching a filter's kinds/authors/#d/#t/#p. */
+/** A relay double: returns stored events matching a filter's kinds, authors, every #x tag and limit (newest first), as relays do. */
 export function fakeQuery(events: NostrEvent[], log: Filter[] = []): Query {
-  return async (_relays, f) => {
+  return async (_relays, f, options) => {
     log.push(f);
-    return events.filter((e) =>
+    const found = events.filter((e) =>
       (!f.kinds || f.kinds.includes(e.kind))
       && (!f.authors || f.authors.includes(e.pubkey))
-      && (['#d', '#t', '#p', '#a', '#e'] as const).every((k) => {
-        const want = (f as Record<string, string[] | undefined>)[k];
-        return !want || e.tags.some((t) => t[0] === k[1] && want.includes(t[1]!));
-      }));
+      && Object.entries(f).filter(([k]) => k.startsWith('#')).every(([k, want]) => e.tags.some((t) => t[0] === k[1] && (want as string[]).includes(t[1]!))))
+      .sort((a, b) => b.created_at - a.created_at).slice(0, f.limit);
+    for (const e of found) options?.onEvent?.(e);
+    options?.onDone?.(found, []);
+    return found;
   };
 }
 
@@ -67,8 +68,8 @@ export function conduitListing(sk = MERCHANT_SK, d = 'c-1'): NostrEvent {
 
 export const sampleProduct = (over: Partial<Product> = {}): Product => ({
   address: `30402:${MERCHANT}:p1`, id: 'e'.repeat(64), pubkey: MERCHANT, d: 'p1', createdAt: 1, title: 'Mug', summary: '', description: '',
-  images: [], price: { amount: 1000, currency: 'SATS' }, per: '', tags: [], specs: [], stock: 5, sold: false, formatStated: true, hasOptions: false, parent: '', visibility: 'on-sale', format: 'physical',
-  shipping: [{ coord: `30406:${MERCHANT}:ship1`, extraCost: 0 }], client: 'Plebeian Market', market: 'gamma', contentWarning: false, ...over,
+  images: [], price: { amount: 1000, currency: 'SATS' }, per: '', tags: [], specs: [], stock: 5, sold: false, expires: 0, formatStated: true, hasOptions: false, parent: '', visibility: 'on-sale', format: 'physical',
+  shipping: [{ coord: `30406:${MERCHANT}:ship1`, extraCost: 0 }], client: 'Plebeian Market', market: 'gamma', contentWarning: false, test: false, ...over,
 });
 
 /** A BOLT11-looking string whose HRP says `sats` (enough for the amount check; never a real invoice). */

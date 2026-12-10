@@ -78,6 +78,26 @@ describe('buy on your phone', () => {
     expect(nip19.decode(link.text.slice(6)).data).toEqual({ kind: 30402, pubkey: MERCHANT, identifier: 'p1', relays: ['wss://a.example', 'wss://b.example'] });
   });
 
+  it('gives a link by id only if it reads back as exactly that id; otherwise a link to the exact event', () => {
+    const exact = (d: string) => {
+      for (const client of ['', 'Shopstr', 'Conduit Merchant']) {
+        const link = phoneLink(p({ d, client }), ['wss://a.example']);
+        expect(link.marketplace).toBeNull();
+        expect(nip19.decode(link.text.slice(6))).toMatchObject({ type: 'nevent', data: { id: 'e'.repeat(64), author: MERCHANT, kind: 30402, relays: ['wss://a.example'] } });
+      }
+    };
+    exact('é'.repeat(128)); // 128 characters, but 256 bytes: one too many for the format
+    exact('x'.repeat(256));
+    exact('\ufeffp1'); // read back, this would be "p1": another listing
+    exact('p1\ud800'); // half a character
+    for (const d of ['é'.repeat(127), 'x'.repeat(255), 'p1\ufeff', ' p1 ', '品物']) {
+      const { data } = nip19.decode(phoneLink(p({ d })).text.slice(6));
+      expect((data as { identifier: string }).identifier, d).toBe(d);
+    }
+    // Plebeian's pages go by event id, so any listing id will do.
+    expect(phoneLink(p({ d: '\ufeffp1', client: 'Plebeian' })).marketplace).toBe('Plebeian Market');
+  });
+
   it('cannot be broken out of by a strange id', () => {
     const d = '"><script>/../?x#y';
     const { text } = phoneLink(p({ client: 'Shopstr', d }));

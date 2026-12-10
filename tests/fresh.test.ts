@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { Catalog } from '../src/lib/market/catalog';
-import { Faces, standInName, type AskProfiles } from '../src/lib/market/faces';
+import { GAPS_FOR_MS, Catalog } from '../src/lib/market/catalog';
+import { Faces, RETRY_MS, keyFragment, standInName, type AskProfiles } from '../src/lib/market/faces';
 import { inStock } from '../src/lib/market/model';
 import { isPublicHost, parseProduct, safeUrl } from '../src/lib/market/parse';
-import { RelaysDownError } from '../src/lib/nostr/query';
+import { RelaysDownError, type Query } from '../src/lib/nostr/query';
 import { lnurlEndpoint } from '../src/lib/pay/lnurl';
 import { MERCHANT, MERCHANT_SK, fakeQuery, signed } from './helpers/fakes';
 
@@ -37,6 +37,69 @@ describe('listing freshness', () => {
     ]))).toEqual(['Item back', 'Item kept']);
   });
 
+  it('a newer version that closes or hides a listing beats an older one from another relay', async () => {
+    for (const end of [['status', 'closed'], ['expiration', '1000'], ['visibility', 'hidden'], ['content-warning', 'x']]) {
+      const c = catalog([listing('a'), listing('a', [end], NOW + 10)]);
+      expect(await titles(c), end[0]).toEqual([]);
+      expect(await c.product(address('a'))).toBeNull();
+    }
+    // Unreadable counts too: whatever the shop meant, the old version isn't it.
+    expect(await titles(catalog([listing('a'), signed(MERCHANT_SK, 30402, [['d', 'a'], ['title', 'No price']], '', NOW + 10)]))).toEqual([]);
+  });
+
+  it('remembers that a listing was withdrawn when a relay with only the old version answers next', async () => {
+    const events = [listing('a', [['status', 'closed']], NOW + 10)];
+    const c = new Catalog({ relays: ['wss://r.example'], query: (...a) => fakeQuery(events)(...a) });
+    await c.latest();
+    events[0] = listing('a');
+    expect(await titles(c)).toEqual([]);
+    expect(await c.check(address('a'))).toBeNull();
+  });
+
+  it('picks the same one of two versions made in the same second, whatever order they come in', async () => {
+    const two = [listing('a', [['summary', 'one']]), listing('a', [['summary', 'two']])];
+    const want = [...two].sort((a, b) => (a.id < b.id ? -1 : 1))[0]!.tags.at(-1)![1];
+    for (const events of [two, [...two].reverse()]) expect((await catalog(events).latest())[0]!.summary).toBe(want);
+    const c = new Catalog({ relays: ['wss://r.example'], query: async (_r, f) => (f.kinds?.[0] === 30402 ? [two.shift() ?? listing('b')] : []) });
+    await c.latest(); await c.latest();
+    expect(c.cached(address('a'))!.summary).toBe(want);
+  });
+
+  it('stops showing a listing when its time runs out, even from memory', async () => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const c = catalog([listing('a', [['expiration', String(NOW + 60)]]), listing('b')]);
+    expect(await c.recent(100, 1e9)).toHaveLength(2);
+    expect(await c.check(address('a'))).not.toBeNull();
+    vi.setSystemTime((NOW + 61) * 1000);
+    expect(c.cached(address('a'))).toBeUndefined();
+    expect(await c.check(address('a'), NOW * 1000)).toBeNull(); // the last check still stands, the expiry doesn't wait for it
+    expect((await c.recent(100, 1e9)).map((p) => p.d)).toEqual(['b']);
+    vi.useRealTimers();
+  });
+
+  it('a stranger naming the same event can’t undo a shop’s deletion, whoever comes first', async () => {
+    const a = listing('a'), stranger = generateSecretKey();
+    const mine = signed(MERCHANT_SK, 5, [['e', a.id], ['k', '30402']], '', NOW + 1), theirs = signed(stranger, 5, [['e', a.id], ['k', '30402']], '', NOW + 2);
+    for (const deletions of [[mine, theirs], [theirs, mine]]) expect(await titles(catalog([a, ...deletions]))).toEqual([]);
+    expect(await titles(catalog([a, theirs]))).toEqual(['Item a']);
+  });
+
+  it('opening a listing finds a deletion by address or by event id, with no hint of what kind it was', async () => {
+    for (const tag of [['a', address('a')], ['e', listing('a').id]]) {
+      const c = catalog([listing('a'), signed(MERCHANT_SK, 5, [tag], '', NOW + 1)]);
+      expect(await c.product(address('a')), tag[0]).toBeNull();
+    }
+  });
+
+  it('a deletion that arrives late counts for lists already in memory', async () => {
+    const events = [listing('a'), listing('b')];
+    const c = new Catalog({ relays: ['wss://r.example'], query: (...a) => fakeQuery(events)(...a) });
+    expect(await c.recent(100)).toHaveLength(2);
+    events.push(signed(MERCHANT_SK, 5, [['a', address('a')]], '', NOW + 5));
+    await c.product(address('a'), true);
+    expect((await c.recent(100)).map((p) => p.d)).toEqual(['b']);
+  });
+
   it('never goes back to an older version than one it has seen', async () => {
     const events = [listing('a', [['summary', 'new']], NOW + 10)];
     const c = new Catalog({ relays: ['wss://r.example'], query: (...a) => fakeQuery(events)(...a) });
@@ -66,6 +129,64 @@ describe('listing freshness', () => {
     expect(reads()).toBe(2); // the failed one and one good one
     await c.recent(120, 1000, 2000);
     expect(reads()).toBe(3);
+  });
+
+  it('marks a list as partial when a marketplace’s relay didn’t answer, and asks again when told to, or soon', async () => {
+    const market = 'wss://relay.plebeian.example';
+    let down = true;
+    const query = vi.fn<Query>(async (r, f, o) => { const o0 = o; if (down && f.kinds?.[0] === 30402) o = { ...o, onDone: (all) => o0?.onDone?.(all, [market]) }; return fakeQuery([listing('a')])(r, f, o); });
+    const c = new Catalog({ relays: [market, 'wss://general.example'], marketRelays: [market], query });
+    for (const read of [() => c.recent(100), () => c.byTag('x'), () => c.search('item')]) expect(await (await read()).partial).toBe(true);
+    // "Not found" isn't "taken down" while we can't ask everyone.
+    await expect(c.product(address('nowhere'))).rejects.toThrow(RelaysDownError);
+    const missing = vi.fn();
+    expect(await c.shippingOptions([`30406:${MERCHANT}:s`], missing)).toEqual([]);
+    expect(missing).not.toHaveBeenCalled(); // (this fake only fails for listings)
+    down = false;
+    // Good enough for the next screen, but not for long, and "Try again" really asks.
+    const asked = () => query.mock.calls.filter(([, f]) => f.kinds?.[0] === 30402 && f.limit === 500).length;
+    const before = asked(), now = Date.now();
+    expect(await (await c.recent(500, 180_000, now + 1000)).partial).toBe(true);
+    expect(asked()).toBe(before);
+    await c.recent(500, 180_000, now + GAPS_FOR_MS + 1000);
+    expect(asked()).toBe(before + 1);
+    c.forgetGaps();
+    expect(await (await c.recent(100)).partial).toBe(false);
+    expect(await c.product(address('nowhere'))).toBeNull();
+    expect(query.mock.calls.every(([, , o]) => o?.key?.[0] === market)).toBe(true);
+  });
+
+  it('shows the first answer at once, and gives the next screen everything', async () => {
+    let finish!: () => void;
+    const c = new Catalog({ relays: ['wss://r.example'], query: async (r, f, o) => {
+      if (f.kinds?.[0] !== 30402) return [];
+      finish = () => o?.onDone?.([listing('a'), listing('b')], []);
+      return [listing('a')];
+    } });
+    expect((await c.recent(100)).map((p) => p.d)).toEqual(['a']);
+    finish();
+    await vi.waitFor(async () => expect((await c.recent(100)).map((p) => p.d).sort()).toEqual(['a', 'b']));
+  });
+
+  it('waits for every listing asked for, not just for enough events', async () => {
+    let enough: boolean[] = [];
+    const want = listing('want'), also = listing('also');
+    const c = new Catalog({ relays: ['wss://r.example'], query: async (_r, f, o) => {
+      if (f.kinds?.[0] !== 30402) return [];
+      const sent = [want, listing('want', [], NOW - 5), listing('want', [], NOW - 9), listing('other'), also];
+      enough = sent.map((e) => { o?.onEvent?.(e); return !!o?.enough?.(); });
+      return sent;
+    } });
+    expect((await c.byAddresses([address('want'), address('also')])).map((p) => p.d).sort()).toEqual(['also', 'want']);
+    expect(enough).toEqual([false, false, false, false, true]);
+  });
+
+  it('groups sizes and colours in the featured list too', async () => {
+    const curator = generateSecretKey();
+    const size = (d: string) => listing(d, [['type', 'variation'], ['a', address('shoe')]]);
+    const list = signed(curator, 30405, [['d', 'featured_products'], ...['s9', 's10', 'mug'].map((d) => ['a', address(d)])]);
+    const c = new Catalog({ relays: ['wss://r.example'], query: fakeQuery([list, listing('shoe', [['type', 'variable']]), size('s9'), size('s10'), listing('mug')]), curatorPubkey: getPublicKey(curator) });
+    expect((await c.featured()).map((p) => p.d)).toEqual(['shoe', 'mug']);
   });
 
   it('says when the relays are down instead of looking empty, and can try again', async () => {
@@ -109,10 +230,27 @@ describe('sizes and colours', () => {
     expect(p.shipping).toEqual([{ coord: ship, extraCost: 0 }]);
   });
 
+  it('reads a huge listing quickly, and no more of it than it shows', () => {
+    const many = (n: number, f: (i: number) => string[]) => Array.from({ length: n }, (_, i) => f(i));
+    const big = { ...listing('a'), tags: [['d', 'a'], ['title', 'T'], ['price', '1', 'SATS'], ...many(300, (i) => ['image', `https://img.example/${i}.png`]), ...many(300, (i) => ['spec', `k${i}`, 'v']), ...many(300, (i) => ['shipping_option', `30406:${MERCHANT}:${i}`])] };
+    const p = parseProduct(big)!;
+    expect([p.images.length, p.specs.length, p.shipping.length]).toEqual([24, 30, 30]);
+    expect(parseProduct({ ...big, tags: [...big.tags, ...many(200, () => ['t', 'x'])] })).toBeNull();
+  });
+
+  it('drops marks that reorder or hide text', () => {
+    expect(parseProduct(signed(MERCHANT_SK, 30402, [['d', 'a'], ['title', '\u202eMug\u200b \u2066Shop\ufeff'], ['price', '1', 'SATS']]))!.title).toBe('Mug Shop');
+    expect(keyFragment(MERCHANT)).toMatch(/^npub1[0-9a-z]{5}…[0-9a-z]{6}$/);
+  });
+
   it('knows rent from a price, and "not stated" from physical', () => {
     const p = (extra: string[][]) => parseProduct(signed(MERCHANT_SK, 30402, [['d', 'a'], ['title', 'T'], ...extra]))!;
     expect(p([['price', '1600', 'EUR', 'month']]).per).toBe('month');
-    expect(p([['price', '5', 'EUR', 'one_time']]).per).toBe('');
+    const per = (v: string) => p([['price', '5', 'EUR', v]]).per;
+    expect(['D', 'W', 'M', 'Y', 'H'].map(per)).toEqual(['day', 'week', 'month', 'year', 'hour']); // the Gamma spec's units
+    expect(['Hour', 'monthly', 'per year', 'request', '1,000 tokens', 'Per 1 minute ', 'per_unit'].map(per)).toEqual(['hour', 'month', 'year', 'request', '1,000 tokens', '1 minute', 'unit']);
+    expect(['one_time', 'single', '', '1', 'sats', 'USDC', 'free with optional tip'].map(per).filter(Boolean)).toEqual([]);
+    expect(['30d', 'fortnight', 'every full moon', 'constructor'].map(per)).toEqual(Array(4).fill('recurring'));
     expect(p([['price', '5', 'EUR']]).formatStated).toBe(false);
     expect(p([['price', '5', 'EUR'], ['type', 'simple', 'digital']])).toMatchObject({ format: 'digital', formatStated: true });
   });
@@ -187,11 +325,39 @@ describe('shop names', () => {
   it('copes with a spoiled store, and asks again after a failed lookup', async () => {
     const faces = new Faces({ ask: vi.fn<AskProfiles>().mockRejectedValueOnce(new Error('down')).mockImplementation(async (_p, f) => f({ pubkey: A, name: 'Back', picture: '' } as never, 1)), store: store({ nope: { name: 'x' }, [B]: { name: 'B', picture: 'http://192.168.0.1/x.png' }, [A]: null }) });
     expect(faces.get(B)).toEqual({ status: 'known', name: 'B', picture: '' });
+    vi.useFakeTimers();
     faces.want([A]);
-    await wait();
+    await vi.advanceTimersByTimeAsync(50);
     expect(faces.get(A).status).toBe('none');
-    faces.want([A]);
-    await wait();
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]! + 100);
     expect(faces.get(A).name).toBe('Back');
+    vi.useRealTimers();
+  });
+
+  it('asks again for a name one lookup missed, less and less often, and never for one it found', async () => {
+    vi.useFakeTimers();
+    const asked: string[][] = [];
+    const faces = new Faces({ ask: async (p, f) => { asked.push(p); if (p.includes(A)) f({ pubkey: A, name: 'Bean Shop', picture: '' } as never, 1); } });
+    faces.want([A, B]);
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]! - 100);
+    faces.want([A, B]); // on another page meanwhile: too soon
+    await vi.advanceTimersByTimeAsync(50);
+    expect(asked).toEqual([[A, B]]);
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]! + RETRY_MS[1]! + RETRY_MS[2]!);
+    expect(asked.slice(1)).toEqual([[B], [B], [B]]);
+    await vi.advanceTimersByTimeAsync(RETRY_MS[3]! * 3);
+    expect(asked).toHaveLength(4); // no more by itself…
+    faces.want([B]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(asked).toHaveLength(5); // …only when it is on screen again
+    vi.useRealTimers();
+  });
+
+  it('keeps only so many in memory', async () => {
+    const faces = new Faces({ ask: async (p, f) => p.forEach((pubkey) => f({ pubkey, name: 'x', picture: '' } as never, 1)) });
+    const key = (n: number) => n.toString(16).padStart(64, '0');
+    for (let n = 0; n < 4000; n++) faces.learn({ pubkey: key(n), name: `Shop ${n}`, picture: '' });
+    expect(faces.get(key(0)).status).toBe('loading'); // forgotten, so it would be asked for again
+    expect(faces.get(key(3999)).name).toBe('Shop 3999');
   });
 });
