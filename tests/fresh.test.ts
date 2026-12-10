@@ -332,7 +332,7 @@ describe('shop names', () => {
     faces.want([A, B]);
     await wait();
     expect(ask).toHaveBeenCalledOnce();
-    expect(ask.mock.calls[0]![0]).toEqual([A, B]);
+    expect(ask.mock.calls[0]![0]).toEqual([A, B].sort()); // in key order, whatever order they were seen in
   });
 
   it('remembers names between visits, shows them at once and still refreshes them', async () => {
@@ -372,7 +372,7 @@ describe('shop names', () => {
     await vi.advanceTimersByTimeAsync(RETRY_MS[0]! - 100);
     faces.want([A, B]); // on another page meanwhile: too soon
     await vi.advanceTimersByTimeAsync(50);
-    expect(asked).toEqual([[A, B]]);
+    expect(asked).toEqual([[A, B].sort()]);
     await vi.advanceTimersByTimeAsync(RETRY_MS[0]! + RETRY_MS[1]! + RETRY_MS[2]!);
     expect(asked.slice(1)).toEqual([[B], [B], [B]]);
     await vi.advanceTimersByTimeAsync(RETRY_MS[3]! * 3);

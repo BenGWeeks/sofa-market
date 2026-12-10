@@ -442,8 +442,10 @@ describe('suggestions', () => {
     const gone = Array.from({ length: 5 }, (_, i) => item(`Rare ${i}`, i, NOW - 90_000));
     /** The newest of all, so among what is worked out for suggestions. */
     const fresh = Array.from({ length: 12 }, (_, i) => own(item(`food fresh ${i}`, i % 12, NOW + 6000 - i, [['t', 'food']]), i % 12));
-    const who = shops.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `Shop ${i}` }), NOW));
-    const events = [...fresh, ...newer, ...deep, ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
+    // Half the shops have no profile anywhere, so they are asked about again, and again; and one more shop, without one either, comes later.
+    const who = shops.slice(0, 6).map((k, i) => signed(k, 0, [], JSON.stringify({ name: `Shop ${i}` }), NOW));
+    const latecomer = signed(generateSecretKey(), 30402, [['d', 'late'], ['title', `${KINDS[0]} late`], ['price', '15000', 'SATS'], ['image', 'https://img.example/late.jpg'], ['t', KINDS[0]!]], '', NOW - 30);
+    const events = [...fresh, ...newer, ...deep, latecomer, ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
     const looked = (list: { pubkey: string; id: string; tags: string[][] }[]) => list.map((e, i) => { const title = e.tags[0]![1]!; return { address: `30402:${e.pubkey}:${title}`, id: e.id, title, text: `${title}. a thing`, at: Date.now() - i * 1000, how: 2 }; });
     const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
 
@@ -478,6 +480,9 @@ describe('suggestions', () => {
       expect(a.asked.length).toBeGreaterThan(40);
       // Every relay is asked exactly the same things, as many times, in the same order, filter and all.
       expect(none.asked.some((f) => /"authors":\[(?:"[0-9a-f]{64}",?){12}\]/.test(f))).toBe(true);
+      // Shops without a profile were asked about more than once: those asks are among the ones compared.
+      const profiles = none.asked.filter((f) => f.includes('"kinds":[0]'));
+      expect(profiles.filter((f) => f.includes(pk(9))).length).toBeGreaterThan(1);
       for (const [name, is] of Object.entries({ a, b, c })) for (const r of Object.keys(none.by)) expect({ name, r, extra: is.by[r]!.filter((f) => !none.by[r]!.includes(f)).map((f) => f.slice(0, 300)), same: is.by[r]!.join('\n') === none.by[r]!.join('\n') }).toEqual({ name, r, extra: [], same: true });
       // The same pictures, from the same servers, whatever was looked at: the rows about the viewer have none.
       expect(a.pictures.length).toBeGreaterThan(40);

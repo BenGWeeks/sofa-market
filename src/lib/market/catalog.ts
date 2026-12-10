@@ -218,7 +218,7 @@ export class Catalog {
    */
   private async collapse(products: Listings, quick = false): Promise<Listings> {
     const have = new Set(products.map((p) => p.address));
-    const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].slice(0, 100);
+    const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].sort().slice(0, 100);
     const parents = new Map((missing.length ? await this.byAddresses(missing, undefined, { key: [], ...(quick ? { maxWaitMs: QUICK_LOOKUP_MS } : {}) }).catch(() => []) : []).map((p) => [p.address, p]));
     const shown = new Set<string>(), out: Product[] = [];
     for (const p of products) {
@@ -385,12 +385,12 @@ export class Catalog {
   }
 
   byShops(pubkeys: readonly string[], limit = 300): Promise<Listings> {
-    return this.listings({ authors: pubkeys.slice(0, 150), limit }, real);
+    return this.listings({ authors: [...new Set(pubkeys)].sort().slice(0, 150), limit }, real);
   }
 
   /** `tags` exactly as they might be written: relays match them letter for letter. */
   byTags(tags: readonly string[], limit = 200): Promise<Listings> {
-    return this.listings({ '#t': tags.slice(0, 100), limit }, real);
+    return this.listings({ '#t': [...new Set(tags)].sort().slice(0, 100), limit }, real);
   }
 
   byTag(tag: string, limit = 120): Promise<Listings> {
@@ -433,7 +433,7 @@ export class Catalog {
   }
 
   async profilesFor(pubkeys: string[]): Promise<Map<string, MerchantProfile>> {
-    const missing = [...new Set(pubkeys)].filter((p) => !this.profiles.has(p));
+    const missing = [...new Set(pubkeys)].filter((p) => !this.profiles.has(p)).sort();
     if (missing.length) {
       const events = await this.q({ kinds: [KIND.PROFILE], authors: missing.slice(0, 150) });
       const newest = new Map<string, NostrEvent>();

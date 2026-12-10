@@ -65,7 +65,7 @@ export class Delivery {
     const changed: string[] = [];
     for (const o of options) {
       if (old && this.fresh(o.coord)) continue;
-      const had = this.#options.peek(o.coord), was = this.#old.has(o.coord);
+      const had = this.#options.get(o.coord), was = this.#old.has(o.coord);
       this.#options.set(o.coord, o);
       if (old) this.#old.add(o.coord); else this.#old.delete(o.coord);
       if (!had || was !== old || JSON.stringify(had) !== JSON.stringify(o)) changed.push(o.coord);
@@ -78,7 +78,7 @@ export class Delivery {
     this.#known = new WeakMap();
   }
   options(products: readonly Product[]): ShippingOption[] {
-    return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.peek(c)).filter((o): o is ShippingOption => !!o);
+    return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.get(c)).filter((o): o is ShippingOption => !!o);
   }
   /** A complete answer had none of these: what was remembered of them goes. True if anything did. */
   drop(coords: readonly string[]): boolean {
@@ -96,7 +96,7 @@ export class Delivery {
     for (const p of again) this.#judge(p);
   }
   /** Only an option a relay has sent this time is evidence; one remembered from another day isn't, yet. */
-  #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.peek(coord); }
+  #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.get(coord); }
   fresh(coord: string): boolean { return this.#options.has(coord) && !this.#old.has(coord); }
   /**
    * Shops with an option that covers the country: whose listings are worth asking for. In the order
@@ -117,7 +117,7 @@ export class Delivery {
     const options = p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o);
     const r: Reach = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, options, this.country);
     this.#known.set(p, r);
-    const said = this.#shops.peek(p.pubkey) ?? new Map<string, Said>();
+    const said = this.#shops.get(p.pubkey) ?? new Map<string, Said>();
     said.delete(p.address);
     if (r.from !== 'unknown' || options.length) said.set(p.address, { from: r.from, listing: p, rests: p.shipping.map((s) => s.coord) });
     if (said.size > 50) said.delete(said.keys().next().value!);
@@ -127,7 +127,7 @@ export class Delivery {
   of(p: Product): Reach {
     const r = this.#own(p);
     if (r.from !== 'unknown' || p.shelved) return r;
-    const said = [...(this.#shops.peek(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.from === 'yes'), no = said.some((s) => s.from === 'no');
+    const said = [...(this.#shops.get(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.from === 'yes'), no = said.some((s) => s.from === 'no');
     return yes !== no ? { ...r, from: yes ? 'yes' : 'no' } : r;
   }
 

@@ -123,16 +123,18 @@ The rule (`src/lib/market/places.ts`, with tests in `tests/wording.test.ts`):
 
 - **Yes:** a shipping option whose list of countries includes the UK, or a download.
 - **No:** the listing's options are all known, all list countries, and none of them is the UK. An option
-  to collect in person delivers nowhere.
-- **Doesn't say:** everything else: no options, an option without countries (such as "Worldwide"), an
-  option that can't be found, or one whose name says otherwise than its countries ("No UK delivery",
-  listing the UK). What the description says, either way, doesn't count.
+  whose service is `pickup` is collected in person, and delivers nowhere.
+- **Doesn't say:** everything else: no options, an option without countries (such as "Worldwide"), or an
+  option that can't be found. What the description says, either way, doesn't count.
+- **An option's name never counts**, only its countries and its service. "USA only" or "No UK delivery"
+  listing the UK is the shop's mistake, and is taken at its word: the countries.
 - **Shop in the UK** comes from the country an option is sent from, then the shop's own words about where
   it is (`wording.ts`). "Based in Paris; UK shipping available" is a shop in France, and "UK customers" or
   "Prices for UK" say nothing about where it is. One listing that says where its shop is speaks for the
   shop's other listings, too.
-- **Asking relays** for the shops that deliver here, the list of shops goes in the order of their keys,
-  never in an order that what you looked at could change.
+- **Asking relays:** every list in every request (shops, listings, addresses) goes without repeats and in
+  the order of its keys, cut to size only after that, and reading a cache never changes what it keeps.
+  So what you looked at can't change what a relay is asked, or who is in it.
 
 A listing that turns out not to fit, whenever its delivery options arrive, leaves the list, unless it has
 the focus: then it stays and its label says why. Only what relays have sent on this visit counts: a listing
@@ -436,5 +438,8 @@ Small, and not fixed yet:
   been withdrawn (LOW).
 - "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
   day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
+- Search can miss a UK shop when the only listing that says where the shop is has left the screen, and
+  the option that would say so arrives after that, or 50 of the shop's other listings have been looked at
+  since: until that listing is seen again (MEDIUM).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.

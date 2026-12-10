@@ -71,7 +71,7 @@ export class Place {
     if (this.#queue.size) this.#timer ??= setTimeout(() => { this.#timer = undefined; void this.#ask(); }, GATHER_MS);
   }
   async #ask(): Promise<void> {
-    const coords = [...this.#queue].slice(0, BATCH);
+    const coords = [...this.#queue].sort().slice(0, BATCH);
     if (!coords.length) return;
     for (const c of coords) { this.#queue.delete(c); this.#asked.set(c, Date.now()); }
     this.asking++;
