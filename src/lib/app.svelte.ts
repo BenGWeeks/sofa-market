@@ -53,6 +53,9 @@ export class AppState {
   /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
   faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
   faceTick = $state(0);
+  /** Bumped (at most every tenth of a second) when there is news of listings or deletions. */
+  newsTick = $state(0);
+  #newsTimer: ReturnType<typeof setTimeout> | undefined;
   #faceFrame = 0;
 
   dispatcher = new Dispatcher();
@@ -72,6 +75,7 @@ export class AppState {
   #toastId = 0;
 
   constructor() {
+    this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
     // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
     if (!ORDERING) return;
     try {
@@ -138,6 +142,12 @@ export class AppState {
     } catch (e) {
       this.toast(`Not saved: ${(e as Error).message}`, 'error');
     }
+  }
+
+  /** A card on screen as it is now: its newest version, or gone. It keeps its place either way. */
+  latest(p: Product): { product: Product; gone: boolean } {
+    void this.newsTick;
+    return { product: this.catalog.cached(p.address) ?? p, gone: this.catalog.withdrawn(p.address) };
   }
 
   // --- shops' names and pictures ------------------------------------------------------------
@@ -216,14 +226,15 @@ export class AppState {
   }
 
   /**
-   * "Buy on your phone": a QR code for the listing, as it is now. It is checked first, so a code
-   * never leads to something the shop has since taken down. Nothing is signed or sent.
+   * "Buy on your phone": a QR code for the listing, as it is now. It is checked first, afresh
+   * (the page's own check may be a minute old), so a code never leads to something the shop has since
+   * taken down. Nothing is signed or sent.
    */
   async openOnPhone(p: Product): Promise<void> {
     const here = this.router.current;
     let now: Product | null, unchecked = true;
     try {
-      const c = await Promise.race([this.catalog.check(p.address), new Promise<never>((_, no) => setTimeout(no, 4000))]);
+      const c = await Promise.race([this.catalog.check(p.address, Date.now(), 0), new Promise<never>((_, no) => setTimeout(no, 4000))]);
       now = c.product;
       unchecked = !c.sure;
     } catch {
@@ -233,8 +244,10 @@ export class AppState {
     // They went elsewhere while it was being checked.
     if (this.router.current !== here || this.router.dialogs.length) return;
     if (!now) { this.toast('The shop has taken this listing down.', 'error'); return; }
-    this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, ...phoneLink(now, this.config.readRelays) });
+    this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, ...this.phoneLink(now) });
   }
+
+  phoneLink(p: Product): ReturnType<typeof phoneLink> { return phoneLink(p, this.config.readRelays); }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
   async share(p: Product): Promise<SentEvent[]> {

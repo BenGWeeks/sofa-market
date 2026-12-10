@@ -21,6 +21,8 @@ export class LiveList {
   partial = $state.raw<Promise<boolean>>();
   /** Anything else the screen shows from the same read, such as Featured. */
   featured = $state.raw<Product[]>([]);
+  /** What `inOrder` has put on screen, for as long as this read lasts. */
+  placed = new Map<string, string[]>();
   #run = 0;
   #at = 0;
   #about = '';
@@ -30,6 +32,7 @@ export class LiveList {
     if (!this.#run || this.down || this.#about !== about || now - this.#at > KEEP_MS) return this.read(ask, about, now);
     this.first = still(this.products.slice(0, this.first)).length;
     this.products = still(this.products);
+    this.featured = still(this.featured);
   }
 
   /** Start over with this read. A newer one makes an older one stop counting. */
@@ -37,6 +40,7 @@ export class LiveList {
     const mine = ++this.#run;
     this.#about = about;
     this.#at = now;
+    this.placed = new Map();
     this.loading = true;
     this.ended = this.down = false;
     try {
@@ -69,9 +73,14 @@ export function listOf(page: object): LiveList {
   return live;
 }
 
-/** The same for things worked out from the listings (shops, categories): those on screen first stay first, in their order. */
-export function inOrder<T>(live: LiveList, work: (products: Product[]) => T[], key: (item: T) => string, max: number): T[] {
+/**
+ * The same for things worked out from the listings (shops, categories): whatever has been on screen
+ * stays, in its order, and new ones go after it. `max` to begin with, and as many again for late ones.
+ */
+export function inOrder<T>(live: LiveList, name: string, work: (products: Product[]) => T[], key: (item: T) => string, max: number): T[] {
   const now = work(live.products), by = new Map(now.map((x) => [key(x), x]));
-  const first = work(live.products.slice(0, live.first)).slice(0, max).map(key), had = new Set(first);
-  return [...first.map((k) => by.get(k)!).filter(Boolean), ...now.filter((x) => !had.has(key(x))).slice(0, max)];
+  const had = (live.placed.get(name) ?? []).filter((k) => by.has(k)), have = new Set(had);
+  const keys = [...had, ...now.map(key).filter((k) => !have.has(k)).slice(0, had.length ? Math.max(0, 2 * max - had.length) : max)];
+  live.placed.set(name, keys);
+  return keys.map((k) => by.get(k)!);
 }

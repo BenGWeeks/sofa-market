@@ -136,6 +136,68 @@ describe('listings that arrive late', () => {
   });
 });
 
+describe('what is on screen stays', () => {
+  it('a listing closed by a slower relay keeps its place, says so, and can’t be opened', async () => {
+    await start({ [GENERAL]: { after: 10, events: [item('Bowl', 0), item('Cup', 1, NOW - 5)] }, [PLEB]: { after: 2500, events: [item('Bowl', 0, NOW + 10, [['status', 'closed']])] } }, { name: 'category', tag: 'kitchen' });
+    await pass(1800);
+    expect(page()).not.toMatch(/No longer listed/);
+    await pass(6000);
+    expect(texts('.card .title')).toEqual(['Bowl', 'Cup']);
+    expect(texts('.card.gone .title')).toEqual(['Bowl']);
+    document.querySelector<HTMLElement>('.card.gone')!.click();
+    await pass(50);
+    expect(app.router.current.screen.name).toBe('category');
+  });
+
+  it('Shops: eighty shops on screen, and a late one doesn’t push any of them out', async () => {
+    const many = Array.from({ length: 85 }, () => generateSecretKey());
+    const by = (sk: Uint8Array, n: number) => Array.from({ length: n }, (_, i) => signed(sk, 30402, [['d', `x${i}`], ['title', `Thing ${i}`], ['price', '100', 'SATS']], '', NOW));
+    await start({
+      [GENERAL]: { after: 10, events: many.slice(0, 40).flatMap((sk) => by(sk, 1)) },
+      [CONDUIT]: { after: 1500, events: many.slice(40, 80).flatMap((sk) => by(sk, 1)) },
+      [PLEB]: { after: 3000, events: many.slice(80).flatMap((sk) => by(sk, 3)) },
+    }, { name: 'shops' });
+    const keys = () => [...document.querySelectorAll<HTMLElement>('.content .shop')].map((e) => e.dataset.key!);
+    await pass(1400);
+    const first = keys();
+    expect(first).toHaveLength(40);
+    await pass(8000);
+    expect(keys().slice(0, 40)).toEqual(first);
+    expect(keys().length).toBeLessThanOrEqual(80);
+  });
+
+  it('a grid that is already full keeps every card when yet another list comes in', async () => {
+    const { LiveList, inOrder } = await import('../src/lib/market/live.svelte');
+    const { listed } = await import('../src/lib/market/catalog');
+    const { sampleProduct } = await import('./helpers/fakes');
+    const of = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => sampleProduct({ address: `a${from + i}`, pubkey: `shop${String(from + i).padStart(3, '0')}` }));
+    const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    const last = [...of(85, 86), ...of(85, 86).map((p) => ({ ...p, address: 'z' })), ...of(0, 80)];
+    const live = new LiveList(), shown = () => inOrder(live, 'shops', (l) => { const n = new Map<string, number>(); for (const p of l) n.set(p.pubkey, (n.get(p.pubkey) ?? 0) + 1); return [...n].sort((a, b) => b[1] - a[1]); }, ([k]) => k, 40).map(([k]) => k);
+    void live.read(async () => listed(of(0, 40), undefined, wait(100).then(() => listed(of(0, 80), undefined, wait(100).then(() => listed(last))))));
+    await pass(10); expect(shown()).toHaveLength(40);
+    await pass(100); const full = shown(); expect(full).toHaveLength(80);
+    await pass(100); expect(shown()).toEqual(full);
+  });
+
+  it('Shops: a favourite outside the busiest still shows how many listings it has', async () => {
+    const many = Array.from({ length: 45 }, () => generateSecretKey()), quiet = generateSecretKey();
+    localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([{ pubkey: getPublicKey(quiet), market: 'gamma', name: 'Quiet shop', picture: '', addedAt: 1 }]));
+    const by = (sk: Uint8Array, n: number) => Array.from({ length: n }, (_, i) => signed(sk, 30402, [['d', `x${i}`], ['title', `Thing ${i}`], ['price', '100', 'SATS']], '', NOW));
+    await start({ [GENERAL]: { after: 10, events: [...many.flatMap((sk) => by(sk, 2)), ...by(quiet, 1)] } }, { name: 'shops' });
+    await pass(7000);
+    expect(texts('.shop')[0]).toMatch(/Quiet shop.*1 recent listing/s);
+  });
+
+  it('Categories: an untagged first listing doesn’t make it look empty', async () => {
+    const untagged = signed(shops[0]!, 30402, [['d', 'lamp'], ['title', 'Lamp'], ['price', '100', 'SATS']], '', NOW);
+    await start({ [GENERAL]: { after: 10, events: [untagged] }, [PLEB]: { after: 2500, events: [item('Lantern', 1, NOW, [['t', 'lighting']])] } }, { name: 'categories' });
+    for (let t = 0; t < 2400; t += 200) { await pass(200); expect(page(), `${t} ms`).not.toMatch(nothing); }
+    await pass(4000);
+    expect(page()).toMatch(/lighting/);
+  });
+});
+
 describe('the phone code', () => {
   const dialog = () => document.querySelector('[role=dialog], .dialog')?.textContent ?? '';
   const open = async () => {
@@ -175,6 +237,35 @@ describe('the phone code', () => {
     await open();
     expect(dialog()).toBe('');
     expect(document.body.textContent).toMatch(/taken this listing down/);
+  });
+
+  it('follows the listing: a fresh check on opening, a new code for a new version, a warning when a check fails', async () => {
+    const d = 'Mug', pleb: FakeRelay = { after: 10, events: [item(d)] }, conduit: FakeRelay = { after: 20, events: [] };
+    const codes: string[] = [];
+    await start({ [PLEB]: pleb, [CONDUIT]: conduit });
+    await pass(3000);
+    app.router.push({ name: 'product', address: addressOf(d) });
+    await pass(1500); // the page's own check is done
+    const link = vi.spyOn(app, 'phoneLink').mockImplementation((p) => { codes.push(p.id); return { text: `nostr:${p.id}`, marketplace: null }; });
+    const edited = item(d, 0, NOW + 20);
+    pleb.events.push(edited);
+    void app.openOnPhone(app.catalog.cached(addressOf(d))!);
+    await pass(4100);
+    expect(codes.at(-1)).toBe(edited.id);
+
+    const again = item(d, 0, NOW + 30);
+    pleb.events.push(again);
+    await pass(21_000);
+    expect(codes.at(-1)).toBe(again.id);
+    expect(dialog()).not.toMatch(/couldn’t check/);
+
+    conduit.after = 'silent';
+    await pass(30_000);
+    expect(dialog()).toMatch(/couldn’t check whether this is still for sale/);
+    conduit.after = 20;
+    await pass(30_000);
+    expect(dialog()).not.toMatch(/couldn’t check/);
+    link.mockRestore();
   });
 
   it('goes away if the shop takes the listing down while it is open', async () => {

@@ -13,8 +13,9 @@
   const live = listOf(app.router.current);
   const ask = () => app.catalog.recent(500);
   const load = () => live.read(ask);
-  const shops = $derived(inOrder<Shop>(live, Catalog.shops, (s) => s.pubkey, 40));
-  const counts = $derived(new Map(shops.map((s) => [s.pubkey, s.count])));
+  const shops = $derived(inOrder<Shop>(live, 'shops', Catalog.shops, (s) => s.pubkey, 40));
+  /** From every listing, so a favourite that isn't among the busiest still has its number. */
+  const counts = $derived(new Map(Catalog.shops(live.products).map((s) => [s.pubkey, s.count])));
   /** Favourites first, from what this TV remembers (so they show at once), then the busiest. */
   const cards = $derived.by(() => {
     void app.favouriteTick;

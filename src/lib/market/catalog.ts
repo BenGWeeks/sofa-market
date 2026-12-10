@@ -319,12 +319,13 @@ export class Catalog {
 
   /**
    * Keeps an eye on a listing while something about it is on screen. `tell` gets each new finding:
-   * at once if word of a withdrawal comes in, and from asking again every so often.
+   * at once if word of a withdrawal comes in, and from asking again every so often. Null: nobody
+   * could say this time.
    */
-  watch(address: string, tell: (c: Checked) => void): () => void {
+  watch(address: string, tell: (c: Checked | null) => void): () => void {
     let over = false;
     const look = () => { if (!over && this.withdrawn(address)) tell({ product: null, sure: true }); };
-    const ask = () => void this.check(address, Date.now(), WATCH_MS / 2).then((c) => { if (!over) tell(c); }, () => {});
+    const ask = () => void this.check(address, Date.now(), WATCH_MS / 2).then((c) => { if (!over) tell(c); }, () => { if (!over) tell(null); });
     this.watchers.add(look);
     const timer = setInterval(ask, WATCH_MS);
     ask();

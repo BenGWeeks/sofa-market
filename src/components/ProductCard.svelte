@@ -2,14 +2,16 @@
   import { app } from '../lib/app.svelte';
   import { inStock, type Product } from '../lib/market/model';
   import ShopName from './ShopName.svelte';
-  let { product, shops = true, autofocus = false }: { product: Product; shops?: boolean; autofocus?: boolean } = $props();
+  let { product: given, shops = true, autofocus = false }: { product: Product; shops?: boolean; autofocus?: boolean } = $props();
+  const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone);
+  const open = () => (gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
   const image = $derived(product.images[0]?.url ?? '');
 </script>
 
-<button class="card" data-focusable data-autofocus={autofocus ? '' : undefined} data-key="p-{product.address}" onclick={() => app.router.push({ name: 'product', address: product.address })}>
+<button class="card" class:gone data-focusable data-autofocus={autofocus ? '' : undefined} data-key="p-{product.address}" onclick={open}>
   <div class="art">
     {#if image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="ph">{product.title.slice(0, 1)}</span>{/if}
-    {#if !inStock(product)}<span class="badge">Sold out</span>{:else if product.visibility === 'pre-order'}<span class="badge">Pre-order</span>{/if}
+    {#if gone}<span class="badge">No longer listed</span>{:else if !inStock(product)}<span class="badge">Sold out</span>{:else if product.visibility === 'pre-order'}<span class="badge">Pre-order</span>{/if}
   </div>
   <div class="meta">
     <p class="title">{product.title}</p>
@@ -24,6 +26,8 @@
      over a fixed-height text block, so rows line up and nothing is pushed out of view. */
   .card { display: grid; grid-template-rows: auto 1fr; align-content: start; border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; width: 100%; min-width: 0; }
   .card:focus { transform: scale(1.03); }
+  /* Kept in its place, so nothing else moves, but plainly not for sale. */
+  .gone img, .gone .meta { opacity: 0.35; }
   .art { position: relative; aspect-ratio: 3 / 2; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
   img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
   .ph { font-size: 5rem; font-weight: 900; color: var(--raised); text-transform: uppercase; }

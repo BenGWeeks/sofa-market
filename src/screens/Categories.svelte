@@ -10,14 +10,14 @@
   const live = listOf(app.router.current);
   const ask = () => app.catalog.recent(500);
   const load = () => live.read(ask);
-  const categories = $derived(inOrder<Category>(live, (l) => Catalog.categories(l, 1000), (c) => c.tag, 60));
+  const categories = $derived(inOrder<Category>(live, 'categories', (l) => Catalog.categories(l, 1000), (c) => c.tag, 60));
   onMount(() => void live.open(ask, (l) => app.catalog.standing(l)));
 </script>
 
 <section class="screen">
   <div class="headline"><h1>Categories</h1>{#if live.ended && !live.down}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
-  {#if live.loading}<Loading />
-  {:else if live.down}<Unreachable onretry={load} />
+  {#if live.down}<Unreachable onretry={load} />
+  {:else if !categories.length && !live.ended}<Loading />
   {:else if !categories.length}<p class="empty">No categories yet.</p>
   {:else}
     <div class="grid">
