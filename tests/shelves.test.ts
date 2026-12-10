@@ -268,6 +268,15 @@ describe('who delivers here', () => {
     expect(d.of(mug).from).toBe('unknown');
   });
 
+  it('learns nothing of where a shop is from a listing Home wouldn’t show', () => {
+    const d = new Delivery('FR'), mug = item(2, 6);
+    const hidden = [item(1, 6, { where: 'Bristol', contentWarning: true }), item(3, 6, { where: 'Bristol', test: true }), item(4, 6, { where: 'Bristol', title: 'Adult toy' })];
+    d.see(hidden);
+    expect(d.of(mug).from).toBe('unknown');
+    d.move('GB', hidden); // a new country, learnt again from what is held
+    expect(d.of(mug).from).toBe('unknown');
+  });
+
   it('leaves out, counts, and on request includes and labels those that don’t say', () => {
     const d = new Delivery('GB'), uk = option(); d.learn([uk]);
     const list = [item(1, 1, uses(uk)), item(2, 2), item(3, 3, { format: 'digital', formatStated: true }), item(4, 4, { where: 'Leeds' }), item(5, 4)];

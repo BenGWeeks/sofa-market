@@ -5,6 +5,7 @@
  */
 import { Bounded } from '../bounded';
 import type { Product, ShippingOption } from './model';
+import { notForHome } from './unfit';
 import { countryCode, origin, reach, shortCountry, wordsOf, type Reach } from './places';
 
 export interface Filters {
@@ -99,11 +100,14 @@ export class Delivery {
     this.#known = new WeakMap();
     this.see(listings);
   }
-  /** Listings a relay has sent: what they say about where their shops are. True if that changed. */
+  /**
+   * Listings a relay has sent: what they say about where their shops are. True if that changed. Only
+   * what Home could show counts: not a test, one with a content warning, or one unfit for Home.
+   */
   see(products: readonly Product[]): boolean {
     let changed = false;
     for (const p of products) {
-      if (p.shelved) continue;
+      if (p.shelved || p.test || p.contentWarning || notForHome(p)) continue;
       const had = (this.#shops.get(p.pubkey)?.said.get(key(p.d)) ?? 0) & 3;
       if (fromBits(this.#judge(p).from) !== had) changed = true;
     }

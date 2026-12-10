@@ -135,7 +135,8 @@ The rule (`src/lib/market/places.ts`, with tests in `tests/wording.test.ts`):
   it is (`wording.ts`). "Based in Paris; UK shipping available" is a shop in France, and "UK customers" or
   "Prices for UK" say nothing about where it is. One listing that says where its shop is speaks for the
   shop's other listings, too. That is learnt from every listing as a relay sends it, never from what is on
-  screen, so a card can't change it. Only the verdict is kept, not the listing: a few bytes each, for up
+  screen, so a card can't change it. Only listings Home could show count: not tests, nor those with a
+  content warning or unfit for Home. Only the verdict is kept, not the listing: a few bytes each, for up
   to 100 listings a shop (those that say nothing go first) and 300 shops, about 4 MiB at most.
 - **Asking relays:** every list in every request (shops, listings, addresses) goes without repeats and in
   the order of its keys, cut to size only after that, and reading a cache never changes what it keeps.
