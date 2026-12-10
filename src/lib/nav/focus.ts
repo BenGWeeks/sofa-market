@@ -28,11 +28,20 @@ export function focusEl(el: HTMLElement | null | undefined): boolean {
   return document.activeElement === el;
 }
 
-/** Focus the scope's data-autofocus element, else the one with this key, else the first. */
+/**
+ * Where focus goes when nothing more specific asks: a data-autofocus element, else the first
+ * thing inside the page's own content (marked data-focus-home), else the first of all. So a
+ * page opens on its first listing or main button, not on the menu.
+ */
+export function preferred(list: HTMLElement[]): HTMLElement | undefined {
+  return list.find((el) => el.hasAttribute('data-autofocus')) ?? list.find((el) => el.closest('[data-focus-home]')) ?? list[0];
+}
+
+/** Focus the element with this key, else the preferred one. */
 export function focusInitial(scope = topScope(), key?: string | null): void {
   const list = focusables(scope);
   const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
-  focusEl(byKey ?? list.find((el) => el.hasAttribute('data-autofocus')) ?? list[0]);
+  focusEl(byKey ?? preferred(list));
 }
 
 /** Handle an arrow key. Returns true if it moved (or placed) focus. */

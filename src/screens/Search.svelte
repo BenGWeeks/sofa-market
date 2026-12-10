@@ -52,7 +52,7 @@
   {:else if searched && !typing}
     {#if results.length}
       <p class="muted">{results.length} result{results.length === 1 ? '' : 's'}</p>
-      <ProductGrid products={results} {names} />
+      <ProductGrid products={results} {names} autofocus />
     {:else}<p class="empty">Nothing matched “{searched}”.</p>{/if}
   {/if}
 </section>

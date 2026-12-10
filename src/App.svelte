@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { app, shortKey } from './lib/app.svelte';
   import type { Tab } from './lib/nav/router.svelte';
-  import { focusInitial, moveFocus, topScope } from './lib/nav/focus';
+  import { focusEl, focusables, focusInitial, moveFocus, preferred, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
   import PairDialog from './components/PairDialog.svelte';
@@ -37,21 +37,65 @@
   const top = $derived(app.router.dialogs[app.router.dialogs.length - 1]?.dialog);
   const cartCount = $derived((app.cartTick, app.cart.count));
 
+  let content = $state<HTMLElement>();
+
+  // Focus we placed for the user, not one they moved to. Pages load their listings after they
+  // open, so for a while (relays can be slow) content that arrives later can still take it: the item we came
+  // back to, a page's data-autofocus button, or else its first listing. Any key press ends it.
+  const FOCUS_WAIT_MS = 30_000;
+  let pending: { key: string | null; until: number; placed: HTMLElement | null } | null = null;
+
+  function settle(): void {
+    if (!pending || !content) return;
+    if (top || Date.now() > pending.until) { pending = null; return; }
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && active !== pending.placed && active.isConnected) { pending = null; return; }
+    const list = focusables(content);
+    const key = pending.key;
+    const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
+    const target = byKey ?? preferred(list);
+    if (!target) return;
+    if (target !== active) focusEl(target);
+    pending.placed = target;
+    if (byKey) pending = null;
+  }
+
   // After every navigation, put focus somewhere sensible (restored if we came back).
   $effect(() => {
     void app.router.current;
     void app.router.dialogs.length;
+    const key = app.router.restoreKey;
+    app.router.restoreKey = null;
     void tick().then(() => {
       const active = document.activeElement as HTMLElement | null;
       const scope = topScope();
-      if (active && active !== document.body && scope.contains(active)) return;
-      focusInitial(scope, app.router.restoreKey);
-      app.router.restoreKey = null;
+      if (top) {
+        if (!active || !scope.contains(active)) focusInitial(scope);
+        return;
+      }
+      // Still on something the user chose (say, moving along the menu)? Leave it there.
+      if (active && active !== document.body && active.isConnected && active !== pending?.placed && scope.contains(active)) return;
+      // (If we placed the current focus ourselves, it's still ours to move.)
+      pending = { key, until: Date.now() + FOCUS_WAIT_MS, placed: active && active === pending?.placed ? active : null };
+      settle();
     });
+  });
+
+  // When focus is lost (the focused thing re-rendered or went away) or content arrives, settle.
+  onMount(() => {
+    if (!content) return;
+    const watch = new MutationObserver(() => {
+      const active = document.activeElement;
+      if (!pending && !top && (!active || active === document.body)) pending = { key: null, until: Date.now() + FOCUS_WAIT_MS, placed: null };
+      settle();
+    });
+    watch.observe(content, { childList: true, subtree: true });
+    return () => watch.disconnect();
   });
 
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    pending = null;
     if (moveFocus(e.key)) { e.preventDefault(); return; }
     if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Backspace') {
       e.preventDefault();
@@ -77,7 +121,7 @@
     </div>
   </nav>
 
-  <main class="content">
+  <main class="content" bind:this={content} data-focus-home>
     {#key screen}
       {#if screen.name === 'home'}<Home />
       {:else if screen.name === 'shops'}<Shops />
