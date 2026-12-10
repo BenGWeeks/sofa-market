@@ -1903,6 +1903,19 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await w.show()).toBe('code');
   });
 
+  it('the reading uses the list that was read when the button was pressed, even if it is looked up again meanwhile', async () => {
+    const w = await invoiced();
+    w.onListen = async () => {
+      w.onListen = undefined;
+      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND], w.now));
+      (w.orders as unknown as { ownInbox: null }).ownInbox = null;
+      await w.orders.myInbox(w.phone.pubkey);
+    };
+    w.relay(MY_SECOND).asked = [];
+    expect(await w.show()).toBe('code'); // the known limit: don't change the list while an order is open
+    expect(w.relay(MY_SECOND).asked).toEqual([]);
+  });
+
   it('a reveal waiting behind a check does nothing once the page has been left', async () => {
     const w = await invoiced(), close = w.orders.pageOpen();
     w.now += 5;
@@ -2031,6 +2044,12 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await w.show()).toMatch(/still has to take in what the shop said/);
     w.disk.set('journal', '[]');
     expect(await w.show()).toBe('code');
+    // One whose message the relays still have: the reveal's own reading takes it in, after a restart too.
+    const said = w.orders.conversation(ORDER_ID).at(-1)!;
+    w.disk.set('journal', JSON.stringify([{ orderId: ORDER_ID, buyer: w.phone.pubkey, id: said.id, decision: 'moved-on', until: null }]));
+    w.restart();
+    expect(await w.show()).toBe('code');
+    expect(journal(w)).toEqual([]);
   });
 
   it('a chat counts as an answer; and if it can’t be written down, the reveal shows no code', async () => {
