@@ -290,7 +290,7 @@
   .field { display: grid; gap: 0.3rem; padding: 1.1rem 1.4rem; border-radius: var(--radius); background: var(--surface); border: 0.1rem solid var(--line); }
   .val { font-size: 1.7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .total { font-size: 2rem; font-weight: 700; }
-  .warn { color: var(--brass); }
+  .warn { color: var(--warn); }
   .sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
   .save { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; align-items: stretch; }
 </style>

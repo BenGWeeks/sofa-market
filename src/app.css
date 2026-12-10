@@ -1,28 +1,47 @@
 /*
- * Sofa Market: "night market". Deep ink-green background, jade for focus and action, brass for
- * prices, warm paper-white text. Sized for a TV across the room: 1rem = 1% of the screen
- * width (so it scales from 1080p to 4K), and nothing smaller than --text-min.
+ * Sofa Market, by KnowAll AI. KnowAll's brand: charcoal surfaces, luminous lime for focus and
+ * action, Mulish type. DRY RUN stays amber so it is never mistaken for the brand colour.
+ * Sized for a TV across the room: 1rem = 1% of the screen width (so it scales from 1080p to
+ * 4K), and nothing smaller than --text-min.
  */
+@import '@fontsource/mulish/latin-400.css';
+@import '@fontsource/mulish/latin-600.css';
+@import '@fontsource/mulish/latin-700.css';
+@import '@fontsource/mulish/latin-800.css';
+@import '@fontsource/mulish/latin-900.css';
+
 :root {
   color-scheme: dark;
   font-size: 1vw;
   --text-min: 1.2rem;
-  --bg: #08110f;
-  --surface: #0f1c19;
-  --surface-2: #172925;
-  --line: #24403a;
-  --fg: #f3efe6;
-  --muted: #9fb3ad;
-  --accent: #3fe0a8;
-  --accent-ink: #032018;
-  --brass: #f1c45e;
+  /* KnowAll AI brand tokens */
+  --lime: #9dfe0a;
+  --lime-flat: #80db08;
+  --charcoal: #0f1216;
+  --ink: #0d1013;
+  --panel: #1a2027;
+  --panel-2: #232b34;
+  --panel-3: #2d3641;
+  --text: #f1f5f8;
+  --mist: #b6c1cc;
+  /* roles */
+  --bg: var(--charcoal);
+  --surface: var(--panel);
+  --surface-2: var(--panel-2);
+  --line: var(--panel-3);
+  --fg: var(--text);
+  --muted: var(--mist);
+  --accent: var(--lime);
+  --accent-ink: var(--ink);
+  --price: var(--lime);
   --live: #ff5d5d;
-  --dry: #f1c45e;
-  --ok: #6fe3a1;
+  --dry: #ffb020;
+  --warn: #ffb020;
+  --ok: var(--lime);
   --danger: #ff6b6b;
-  --glow: 0 0 2.2rem rgba(63, 224, 168, 0.4);
+  --glow: 0 0 2.4rem rgba(157, 254, 10, 0.45);
   --radius: 1rem;
-  --sans: 'Outfit', 'Manrope', 'Inter', 'Noto Sans', 'DejaVu Sans', system-ui, sans-serif;
+  --sans: 'Mulish', 'Noto Sans', 'DejaVu Sans', system-ui, sans-serif;
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
@@ -31,8 +50,8 @@
 html, body {
   margin: 0; height: 100%; overflow: hidden;
   background:
-    radial-gradient(60% 50% at 100% 0%, rgba(63, 224, 168, 0.10), transparent 60%),
-    radial-gradient(50% 45% at 0% 100%, rgba(241, 196, 94, 0.07), transparent 60%),
+    radial-gradient(60% 50% at 100% 0%, rgba(157, 254, 10, 0.07), transparent 60%),
+    radial-gradient(50% 45% at 0% 100%, rgba(45, 54, 65, 0.55), transparent 65%),
     var(--bg);
   color: var(--fg);
   font-family: var(--sans);
@@ -43,14 +62,14 @@ html, body {
   cursor: none;
 }
 #app { height: 100%; }
-h1, h2, h3 { margin: 0; font-weight: 700; letter-spacing: -0.015em; }
+h1, h2, h3 { margin: 0; font-weight: 800; letter-spacing: -0.015em; overflow-wrap: anywhere; }
 h1 { font-size: 3.2rem; line-height: 1.08; }
 h2 { font-size: 2.1rem; }
 h3 { font-size: 1.7rem; }
 p { margin: 0; }
 .muted { color: var(--muted); }
 .small { font-size: var(--text-min); }
-.price { color: var(--brass); font-weight: 700; font-variant-numeric: tabular-nums; }
+.price { color: var(--price); font-weight: 700; font-variant-numeric: tabular-nums; }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: none; text-align: inherit; }
 
 /* Anything the remote can land on. */
@@ -62,9 +81,8 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
   min-height: 4.2rem; padding: 0.8rem 2rem; border-radius: 999rem;
   background: var(--surface-2); border: 0.12rem solid var(--line); font-weight: 600; font-size: 1.6rem;
 }
-.btn:focus { background: var(--fg); color: var(--bg); transform: scale(1.05); }
-.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.btn.primary:focus { background: var(--fg); color: var(--bg); }
+.btn:focus { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); transform: scale(1.05); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 800; }
 .btn.danger { border-color: var(--danger); color: var(--danger); }
 .btn.danger:focus { background: var(--danger); color: #1a0505; }
 .btn:disabled { opacity: 0.4; }
@@ -74,4 +92,4 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .panel { background: var(--surface); border: 0.1rem solid var(--line); border-radius: calc(var(--radius) * 1.4); padding: 2rem; }
 .screen { display: grid; gap: 2.4rem; align-content: start; padding-bottom: 6rem; }
 .empty { padding: 4rem 0; color: var(--muted); font-size: 1.8rem; }
-pre.json { margin: 0; padding: 1.4rem; border-radius: var(--radius); background: #050a09; border: 0.1rem solid var(--line); font-size: var(--text-min); line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+pre.json { margin: 0; padding: 1.4rem; border-radius: var(--radius); background: var(--ink); border: 0.1rem solid var(--line); font-size: var(--text-min); line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

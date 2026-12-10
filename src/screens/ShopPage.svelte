@@ -21,7 +21,7 @@
 </script>
 
 <section class="screen">
-  <header class="head" style:background-image={profile?.banner ? `linear-gradient(90deg, rgba(8,17,15,0.95) 35%, rgba(8,17,15,0.4)), url("${profile.banner}")` : undefined}>
+  <header class="head" style:background-image={profile?.banner ? `linear-gradient(90deg, rgba(15,18,22,0.95) 35%, rgba(15,18,22,0.45)), url("${profile.banner}")` : undefined}>
     {#if profile?.picture}<img class="avatar" src={profile.picture} alt="" referrerpolicy="no-referrer" />{/if}
     <div class="stack">
       <h1>{profile?.name || 'Unnamed shop'}</h1>

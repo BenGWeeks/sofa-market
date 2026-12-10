@@ -16,6 +16,7 @@
     "check:relays": "rolldown scripts/check-relays.ts --platform node --format esm --file node_modules/.cache/check-relays.mjs && node node_modules/.cache/check-relays.mjs"
   },
   "dependencies": {
+    "@fontsource/mulish": "^5.3.1",
     "@scure/base": "^2.5.1",
     "nostr-tools": "^2.26.1",
     "qrcode-generator": "^2.0.4"
