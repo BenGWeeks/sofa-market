@@ -91,15 +91,16 @@ export const SHOW_S = 90;
 /** Less than this left, and the code isn't worth showing. */
 const MIN_SHOW_S = 10;
 const MAX_JOURNAL = 100;
-interface JournalEntry { orderId: string; buyer: string; messages: OrderMessage[] }
+const DECISIONS = ['cancelled', 'superseded', 'moved-on', 'answered'] as const;
+interface JournalEntry { orderId: string; buyer: string; id: string; decision: (typeof DECISIONS)[number]; until: number | null }
 export interface JournalStore { load(): unknown; save(entries: JournalEntry[]): void }
 /** Kept on the TV: what a reveal read about an order that was busy, until it is taken in. */
 export const localJournal = (key = 'sofa-market:journal'): JournalStore => ({
   load: () => { try { return JSON.parse(localStorage.getItem(key) ?? '[]') as unknown; } catch { return []; } },
   save: (entries) => { if (entries.length) localStorage.setItem(key, JSON.stringify(entries)); else localStorage.removeItem(key); },
 });
-const relaysOf = (i: Inbox): string => (i.state === 'ok' ? [...i.relays].sort().join(' ') : i.state);
 type Shown = { hash: string; until: number; seconds: number };
+const WAITING_NEWS = 'This TV still has to take in what the shop said about this order. Check for an answer, then try again.';
 const TRY_AGAIN = 'Something new came in while this TV was reading. Try again.';
 const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
 /** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
@@ -363,6 +364,9 @@ export class Orders {
    */
   private async flush(orderId: string): Promise<string> {
     const { dispatcher, mailbox, relays, directories } = this.d;
+    // Nothing goes out while the shop's news about this order waits to be taken in.
+    try { this.settleJournal(orderId); } catch { /* still waiting */ }
+    if (this.waitingNews(orderId)) return WAITING_NEWS;
     let shop: Inbox | null = null;
     for (const item of [...this.own(orderId).outbox]) {
       const r = this.own(orderId);
@@ -463,48 +467,36 @@ export class Orders {
     const reveal = { stopped: false };
     this.reveals.add(reveal);
     return this.locked('', () => this.locked(orderId, async () => {
+      const account = this.d.account();
+      if (reveal.stopped) return { problem: '' };
+      if (!account) return { problem: 'Sign in with your phone to read the shop’s answer.' };
+      // The time counts from the start of the reading, on the clock and on a timer the clock can't move.
+      const start = this.now(), started = performance.now();
+      const left = () => Math.min(start + SHOW_S - this.now(), SHOW_S - (performance.now() - started) / 1000);
+      // The buyer's list as it is now, for all of it: the listener and the reading use the same.
+      const inbox = await this.myInbox(account.pubkey), reader = this.readerFor(account.pubkey);
+      let ear: Ear | undefined;
       try {
-        // The inbox list changed while it was being read? Then all of it once more, with the new one.
-        for (let round = 0; round < 2; round++) {
-          const r = await this.revealOnce(orderId, reveal);
-          if (r !== 'list changed') return r;
-        }
-        return { problem: TRY_AGAIN };
+        // Listening from the start, without the phone.
+        if (inbox.state === 'ok') ear = await reader.listen({ relays: inbox.relays, signer: account.signer });
+        const problem = reveal.stopped ? '' : await this.read(orderId, { held: orderId, stop: () => reveal.stopped, inbox });
+        const due = () => unresolvedOf(this.own(orderId))[0];
+        // Last, the provider: it may already know that it was paid.
+        if (!problem && !reveal.stopped && due()?.verifyUrl) await this.poll(orderId, [due()!]);
+        if (problem || reveal.stopped) return { problem }; // no code either way; this says why
+        // Before anything else: whatever came in after the listening began, but this TV's own copies, means no code.
+        if (!ear || ear.broken() || ear.heard().some((id) => !this.ownWraps.has(id))) return { problem: TRY_AGAIN };
+        const r = this.own(orderId), a = due(), now = this.now();
+        if (!a || stepOf(r, now) !== 'pay') return { problem: '' };
+        if (this.waitingNews(orderId)) return { problem: WAITING_NEWS };
+        const seconds = Math.min(left(), a.expiresAt - now, (r.request?.expiresAt ?? Infinity) - now);
+        return seconds < MIN_SHOW_S ? { problem: TRY_AGAIN } : { hash: a.hash, until: now + seconds, seconds };
       } finally {
+        ear?.close();
         this.reveals.delete(reveal);
         this.rest();
       }
     }));
-  }
-
-  private async revealOnce(orderId: string, reveal: { stopped: boolean }): Promise<Shown | { problem: string } | 'list changed'> {
-    const account = this.d.account();
-    if (reveal.stopped) return { problem: '' };
-    if (!account) return { problem: 'Sign in with your phone to read the shop’s answer.' };
-    // The time counts from the start of the reading, on the clock and on a timer the clock can't move.
-    const start = this.now(), started = performance.now();
-    const left = () => Math.min(start + SHOW_S - this.now(), SHOW_S - (performance.now() - started) / 1000);
-    // One list of relays for all of it: the listener and the reading use the same.
-    const inbox = await this.myInbox(account.pubkey), reader = this.readerFor(account.pubkey);
-    let ear: Ear | undefined;
-    try {
-      // Listening from the start, without the phone.
-      if (inbox.state === 'ok') ear = await reader.listen({ relays: inbox.relays, signer: account.signer });
-      const problem = reveal.stopped ? '' : await this.read(orderId, { held: orderId, stop: () => reveal.stopped, inbox });
-      const due = () => unresolvedOf(this.own(orderId))[0];
-      // Last, the provider: it may already know that it was paid.
-      if (!problem && !reveal.stopped && due()?.verifyUrl) await this.poll(orderId, [due()!]);
-      const latest = this.ownInbox?.pubkey === account.pubkey ? this.ownInbox.inbox : inbox;
-      if (!problem && relaysOf(latest) !== relaysOf(inbox)) return 'list changed';
-      const r = this.own(orderId), a = due(), now = this.now();
-      if (problem || reveal.stopped || !a || stepOf(r, now) !== 'pay') return { problem };
-      // Anything at all that came in after the listening began, but this TV's own copies, means no code.
-      if (!ear || ear.broken() || ear.heard().some((id) => !this.ownWraps.has(id))) return { problem: TRY_AGAIN };
-      const seconds = Math.min(left(), a.expiresAt - now, (r.request?.expiresAt ?? Infinity) - now);
-      return seconds < MIN_SHOW_S ? { problem: TRY_AGAIN } : { hash: a.hash, until: now + seconds, seconds };
-    } finally {
-      ear?.close();
-    }
   }
 
   /**
@@ -537,11 +529,13 @@ export class Orders {
     for (const { orderId } of mine) {
       const job = async () => {
         this.take(orderId, reader.about(this.own(orderId), this.now()));
+        this.settleJournal(orderId);
         unnoted.delete(orderId);
         if (all && (!held || orderId === held)) await this.offer(orderId);
       };
       if (orderId === held) await job().catch((e: unknown) => { problem ||= messageOf(e); });
-      else if (held) { try { if (this.noteFor(orderId, reader.about(this.own(orderId), this.now()))) unnoted.delete(orderId); } catch { /* noted next time */ } }
+      // Not written down: then what it says can't be kept, and nothing is shown.
+      else if (held) { try { this.noteFor(orderId, reader.about(this.own(orderId), this.now())); } catch { problem ||= TRY_AGAIN; } }
       else await this.locked(orderId, job).catch((e: unknown) => { problem ||= messageOf(e); });
     }
     reader.tidy(unnoted);
@@ -554,28 +548,57 @@ export class Orders {
    * all passed gamma.fromShop: from the shop, naming this order, in date. What is older than
    * something already noted changes nothing, however late or often a relay brings it up.
    */
-  /** What a reveal read about another order: taken in now if that order is free, else written down first (true: taken in). */
-  private noteFor(orderId: string, messages: OrderMessage[]): boolean {
-    if (!this.busy.has(orderId)) { this.take(orderId, messages); return true; }
+  /**
+   * What a reveal read about another order: taken in now if that order is free. If it is busy, only
+   * the decisions are written down (which message, what it decides, until when it holds), and the
+   * order is blocked until they are taken in: no code, nothing sent. Throws if they can't be written.
+   */
+  private noteFor(orderId: string, messages: OrderMessage[]): void {
+    if (!this.busy.has(orderId)) { try { this.take(orderId, messages); return; } catch { /* written down instead */ } }
     const r = this.own(orderId), entries = this.journal();
-    entries.push({ orderId, buyer: r.buyer, messages: messages.filter((m) => ['status', 'shipping', 'payment-request'].includes(m.type)).map(({ note: _, ...m }) => m as OrderMessage) });
-    try { this.d.journal?.save(entries.slice(-MAX_JOURNAL)); } catch { /* then only until the TV restarts */ }
-    void this.locked(orderId, async () => this.replayJournal(orderId)).catch(() => {});
-    return false;
+    for (const m of messages) {
+      const decision = m.type === 'status' ? (m.status === 'cancelled' ? 'cancelled' : 'moved-on') : m.type === 'payment-request' ? 'superseded' : m.type === 'shipping' ? 'moved-on' : 'answered';
+      if (!entries.some((e) => e.id === m.id)) entries.push({ orderId, buyer: r.buyer, id: m.id, decision, until: m.expiresAt });
+    }
+    this.d.journal?.save(entries.slice(-MAX_JOURNAL));
+    void this.locked(orderId, async () => this.settleJournal(orderId)).catch(() => {});
   }
   private journal(): JournalEntry[] {
     const loaded = this.d.journal?.load();
-    return Array.isArray(loaded) ? loaded.filter((e): e is JournalEntry => typeof e?.orderId === 'string' && typeof e.buyer === 'string' && Array.isArray(e.messages)) : [];
+    return Array.isArray(loaded) ? loaded.filter((e): e is JournalEntry => typeof e?.orderId === 'string' && typeof e.buyer === 'string' && typeof e.id === 'string' && DECISIONS.includes(e.decision)) : [];
   }
-  /** Take in what was written down, for the orders that are free (and `held`, whose lock the caller has). */
+  /** Is something written down for this order that it hasn't taken in yet? */
+  private waitingNews(orderId: string): boolean {
+    const r = this.d.history.get(orderId);
+    return !!r && this.journal().some((e) => e.orderId === orderId && e.buyer === r.buyer);
+  }
+  /**
+   * Take in what was written down for one order. A cancellation or an answer is taken in from the
+   * note itself; a newer request or a step on needs its message, read again from the relays.
+   */
+  private settleJournal(orderId: string): void {
+    const entries = this.journal(), r = this.d.history.get(orderId);
+    const mine = entries.filter((e) => r && e.orderId === orderId && e.buyer === r.buyer);
+    if (!r || !mine.length) return;
+    const reader = this.readerFor(r.buyer), done = new Set<JournalEntry>();
+    for (const e of mine) {
+      if (e.decision === 'cancelled') { if (!this.own(orderId).cancelled) this.update(orderId, { cancelled: 'shop', ...retired(this.own(orderId)) }); }
+      else if (e.decision === 'answered') this.update(orderId, { answered: true });
+      else {
+        // Still good when it was read, so it counts even if it has run out since.
+        const m = reader.about(r, e.until === null ? this.now() : Math.min(this.now(), e.until - 1)).find((x) => x.id === e.id);
+        if (!m) continue;
+        this.take(orderId, [m]);
+      }
+      done.add(e);
+    }
+    if (done.size) this.d.journal?.save(entries.filter((e) => !done.has(e)));
+  }
+  /** For the orders that are free, and `held`, whose lock the caller has. */
   private replayJournal(held = ''): void {
-    const entries = this.journal(), buyer = this.d.account()?.pubkey;
-    if (!entries.length || !buyer) return;
-    const left = entries.filter((e) => {
-      if (e.buyer !== buyer || (e.orderId !== held && this.busy.has(e.orderId))) return true;
-      try { this.take(e.orderId, e.messages); return false; } catch { return !!this.d.history.get(e.orderId); }
-    });
-    if (left.length !== entries.length) try { this.d.journal?.save(left); } catch { /* tried again next time */ }
+    for (const orderId of new Set(this.journal().map((e) => e.orderId))) {
+      if (orderId === held || !this.busy.has(orderId)) try { this.settleJournal(orderId); } catch { /* tried again next time */ }
+    }
   }
 
   private take(orderId: string, messages: OrderMessage[]): void {

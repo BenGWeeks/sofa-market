@@ -1,6 +1,6 @@
 /** An order from checkout to receipt, against a market in memory (helpers/world). */
 import { describe, expect, it, vi } from 'vitest';
-import type { NostrEvent } from 'nostr-tools/core';
+import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
@@ -1903,32 +1903,6 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await w.show()).toBe('code');
   });
 
-  it('one list of relays for the whole reveal: if it changes meanwhile, all of it again with the new one, and twice is "Try again"', async () => {
-    const w = await invoiced(), pubkey = w.phone.pubkey;
-    w.now += 5;
-    // While the phone opens a message, the list is looked up again and now has a second relay, with news on it.
-    await w.shopSays(chat({ order: ORDER_ID, to: pubkey, at: w.now }));
-    w.relay(MY_SECOND).events.push(await wrapFrom(request(w, { sats: TOTAL }), pubkey));
-    slowPhone(w, 1, async () => {
-      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND], w.now));
-      (w.orders as unknown as { ownInbox: null }).ownInbox = null;
-      await w.orders.myInbox(pubkey);
-    });
-    expect(await w.show()).toBe('');
-    expect(w.step).toBe('superseded');
-    // And a list that changes every time.
-    const x = await invoiced();
-    let n = 0;
-    x.onListen = async () => {
-      n++;
-      x.publish([DIRECTORY], inboxList(x.buyerSk, n % 2 ? [MY_INBOX, MY_SECOND] : [MY_INBOX], x.now + n));
-      (x.orders as unknown as { ownInbox: null }).ownInbox = null;
-      await x.orders.myInbox(x.phone.pubkey);
-    };
-    expect(await x.show()).toMatch(/Try again/);
-    expect(n).toBe(2);
-  });
-
   it('a reveal waiting behind a check does nothing once the page has been left', async () => {
     const w = await invoiced(), close = w.orders.pageOpen();
     w.now += 5;
@@ -2001,31 +1975,76 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await typesSent(w)).not.toContain('14');
   });
 
-  it('another order that is busy: what the reveal read about it is written down first, and taken in when it is free or after a restart', async () => {
+  /** A second order, busy with the phone while the first one's code is revealed. */
+  const busyOther = async (news: (w: World, other: string) => EventTemplate) => {
+    const w = await invoiced(), other = '7c1f2f0e-0000-4000-8000-000000000002';
+    w.cartLines = w.linesFor(listing());
+    await w.place(w.form({ orderId: other }));
+    w.now += 60;
+    await w.shopSays(news(w, other));
+    const { signEvent } = w.phone, waiting: (() => void)[] = [];
+    w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
+    const busy = w.orders.say(other, 'Is it blue?');
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    const free = async () => { w.phone.signEvent = signEvent; waiting.forEach((go) => go()); await busy; };
+    // After a restart: the phone answers again, and what was under way before is gone with the old TV.
+    const phoneBack = () => { w.phone.signEvent = signEvent; };
+    return { w, other, free, phoneBack };
+  };
+  const journal = (w: World) => JSON.parse(w.disk.get('journal') ?? '[]') as unknown[];
+
+  it('another order that is busy: only the decision is written down, and taken in when it is free or after a restart', async () => {
     for (const restart of [false, true]) {
-      const w = await invoiced(), other = '7c1f2f0e-0000-4000-8000-000000000002';
-      w.cartLines = w.linesFor(listing());
-      await w.place(w.form({ orderId: other }));
-      w.now += 60;
-      await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'cancelled' }));
-      const { signEvent } = w.phone, waiting: (() => void)[] = [];
-      w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
-      const busy = w.orders.say(other, 'Is it blue?');
-      await vi.waitFor(() => expect(waiting).toHaveLength(1));
+      const { w, other, free, phoneBack } = await busyOther((x, o) => statusUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'cancelled', content: 'Sorry, sold out' }));
       expect(await w.show()).toBe('code');
-      expect(JSON.parse(w.disk.get('journal')!)).toMatchObject([{ orderId: other, messages: [{ type: 'status', status: 'cancelled' }] }]);
+      expect(journal(w)).toEqual([{ orderId: other, buyer: w.phone.pubkey, id: expect.any(String), decision: 'cancelled', until: null }]);
+      expect(w.disk.get('journal')).not.toContain('sold out');
       expect(w.history.get(other)!.cancelled).toBeUndefined();
-      if (restart) {
-        w.restart();
-        await w.orders.work();
-      } else {
-        w.phone.signEvent = signEvent;
-        waiting.forEach((go) => go());
-        await busy;
-      }
+      if (restart) { w.restart(); phoneBack(); await w.orders.work(); } else await free();
       await vi.waitFor(() => expect(w.history.get(other)!.cancelled).toBe('shop'));
-      expect(JSON.parse(w.disk.get('journal')!)).toEqual([]);
+      expect(journal(w)).toEqual([]);
     }
+  });
+
+  it('a step on is read again from the relays after a restart; until then that order shows no code and sends nothing', async () => {
+    const { w, other, phoneBack } = await busyOther((x, o) => shippingUpdate({ order: o, to: x.phone.pubkey, at: x.now, status: 'shipped', tracking: 'TRACK-123', carrier: 'Post' }));
+    expect(await w.show()).toBe('code');
+    expect(journal(w)).toMatchObject([{ orderId: other, decision: 'moved-on' }]);
+    expect(w.disk.get('journal')).not.toMatch(/TRACK-123|Post/);
+    w.restart();
+    phoneBack();
+    await w.orders.work();
+    expect(journal(w)).toHaveLength(1); // the message itself isn't on the TV
+    const sent = w.relay(SHOP_INBOX[0]!).received.length;
+    await w.orders.say(other, 'Any news?').catch(() => {});
+    await w.orders.work();
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBe(sent);
+    await w.orders.check(other);
+    expect([journal(w), w.history.get(other)!.shippingStatus]).toEqual([[], 'shipped']);
+    await w.orders.work();
+    expect(w.relay(SHOP_INBOX[0]!).received.length).toBeGreaterThan(sent);
+  });
+
+  it('a decision written down for this very order: no code until it is taken in', async () => {
+    const w = await invoiced();
+    w.disk.set('journal', JSON.stringify([{ orderId: ORDER_ID, buyer: w.phone.pubkey, id: 'ab'.repeat(32), decision: 'superseded', until: null }]));
+    expect(await w.show()).toMatch(/still has to take in what the shop said/);
+    w.disk.set('journal', '[]');
+    expect(await w.show()).toBe('code');
+  });
+
+  it('a chat counts as an answer; and if it can’t be written down, the reveal shows no code', async () => {
+    const { w, other, free } = await busyOther((x, o) => chat({ order: o, to: x.phone.pubkey, at: x.now, content: 'Is it for a gift?' }));
+    const { save } = w.deps.journal!;
+    w.deps.journal!.save = () => { throw new Error('QuotaExceededError'); };
+    expect(await w.show()).toMatch(/Try again/);
+    w.deps.journal!.save = save;
+    w.now += 5;
+    expect(await w.show()).toBe('code');
+    expect(journal(w)).toMatchObject([{ orderId: other, decision: 'answered' }]);
+    expect(w.disk.get('journal')).not.toContain('gift');
+    await free();
+    await vi.waitFor(() => expect(w.history.get(other)!.answered).toBe(true));
   });
 
   it('what another order hears during the reveal is noted down on it, though its invoice waits', async () => {
