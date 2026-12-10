@@ -14,7 +14,11 @@
   const signOut = () => app.router.openDialog({
     kind: 'confirm', title: 'Sign out?', confirmLabel: 'Sign out', danger: true,
     body: 'This TV forgets your phone’s signer. You can sign in again with your phone at any time.',
-    onConfirm: async () => { await app.signOut(); app.toast('Signed out'); app.router.tabTo({ name: 'home' }); },
+    onConfirm: async () => {
+      const forgot = await app.signOut();
+      app.toast(forgot ? 'Signed out' : 'Signed out here, but the TV couldn’t forget the saved login: it may sign you back in after a restart.', forgot ? 'info' : 'error');
+      app.router.tabTo({ name: 'home' });
+    },
   });
 </script>
 

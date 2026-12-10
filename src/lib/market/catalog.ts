@@ -484,13 +484,6 @@ export class Catalog {
     return { items: newestComments(found.flatMap((ev) => (this.muted.pubkeys.has(ev.pubkey) ? [] : parseComment(ev, address) ?? []))), partial: !complete };
   }
 
-  /** Read a merchant's lightning address fresh (just before asking for an invoice). */
-  async freshLud16(pubkey: string): Promise<string> {
-    this.profiles.delete(pubkey);
-    const p = await this.profile(pubkey);
-    return p?.lud16 || p?.lud06 || '';
-  }
-
   /** `onMissing`: a marketplace's relay didn't answer, so one that isn't here may still exist. */
   async shippingOptions(coords: string[], onMissing?: () => void): Promise<ShippingOption[]> {
     const parts = coords.map(parseAddress).filter((a): a is NonNullable<ReturnType<typeof parseAddress>> => !!a && a.kind === KIND.SHIPPING);

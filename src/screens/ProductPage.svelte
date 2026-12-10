@@ -118,7 +118,10 @@
 
   function add(goToCart: boolean) {
     if (!product) return;
-    const qty = app.cart.add(product);
+    // An order with this shop is on its way: show that one, and leave the cart it is made from alone.
+    if (ORDERING && goToCart && app.placingWith(product.pubkey)) { app.router.push({ name: 'checkout', merchant: product.pubkey }); return; }
+    let qty: number;
+    try { qty = goToCart ? app.cart.ensure(product) : app.cart.add(product); } catch (e) { app.toast((e as Error).message, 'error'); return; }
     app.cartChanged();
     if (!qty) { app.toast('Sold out', 'error'); return; }
     if (goToCart) app.router.push({ name: 'checkout', merchant: product.pubkey });
@@ -129,12 +132,11 @@
     if (!product) return;
     const p = product;
     const go = async () => {
-      const [r] = await app.share(p);
-      if (!r) return;
-      if (r.mode === 'dry-run') {
-        app.router.openDialog({ kind: 'preview', title: 'DRY RUN: note not posted', body: 'This is the note that would be posted. Nothing was signed or sent.', json: JSON.stringify(r.preview, null, 2) });
-      } else if (r.error) app.toast(`Not shared: ${r.error}`, 'error');
-      else app.toast(`Shared to ${r.ok} relay${r.ok === 1 ? '' : 's'}`, 'ok');
+      try {
+        const r = await app.share(p);
+        if (r.mode === 'live') app.toast(`Shared to ${r.ok} relay${r.ok === 1 ? '' : 's'}`, 'ok');
+        else app.router.openDialog({ kind: 'preview', title: 'DRY RUN: note not posted', body: 'This is the note that would be posted. Nothing was signed or sent.', json: JSON.stringify(r.note, null, 2) });
+      } catch (e) { app.toast(`Not shared: ${(e as Error).message}`, 'error'); }
     };
     if (app.mode === 'live') {
       if (!app.signer) { app.router.openDialog({ kind: 'pair' }); return; }
@@ -172,11 +174,15 @@
         {#if unsure === 'failed'}<p class="warn">We couldn’t check whether this is still for sale.</p>{/if}
       </div>
       <div class="row">
-        <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={phone}>{checking || unsure === 'checking' ? 'Checking it’s still there…' : available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {#if ORDERING}
-          <button class="btn" data-focusable disabled={!available} onclick={() => add(true)}>Buy now</button>
-          <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
+          <!-- Straight from the shop. Its marketplace's website is only offered at checkout, if the shop can't be ordered from here. -->
+          {#if available}
+            <button class="btn primary" data-focusable data-autofocus data-key="buy" onclick={() => add(true)}>Buy from the shop</button>
+            <button class="btn" data-focusable onclick={() => add(false)}>Add to cart</button>
+          {/if}
           <button class="btn" data-focusable onclick={share}>Share</button>
+        {:else}
+          <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={phone}>{checking || unsure === 'checking' ? 'Checking it’s still there…' : available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {/if}
         <button class="btn" data-focusable data-key="shop" onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
         <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name || app.shopName(product.pubkey)} picture={profile?.picture || app.face(product.pubkey).picture} />
@@ -212,7 +218,7 @@
           {:else if shippingState === 'loading' && !shipping.length}<p class="muted">Looking up the shop’s shipping options…</p>
           {:else if shipping.length}
             {#each shipping as s (s.coord)}
-              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{/if}</p>
+              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{:else} · countries not stated{/if}</p>
             {/each}
             {#if shippingState === 'some'}<p class="small muted">There may be more: part of the marketplace didn’t answer.</p>{/if}
           {:else if product.shipping.length}<p class="muted">This item’s shipping options couldn’t be found.</p>

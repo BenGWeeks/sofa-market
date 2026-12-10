@@ -1,7 +1,8 @@
 /**
- * The only place that talks to real relays. Reads are short REQ subscriptions (see ./query) that
- * close once the relays have answered or after a timeout. Publishing is refused unless this build can order (../ordering), and
- * even then is only reachable from the order/share dispatcher. Tests inject fakes and never import the pool.
+ * The only place that reads the marketplaces' relays. Reads are short REQ subscriptions (see
+ * ./query) that close once the relays have answered or after a timeout. Publishing is refused
+ * unless this build can order (../ordering), and even then is only used to share a note: order
+ * messages have their own way out (./mailbox). Tests inject fakes and never import the pool.
  */
 import type { NostrEvent, VerifiedEvent } from 'nostr-tools/core';
 import { SimplePool } from 'nostr-tools/pool';
@@ -37,7 +38,10 @@ export const publishToRelays: Publish = async (relays, event) => {
   return { ok, failed: results.length - ok };
 };
 
-/** wss:// only, no credentials, de-duplicated, capped. */
+/**
+ * wss:// only, no credentials, de-duplicated, capped. A URL with a query or fragment (even an empty `?` or `#`)
+ * is kept exactly as serialised; only one with neither loses a trailing slash, as a relay is often written both ways.
+ */
 export function parseRelays(value: string | string[], max = 8): string[] {
   const parts = Array.isArray(value) ? value : value.split(',');
   const out: string[] = [];
@@ -45,19 +49,11 @@ export function parseRelays(value: string | string[], max = 8): string[] {
     try {
       const url = new URL(part.trim());
       if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password) continue;
-      const href = url.href.replace(/\/$/, '');
+      // No credentials, so a `?` or `#` in the serialised URL can only start a query or fragment.
+      const href = /[?#]/.test(url.href) ? url.href : url.href.replace(/\/$/, '');
       if (!out.includes(href)) out.push(href);
     } catch { /* not a URL */ }
     if (out.length >= max) break;
   }
   return out;
-}
-
-/** Relay URLs from a kind 10050 (DM inbox, `relay` tags) or 10002 (NIP-65, `r` tags) event. */
-export function relaysFromList(ev: NostrEvent | undefined, max = 3): string[] {
-  if (!ev) return [];
-  const tag = ev.kind === 10050 ? 'relay' : 'r';
-  // In a NIP-65 list, a relay marked "write" only is not where the user reads.
-  const urls = ev.tags.filter((t) => t[0] === tag && typeof t[1] === 'string' && !(ev.kind === 10002 && t[2] === 'write')).map((t) => t[1]!);
-  return parseRelays(urls, max);
 }

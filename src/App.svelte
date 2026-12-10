@@ -24,6 +24,7 @@
   import Category from './screens/Category.svelte';
   import Search from './screens/Search.svelte';
   import ProductPage from './screens/ProductPage.svelte';
+  import AlreadyOpen from './screens/AlreadyOpen.svelte';
   import CartScreen from './screens/Cart.svelte';
   import Checkout from './screens/Checkout.svelte';
   import Orders from './screens/Orders.svelte';
@@ -42,6 +43,8 @@
   ];
 
   const screen = $derived(app.router.current.screen);
+  /** The cart, checkout and orders, in a window that doesn't have them. */
+  const elsewhere = $derived(app.ordersHere !== 'yes' && ['cart', 'checkout', 'orders', 'order'].includes(screen.name));
   const top = $derived(app.router.dialogs[app.router.dialogs.length - 1]?.dialog);
   const cartCount = $derived((app.cartTick, app.cart.count));
 
@@ -166,6 +169,7 @@
       {:else if screen.name === 'list'}<List id={screen.id} />
       {:else if screen.name === 'search'}<Search initial={screen.query ?? ''} />
       {:else if screen.name === 'product'}<ProductPage address={screen.address} />
+      {:else if ORDERING && elsewhere}<AlreadyOpen />
       {:else if ORDERING && screen.name === 'cart'}<CartScreen />
       {:else if ORDERING && screen.name === 'checkout'}<Checkout merchant={screen.merchant} />
       {:else if ORDERING && screen.name === 'orders'}<Orders />

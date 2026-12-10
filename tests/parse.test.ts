@@ -83,8 +83,13 @@ describe('parseShippingOption', () => {
   it('reads alpha-3 (Plebeian) and alpha-2 (Conduit) countries and a duration', () => {
     const o = parseShippingOption(signed(MERCHANT_SK, 30406, [['d', 'ship1'], ['title', 'Royal Mail'], ['price', '5', 'GBP'], ['country', 'GBR', 'DEU'], ['country', 'FR'], ['service', 'standard'], ['duration', '2', '5', 'D']]))!;
     expect(o.coord).toBe(`30406:${MERCHANT}:ship1`);
-    expect(o.countries).toEqual(['GBR', 'DEU', 'FR']);
+    expect(o.countries).toEqual(['GB', 'DE', 'FR']);
     expect(o.duration).toBe('2–5 days');
+  });
+
+  it('turns a whole country’s name into its code, but not a part of one', () => {
+    const o = parseShippingOption(signed(MERCHANT_SK, 30406, [['d', 'ship1'], ['price', '5', 'GBP'], ['country', 'United Kingdom', 'uk', 'Scotland', 'Northern Ireland', 'Great Britain', 'Deutschland']]))!;
+    expect(o.countries).toEqual(['GB', 'SCOTLAND', 'NORTHERN IRELAND', 'GREAT BRITAIN', 'DE']);
   });
 
   it('drops a Conduit table policy, which has no price tag', () => {

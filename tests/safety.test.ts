@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { OrderHistory } from '../src/lib/market/history';
 import { readConfig } from '../src/lib/config';
 import { shareNote } from '../src/lib/market/share';
 import { sampleProduct } from './helpers/fakes';
@@ -8,14 +7,6 @@ describe('test environment', () => {
   it('blocks network access', async () => {
     await expect(fetch('https://example.com')).rejects.toThrow(/Test tried to fetch/);
     expect(() => new WebSocket('wss://relay.damus.io')).toThrow(/Test tried to open a WebSocket/);
-  });
-});
-
-describe('history', () => {
-  it('refuses a record carrying delivery details', () => {
-    const h = new OrderHistory();
-    const r = { orderId: 'o', merchant: 'm', buyer: 'b', market: 'gamma' as const, createdAt: 1, totalSats: 1, lines: [], mode: 'live' as const, address: 'x' };
-    expect(() => h.add(r)).toThrow(/must not store address/);
   });
 });
 

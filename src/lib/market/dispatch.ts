@@ -1,77 +1,37 @@
 /**
- * Decides whether anything is signed and sent. Starts in DRY RUN, every time the app starts:
- * events are built and shown, but nothing is signed (so the phone is never prompted), nothing
- * is encrypted, and nothing reaches a relay. Going LIVE needs an explicit, confirmed action.
+ * The gate everything goes through before it leaves the TV. Unless this is a build with ordering
+ * switched on (../ordering), it refuses to do anything at all.
  *
- * Unless this is a build with ordering switched on (../ordering), it refuses to do anything at all.
+ * It starts in DRY RUN every time the app starts: a new order is built and shown, but nothing is
+ * signed (so the phone is never prompted) and nothing reaches a relay. Going LIVE needs an
+ * explicit, confirmed action. Follow-ups (a receipt, a cancellation) belong to an order, so they
+ * follow that order's own mode: a practice order never sends anything, and a real one can still
+ * finish after a restart.
  *
- * Hard rules, enforced here whatever the caller asks:
- *  - an event marked `personal`, or carrying name/address/email/phone tags, is NEVER published
- *    as a public event: it can only leave inside a gift wrap to its recipient;
- *  - gift wraps are sealed and signed by the phone (NIP-46); this app holds no user key.
+ * Two things can leave, by two separate ways:
+ *  - an order message, only ever as a kind 1059 gift wrap (`wrap`, then `deliver`);
+ *  - a product the user chose to share, as a public kind 1 note (`shareNote`).
  */
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
-import { createRumor, giftWrap, type WrapDeps } from '../nostr/giftwrap';
+import { assertGiftWrap, createRumor, giftWrap, SafetyError, signAs, type WrapDeps } from '../nostr/giftwrap';
+import type { Delivery, Mailbox } from '../nostr/mailbox';
 import type { Publish } from '../nostr/relays';
 import type { RemoteSigner } from '../nostr/signer';
 import { ORDERING, OrderingOffError } from '../ordering';
-import type { PlannedEvent } from './adapters/types';
+import { KIND } from './model';
 
+export { SafetyError };
 export type Mode = 'dry-run' | 'live';
 
-export interface SentEvent {
-  label: string;
-  audience: PlannedEvent['audience'];
-  mode: Mode;
-  /** What was (or in dry run, would be) sent; personal fields redacted for display. */
-  preview: EventTemplate;
-  /** The id of the published event (signed event, or the outer gift wrap). */
-  id?: string;
-  ok?: number;
-  failed?: number;
-  error?: string;
-}
+/** The only kinds an order message can have inside its wrap. */
+const ORDER_KINDS: ReadonlySet<number> = new Set([KIND.DM_CHAT, KIND.ORDER, KIND.RECEIPT]);
 
-export const PERSONAL_TAGS = new Set(['name', 'address', 'email', 'phone']);
-export const REDACTED = '‹encrypted for the shop›';
-
-export class SafetyError extends Error {}
-
-/** A copy safe to show on screen or log: delivery details replaced. */
-export function redact(t: EventTemplate): EventTemplate {
-  const tags = t.tags.map((tag) => (PERSONAL_TAGS.has(tag[0] ?? '') ? [tag[0]!, REDACTED] : [...tag]));
-  let content = t.content;
-  try {
-    const json = JSON.parse(t.content) as Record<string, unknown>;
-    if (json && typeof json === 'object' && ('shippingAddress' in json || 'note' in json || 'guestContact' in json)) {
-      for (const k of ['shippingAddress', 'note', 'guestContact']) if (k in json) json[k] = REDACTED;
-      content = JSON.stringify(json, null, 2);
-    }
-  } catch { /* not JSON */ }
-  return { ...t, tags, content };
-}
-
-export function assertPublicSafe(p: PlannedEvent): void {
-  if (p.audience !== 'public') return;
-  if (p.personal || p.template.tags.some((t) => PERSONAL_TAGS.has(t[0] ?? ''))) {
-    throw new SafetyError(`Refusing to publish "${p.label}" publicly: it carries delivery details.`);
-  }
-  if (/shippingAddress/.test(p.template.content)) throw new SafetyError(`Refusing to publish "${p.label}" publicly: it carries an address.`);
-}
-
-export interface SendContext {
-  signer: RemoteSigner | null;
-  buyer: string;
-  publish: Publish;
-  /** Relays for a public event, or for a gift wrap to `recipient`. */
-  relaysFor(p: PlannedEvent): Promise<string[]> | string[];
-  wrapDeps?: WrapDeps;
-}
+export interface Parties { buyer: string; shop: string }
 
 export class Dispatcher {
   mode: Mode = 'dry-run';
 
-  constructor(private readonly ordering: boolean = ORDERING) {}
+  constructor(private readonly ordering: boolean = ORDERING, private readonly wrapDeps: WrapDeps = {}) {}
 
   /** Switch to LIVE. `confirmed` must come from the user answering a confirmation dialog. */
   goLive(confirmed: boolean): boolean {
@@ -83,44 +43,43 @@ export class Dispatcher {
     this.mode = 'dry-run';
   }
 
-  /**
-   * Send planned events in order. Stops at the first failure in live mode (e.g. don't publish
-   * a public order if the encrypted delivery details could not be delivered).
-   */
-  async send(planned: PlannedEvent[], ctx: SendContext): Promise<SentEvent[]> {
+  private assertReal(mode: Mode): void {
     if (!this.ordering) throw new OrderingOffError();
-    planned.forEach(assertPublicSafe);
-    const out: SentEvent[] = [];
-    for (const p of planned) {
-      const base = { label: p.label, audience: p.audience, preview: redact(p.template) };
-      if (this.mode !== 'live') {
-        out.push({ ...base, mode: 'dry-run' });
-        continue;
-      }
-      try {
-        if (!ctx.signer) throw new Error('Sign in with your phone first.');
-        let event: NostrEvent;
-        if (p.audience === 'public') {
-          event = await ctx.signer.signEvent(p.template);
-        } else {
-          if (!p.recipient || !/^[0-9a-f]{64}$/.test(p.recipient)) throw new SafetyError('A private event needs a recipient.');
-          event = await giftWrap(createRumor(p.template, ctx.buyer), p.recipient, ctx.signer, ctx.wrapDeps);
-        }
-        const relays = await ctx.relaysFor(p);
-        if (!relays.length) throw new Error('No relays to send to.');
-        const { ok, failed } = await ctx.publish(relays, event);
-        const sent: SentEvent = { ...base, mode: 'live', id: event.id, ok, failed };
-        if (ok === 0) sent.error = 'No relay accepted it.';
-        out.push(sent);
-        if (ok === 0) break;
-      } catch (e) {
-        out.push({ ...base, mode: 'live', error: (e as Error).message || String(e) });
-        break;
-      }
-    }
-    return out;
+    if (mode !== 'live') throw new SafetyError('This is a practice order: nothing is sent for it.');
+  }
+
+  /**
+   * Seal and wrap one order message twice: for the shop, and for the buyer's own inbox (NIP-17:
+   * "to each receiver and the sender individually"). Asks the phone; sends nothing.
+   */
+  async wrap(template: EventTemplate, parties: Parties, signer: RemoteSigner, mode: Mode): Promise<{ shop: NostrEvent; me: NostrEvent }> {
+    return { shop: await this.wrapFor('shop', template, parties, signer, mode), me: await this.wrapFor('me', template, parties, signer, mode) };
+  }
+
+  /** The same message for one of the two (the same template makes the same rumor): each can be saved as soon as it is signed. */
+  async wrapFor(to: 'shop' | 'me', template: EventTemplate, parties: Parties, signer: RemoteSigner, mode: Mode): Promise<NostrEvent> {
+    this.assertReal(mode);
+    if (!ORDER_KINDS.has(template.kind)) throw new SafetyError(`Kind ${template.kind} is not an order message.`);
+    if (parties.buyer === parties.shop) throw new SafetyError('This is your own shop.');
+    return giftWrap(createRumor(template, parties.buyer), to === 'shop' ? parties.shop : parties.buyer, signer, this.wrapDeps);
+  }
+
+  /** Put one wrap in its recipient's inbox relays. Anything but a kind 1059 wrap is refused. `ready`: see `Mailbox.put`. */
+  async deliver(wrap: NostrEvent, to: { recipient: string; buyer: string; relays: string[] }, mailbox: Mailbox, mode: Mode, ready?: () => boolean): Promise<Delivery> {
+    this.assertReal(mode);
+    assertGiftWrap(wrap, to);
+    return mailbox.put(to.relays, wrap, ready);
+  }
+
+  /** "Share": a public note about a product. Nothing about an order can go this way. */
+  async shareNote(template: EventTemplate, signer: RemoteSigner | null, publish: Publish, relays: string[], pubkey = ''): Promise<{ mode: Mode; ok: number }> {
+    if (!this.ordering) throw new OrderingOffError();
+    if (template.kind !== KIND.NOTE) throw new SafetyError('Only a kind 1 note can be shared.');
+    if (this.mode !== 'live') return { mode: 'dry-run', ok: 0 };
+    if (!signer || !pubkey) throw new Error('Sign in with your phone first.');
+    // Published only as the very note asked for, signed by the signed-in account.
+    const { ok } = await publish(relays, await signAs(signer, template, pubkey));
+    if (!ok) throw new Error('No relay accepted it.');
+    return { mode: 'live', ok };
   }
 }
-
-export const allSent = (results: SentEvent[], planned: number): boolean =>
-  results.length === planned && results.every((r) => r.mode === 'live' && !r.error);

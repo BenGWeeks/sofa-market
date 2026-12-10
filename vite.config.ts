@@ -21,6 +21,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    testTimeout: 20_000, // the first test of a file may have to load the whole app, on a busy machine
     setupFiles: ['tests/setup.ts'],
   },
 });

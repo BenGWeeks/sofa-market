@@ -7,7 +7,7 @@
  *   30406  shipping option
  *   0      merchant profile     (a "shop" is just a merchant's pubkey + profile; no NIP-15 stall)
  *
- * Orders are where the two markets differ; see ./adapters.
+ * Orders follow the same spec (see ./gamma), whichever app a listing came from.
  */
 export const KIND = {
   PROFILE: 0,
@@ -26,9 +26,11 @@ export const KIND = {
   COLLECTION: 30405,
   SHIPPING: 30406,
   LIST_SET: 30003,
+  APP_RECOMMENDATION: 31989,
+  APP_HANDLER: 31990,
 } as const;
 
-/** Which marketplace's order dialect a merchant expects. */
+/** Which app a shop's listings came from. A label for browsing: ordering never looks at it. */
 export type Market = 'gamma' | 'conduit';
 
 export interface Price {
@@ -112,6 +114,8 @@ export interface ShippingOption {
   from?: string;
   /** For collection in person: the town or address, in the shop's words. */
   place?: string;
+  /** For collection in person: all it says of where, the address with its town ("Stall 4, Bristol"). */
+  pickupAt?: string;
 }
 
 export interface MerchantProfile {

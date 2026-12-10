@@ -194,6 +194,9 @@ describe('who delivers here', () => {
     expect(at(item(1, 1, { shipping: [...uses(eu).shipping, { coord: 'other', extraCost: 0 }] }), [eu]).to).toBe('unknown');
     expect(at(item(1)).to).toBe('unknown');
     expect(at(item(1, 1, uses(option({ title: 'Post', countries: [] }))), [option({ title: 'Post', countries: [] })]).to).toBe('unknown');
+    // Browsing groups a part of the UK with it; checkout doesn't take it as the whole.
+    const scots = option({ countries: ['SCOTLAND'] });
+    expect(at(item(1, 1, uses(scots)), [scots]).to).toBe('yes');
   });
 
   it('a pickup place isn’t delivery, but says where the shop is', () => {

@@ -2,21 +2,21 @@
  * The app's shared state: config, router, catalogue, cart, orders, saved addresses, signer and
  * the dry-run / live switch. Screens read from here; all side effects go through the modules it wires up.
  */
+import type { EventTemplate } from 'nostr-tools/core';
 import { readConfig } from './config';
 import { canDictate } from './dictation';
 import { AddressBook, localAddressStore } from './market/addresses';
-import { conduitAdapter } from './market/adapters';
-import type { PlannedEvent } from './market/adapters/types';
 import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
-import type { CheckoutDeps } from './market/checkout';
-import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
+import { Dispatcher, type Mode } from './market/dispatch';
 import { isProfile, localAccountStore, NO_PROFILE, parseAccount, type Account, type Kept } from './market/account';
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
-import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
+import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
+import { OnlyWindow } from './market/lock';
 import { inStock, KIND, type Market, type MerchantProfile, type Product } from './market/model';
+import { Orders } from './market/orders';
 import { localPlaceStore, type Filters } from './market/filters';
 import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
@@ -27,17 +27,21 @@ import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
+import { localSkipStore } from './market/updates';
 import { focusedKey } from './nav/focus';
 import { Router } from './nav/router.svelte';
 import { ORDERING } from './ordering';
 import { phoneLink } from './market/phone';
-import { publishToRelays, queryRelays, relaysFromList, warmUp } from './nostr/relays';
-import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
-import { checkSettled, requestInvoice } from './pay/lnurl';
+import { makeMailbox } from './nostr/mailbox';
+import { localListStore } from './nostr/inbox';
+import { publishToRelays, queryRelays, warmUp } from './nostr/relays';
+import { cleanSession, clientOf, isSavedSession, needsCleaning, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
 
 export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
 
 const SESSION_KEY = 'sofa-market:signer';
+/** How often to look for anything an order still has to send (it may have been interrupted). */
+const RESUME_EVERY_MS = 60_000;
 /** With ordering off: who signed in, and nothing else (no signer, no client secret). */
 /** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
 const MAX_ACCOUNT_OUTCOMES = 16;
@@ -63,6 +67,9 @@ export class AppState {
   cartTick = $state(0);
   history = new OrderHistory(localHistoryStore());
   historyTick = $state(0);
+  #window = new OnlyWindow();
+  /** Whether this is the one window that may show and change the cart and orders: until it is, they aren't even read. */
+  ordersHere = $state<'asking' | 'yes' | 'no'>('asking');
   /** Saved delivery addresses: ciphertext only, locked to the signed-in key (see market/addresses). */
   addresses = new AddressBook(localAddressStore());
   addressTick = $state(0);
@@ -85,8 +92,35 @@ export class AppState {
 
   signer: RemoteSigner | null = null;
   userPubkey = $state('');
+  #session = 0;
+  /** The client key of the session this window signed in with ('' for none). */
+  #client = '';
 
   rates = $state<Rates>({});
+  /** When those rates were made, in Unix seconds: an order is never priced with old ones. */
+  ratesAt = 0;
+
+  /**
+   * Everything about placing an order and what follows (see market/orders). Only made in a build
+   * that can order, like the screens that use it: otherwise none of it is in the app at all.
+   */
+  orders = (ORDERING ? new Orders({
+    dispatcher: this.dispatcher,
+    history: this.history,
+    mailbox: makeMailbox(),
+    relays: this.config.readRelays,
+    marketRelays: this.config.marketRelays,
+    directories: this.config.profileRelays,
+    // Asked again for every order, never the answer from a moment ago.
+    check: (address) => this.catalog.check(address, Date.now(), 0),
+    skipStore: localSkipStore(),
+    listStore: localListStore(),
+    fetch: (input, init) => fetch(input, init),
+    account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
+    rates: () => ({ rates: this.rates, at: this.ratesAt }),
+    refreshRates: async () => { await this.fetchRates(); return { rates: this.rates, at: this.ratesAt }; },
+    onChange: () => { this.historyTick++; },
+  }) : undefined) as Orders;
   fiat = $state(this.config.fiatCurrency);
 
   /** Whether Sofa is there to listen for a voice search. */
@@ -97,11 +131,10 @@ export class AppState {
 
   constructor() {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
+    // A note store from a test build that was never given out: one open order at a time made it unneeded.
+    try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
     if (ORDERING) {
-      try {
-        const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
-        if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false);
-      } catch { /* no saved session */ }
+      this.followSession();
       return;
     }
     // With ordering off there is nothing to sign, so the phone's signer isn't even contacted:
@@ -126,6 +159,28 @@ export class AppState {
     warmUp([...this.config.profileRelays, ...this.config.readRelays]);
     void this.refreshRates();
     void this.refreshDictation();
+    if (!ORDERING) return;
+    // Another window signed out, or in with another key (null: its storage was cleared).
+    window.addEventListener('storage', (e) => { if (e.key === SESSION_KEY || e.key === null) this.followSession(); });
+    void this.openOrders();
+  }
+
+  /** Read the orders and the cart, if no other window has them. */
+  async openOrders(): Promise<void> {
+    if (!(await this.#window.claim())) { this.ordersHere = 'no'; return; }
+    this.history.open(this.#window);
+    this.cart.open(this.#window);
+    this.ordersHere = 'yes';
+    this.historyChanged();
+    this.cartChanged();
+    // The power went after an order was saved and before its cart was emptied? Empty it now.
+    for (const merchant of this.cart.byMerchant().keys()) {
+      const rev = this.cart.revision(merchant);
+      if (this.history.spent(rev) && this.cart.clearOrdered(merchant, rev)) this.cartChanged();
+    }
+    // Finish whatever was interrupted: an order on its way out, a receipt still owed.
+    void this.orders.work();
+    setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
   }
 
   async refreshDictation(): Promise<void> {
@@ -133,7 +188,13 @@ export class AppState {
   }
 
   async refreshRates(): Promise<void> {
-    try { this.rates = await fetchRates(); this.#visit?.changed(); } catch { /* fiat display just stays off */ }
+    try { await this.fetchRates(); } catch { /* fiat display just stays off */ }
+  }
+  private async fetchRates(): Promise<void> {
+    const { rates, at } = await fetchRates();
+    this.rates = rates;
+    this.ratesAt = at;
+    this.#visit?.changed();
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -172,6 +233,15 @@ export class AppState {
   // --- cart ---------------------------------------------------------------------------------
   cartChanged(): void { this.cartTick++; }
   historyChanged(): void { this.historyTick++; }
+  /** The orders of whoever is signed in, and nobody else's. */
+  myOrders(): OrderRecord[] { void this.historyTick; return ordersOf(this.history.records, this.userPubkey, PREVIEW_BUYER); }
+  myOrder(orderId: string): OrderRecord | undefined { return this.myOrders().find((r) => r.orderId === orderId); }
+  /** The signed-in buyer's open order, or '': only one at a time. */
+  openOrder(): string { void this.historyTick; return this.userPubkey ? this.orders?.openOrder(this.userPubkey) ?? '' : ''; }
+  /** The signed-in buyer's order with this shop whose cancellation hasn't reached it yet, or '': it holds back another order there. */
+  cancellingWith(merchant: string): string { void this.historyTick; return this.userPubkey ? this.orders?.cancelling(this.userPubkey, merchant) ?? '' : ''; }
+  /** The order being placed with this shop at the moment, or ''. */
+  placingWith(merchant: string): string { void this.historyTick; return this.orders?.underWay(merchant, this.userPubkey || PREVIEW_BUYER) ?? ''; }
   addressesChanged(): void { this.addressTick++; }
 
   // --- favourite shops ----------------------------------------------------------------------
@@ -356,10 +426,26 @@ export class AppState {
   }
 
   // --- signer -------------------------------------------------------------------------------
+  /** Call this before waiting for anything, and what it returns afterwards: is it still the same person's turn? */
+  samePerson(): () => boolean {
+    const session = this.#session;
+    return () => session === this.#session;
+  }
+
   adopt(signer: RemoteSigner, saved: SavedSession, persist = true): void {
+    if (this.userPubkey !== saved.userPubkey) {
+      this.#session++;
+      this.orders?.forget();
+      this.router.closeDialogs();
+    }
+    // One signer at a time: the one before is let go (closed, and its relay pool destroyed).
+    const before = this.signer;
+    if (before && before !== signer) void Promise.resolve().then(() => before.close?.()).catch(() => { /* closed anyway */ });
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
-    if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    this.#client = clientOf(saved);
+    // Only what resuming needs: never a pairing secret.
+    if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(cleanSession(saved)));
     this.#knowAccount(saved.userPubkey);
   }
 
@@ -417,50 +503,56 @@ export class AppState {
     if (this.userPubkey === pubkey) this.account = isProfile(now) ? now : null;
   }
 
-  async signOut(): Promise<void> {
-    try { await this.signer?.close?.(); } catch { /* ignore */ }
+  /** Be signed in as whoever the stored session says, in every window at once. */
+  private followSession(): void {
+    let saved: unknown = null;
+    try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* as if there were none */ }
+    const next = isSavedSession(saved) ? cleanSession(saved) : null, sameBuyer = (next?.userPubkey ?? '') === this.userPubkey;
+    // An older record with more in it (a pairing secret) is written back with only what resuming needs.
+    if (next && needsCleaning(saved as SavedSession)) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(next)); } catch { /* kept as it was */ } }
+    // The same buyer, paired again elsewhere, is a new phone link too: this window takes it up, and lets the old go.
+    if (sameBuyer && (next ? clientOf(next) : '') === this.#client) return;
+    // A different buyer leaves first; the same buyer's old link is let go by adopt().
+    if (this.userPubkey && !sameBuyer) void this.leave();
+    try { if (next) this.adopt(resumeSession(next), next, false); } catch { /* not a session we can use */ }
+  }
+
+  /** False if the TV couldn't forget the saved login (storage refused): it may sign in again after a restart. */
+  async signOut(): Promise<boolean> {
+    const mine = this.#client;
+    let forgot = true;
+    // Off the screen first, whatever storage does after.
+    const left = this.leave();
+    // Then what is kept. With ordering on, only the session this window signed in with: one that another
+    // window has just saved, before this one heard of it, stays.
+    let saved: unknown = null;
+    try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: nobody's */ }
+    try { if (!ORDERING || !isSavedSession(saved) || clientOf(saved) === mine) localStorage.removeItem(SESSION_KEY); } catch { forgot = false; }
+    try { localStorage.removeItem(IDENTITY_KEY); } catch { forgot = false; }
+    await left;
+    return forgot;
+  }
+
+  private async leave(): Promise<void> {
+    const leaving = this.signer;
     this.signer = null;
     this.userPubkey = '';
+    this.#client = '';
+    this.#session++;
+    this.orders?.forget();
     this.account = null;
-    localStorage.removeItem(SESSION_KEY);
-    localStorage.removeItem(IDENTITY_KEY);
     this.setMode('dry-run');
+    // What is on screen, or typed in at checkout, was theirs.
+    this.toasts = [];
+    if (['checkout', 'orders', 'order'].includes(this.router.current.screen.name)) this.router.tabTo({ name: 'home' });
+    else this.router.closeDialogs();
+    try { await leaving?.close?.(); } catch { /* ignore */ }
   }
 
   // --- dry run / live -----------------------------------------------------------------------
   setMode(mode: Mode, confirmed = false): void {
     if (mode === 'live') this.dispatcher.goLive(confirmed); else this.dispatcher.goDryRun();
     this.mode = this.dispatcher.mode;
-  }
-
-  /** Where each planned event goes. Conduit merchants are reached at their DM inbox relays. */
-  sendContext(market: Market, extraRelays?: string[]): SendContext {
-    return {
-      signer: this.signer,
-      buyer: this.userPubkey || PREVIEW_BUYER,
-      publish: publishToRelays,
-      relaysFor: async (p: PlannedEvent) => {
-        if (extraRelays) return extraRelays;
-        if (p.audience === 'private' && market === 'conduit' && p.recipient) {
-          const { dm, nip65 } = await this.catalog.inboxRelayEvents(p.recipient);
-          const inbox = relaysFromList(dm);
-          return inbox.length ? inbox : relaysFromList(nip65).length ? relaysFromList(nip65) : this.config.conduitOrderRelays;
-        }
-        return market === 'conduit' ? this.config.conduitOrderRelays : this.config.gammaOrderRelays;
-      },
-    };
-  }
-
-  checkoutDeps(market: Market): CheckoutDeps {
-    const f = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init) };
-    return {
-      dispatcher: this.dispatcher,
-      ctx: this.sendContext(market),
-      history: this.history,
-      freshLud16: (pk) => this.catalog.freshLud16(pk),
-      requestInvoice: (a, s, c) => requestInvoice(a, s, c, f),
-      checkSettled: (u) => checkSettled(u, f),
-    };
   }
 
   /**
@@ -490,10 +582,9 @@ export class AppState {
   phoneLink(p: Product): ReturnType<typeof phoneLink> { return phoneLink(p, this.config.readRelays); }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
-  async share(p: Product): Promise<SentEvent[]> {
-    const template = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
-    const planned: PlannedEvent = { label: 'Note (public)', audience: 'public', template, personal: false };
-    return this.dispatcher.send([planned], this.sendContext('gamma', this.config.noteRelays));
+  async share(p: Product): Promise<{ mode: Mode; ok: number; note: EventTemplate }> {
+    const note = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
+    return { ...(await this.dispatcher.shareNote(note, this.signer, publishToRelays, this.config.noteRelays, this.userPubkey)), note };
   }
 
   /**
@@ -502,15 +593,19 @@ export class AppState {
    * places an order: checkout (and its confirmations) still does that.
    */
   async buyAgain(r: OrderRecord): Promise<void> {
+    if (!ORDERING) return; // there are no orders to buy again from, and no cart
+    const same = this.samePerson();
     let plan: ReorderPlan;
     try {
       plan = await prepareReorder(r, (addresses) => this.catalog.byAddresses(addresses));
     } catch (e) {
-      this.toast(`Couldn’t check the shop’s listings: ${(e as Error).message}`, 'error');
+      if (same()) this.toast(`Couldn’t check the shop’s listings: ${(e as Error).message}`, 'error');
       return;
     }
+    if (!same()) return;
     const issues = plan.issues.map((i) => `• ${describeIssue(i)}`).join('\n');
     const fill = () => {
+      if (!same()) return;
       const n = applyReorder(this.cart, plan);
       this.cartChanged();
       this.router.tabTo({ name: 'cart' });
@@ -519,7 +614,7 @@ export class AppState {
     if (!plan.add.length) {
       this.router.openDialog({
         kind: 'confirm', title: 'Can’t buy this again', body: `${issues}\nNothing was added to your cart.`,
-        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant, market: r.market }),
+        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => { if (same()) this.router.push({ name: 'shop', pubkey: r.merchant }); },
       });
     } else if (plan.issues.length) {
       this.router.openDialog({
@@ -527,10 +622,6 @@ export class AppState {
         confirmLabel: 'Add to cart', onConfirm: fill,
       });
     } else fill();
-  }
-
-  marketLabel(market: Market): string {
-    return market === 'conduit' ? conduitAdapter.label : 'Gamma market spec (Plebeian Market and others)';
   }
 }
 

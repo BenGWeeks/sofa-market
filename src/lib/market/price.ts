@@ -73,8 +73,17 @@ export function parseYadioRates(json: unknown): Rates {
 
 export const RATES_URL = 'https://api.yadio.io/exrates/BTC';
 
-export async function fetchRates(fetchFn: typeof fetch = fetch): Promise<Rates> {
+/** When the rates were made (Unix seconds), if the answer says so (yadio: `timestamp` in ms). */
+export function ratesTime(json: unknown): number | null {
+  const ms = (json as { timestamp?: unknown } | null)?.timestamp;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
+}
+
+export async function fetchRates(fetchFn: typeof fetch = fetch, now: () => number = () => Date.now() / 1000): Promise<{ rates: Rates; at: number }> {
+  const asked = now();
   const res = await fetchFn(RATES_URL, { referrerPolicy: 'no-referrer', credentials: 'omit' });
   if (!res.ok) throw new Error(`Rates: HTTP ${res.status}`);
-  return parseYadioRates(await res.json());
+  const json = await res.json() as unknown;
+  // As old as they say they are, and never newer than the moment we asked.
+  return { rates: parseYadioRates(json), at: Math.min(asked, ratesTime(json) ?? asked) };
 }

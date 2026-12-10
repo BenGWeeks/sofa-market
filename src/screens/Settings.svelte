@@ -25,13 +25,14 @@
   async function unlock(id: string) {
     const signer = app.signer, pubkey = app.userPubkey;
     if (!signer || !pubkey) { app.router.openDialog({ kind: 'pair' }); return; }
+    const same = app.samePerson();
     unlocking = id;
     app.toast('Unlock it on your phone…');
     try {
       const a = await app.addresses.unlock(pubkey, signer, id);
-      if (app.userPubkey === pubkey) unlocked = { ...unlocked, [id]: a };
+      if (same()) unlocked = { ...unlocked, [id]: a };
     } catch (e) {
-      app.toast((e as Error).message, 'error');
+      if (same()) app.toast((e as Error).message, 'error');
     } finally {
       unlocking = '';
     }
@@ -41,19 +42,19 @@
     unlocked = rest;
   }
   function remove(id: string, label: string) {
-    const pubkey = app.userPubkey;
+    const pubkey = app.userPubkey, same = app.samePerson();
     app.router.openDialog({
       kind: 'confirm', danger: true, title: `Delete ${unlocked[id]?.nickname || label}?`,
       body: 'It is removed from this TV. Nothing else has a copy.', confirmLabel: 'Delete',
-      onConfirm: () => { app.addresses.remove(pubkey, id); hide(id); app.addressesChanged(); app.toast('Saved address deleted', 'ok'); },
+      onConfirm: () => { if (!same()) return; app.addresses.remove(pubkey, id); hide(id); app.addressesChanged(); app.toast('Saved address deleted', 'ok'); },
     });
   }
   function removeAll() {
-    const pubkey = app.userPubkey;
+    const pubkey = app.userPubkey, same = app.samePerson();
     app.router.openDialog({
       kind: 'confirm', danger: true, title: 'Delete all saved addresses?',
       body: `All ${saved.length} addresses saved on this TV for this Nostr account are removed. Nothing else has a copy.`, confirmLabel: 'Delete all',
-      onConfirm: () => { app.addresses.clear(pubkey); unlocked = {}; app.addressesChanged(); app.toast('All saved addresses deleted', 'ok'); },
+      onConfirm: () => { if (!same()) return; app.addresses.clear(pubkey); unlocked = {}; app.addressesChanged(); app.toast('All saved addresses deleted', 'ok'); },
     });
   }
 
@@ -159,8 +160,7 @@
   <div class="panel stack">
     <h2>Relays</h2>
     <p class="small muted">Listings: {app.config.readRelays.join(', ')}</p>
-    {#if ORDERING}<p class="small muted">Orders (Gamma / Plebeian): {app.config.gammaOrderRelays.join(', ')}</p>
-    <p class="small muted">Orders (Conduit fallback): {app.config.conduitOrderRelays.join(', ')}</p>
+    {#if ORDERING}<p class="small muted">Orders: only the relays in each shop’s own inbox list, always encrypted to the shop.</p>
     <p class="small muted">Signer: {app.config.signerRelays.join(', ')}</p>{/if}
   </div>
 </section>

@@ -1,46 +1,74 @@
 import { nip19 } from 'nostr-tools';
 import { describe, expect, it, vi } from 'vitest';
-import { gammaAdapter } from '../src/lib/market/adapters';
-import { Cart } from '../src/lib/market/cart';
-import { placeOrder } from '../src/lib/market/checkout';
 import { Dispatcher } from '../src/lib/market/dispatch';
-import { OrderHistory } from '../src/lib/market/history';
-import { buildDraft } from '../src/lib/market/order';
+import { orderMessage } from '../src/lib/market/gamma';
+import { recordFromDraft } from '../src/lib/market/history';
+import { Orders } from '../src/lib/market/orders';
 import { marketplaceOf, phoneLink } from '../src/lib/market/phone';
 import { publishToRelays } from '../src/lib/nostr/relays';
+import { readConfig } from '../src/lib/config';
+import { makeMailbox } from '../src/lib/nostr/mailbox';
+import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
 import { ORDERING, OrderingOffError } from '../src/lib/ordering';
-import { MERCHANT, delivery, fakeSigner, sampleProduct, ship, signed, MERCHANT_SK } from './helpers/fakes';
+import { DEFAULT_PREIMAGE, makeInvoice, sha256 } from './helpers/invoice';
+import { MERCHANT, fakeSigner, sampleProduct, signed, MERCHANT_SK } from './helpers/fakes';
+import { DIRECTORY, ORDER_ID, READ, World } from './helpers/world';
 
 describe('ordering is switched off', () => {
-  const signer = fakeSigner();
-  const draft = () => {
-    const cart = new Cart();
-    cart.add(sampleProduct());
-    return buildDraft({ orderId: 'o1', merchant: MERCHANT, buyer: signer.pubkey, lines: cart.lines, shippingOption: ship, rates: {}, delivery, now: 1_765_000_000 });
-  };
-
   it('is off in a normal build', () => {
     expect(ORDERING).toBe(false);
   });
 
-  it('cannot be switched to live, and refuses to send: nothing is signed or published', async () => {
-    const d = new Dispatcher();
-    const publish = vi.fn();
+  it('the dispatcher cannot be switched to live, and refuses to send: nothing is signed or published', async () => {
+    const d = new Dispatcher(), w = new World();
+    const mailbox = { ask: vi.fn(), ownInbox: vi.fn(), put: vi.fn() }, publish = vi.fn();
     expect(d.goLive(true)).toBe(false);
-    const ctx = { signer, buyer: signer.pubkey, publish, relaysFor: () => ['wss://r.invalid'] };
-    await expect(d.send(gammaAdapter.orderEvents(draft(), 'shop@wallet.example'), ctx)).rejects.toThrow(OrderingOffError);
-    d.mode = 'live'; // even if something forced it
-    await expect(d.send(gammaAdapter.orderEvents(draft(), 'shop@wallet.example'), ctx)).rejects.toThrow(OrderingOffError);
-    expect(signer.calls).toEqual([]);
+    const order = orderMessage(await w.draft());
+    const parties = { buyer: w.phone.pubkey, shop: MERCHANT };
+    const wrap = await giftWrap(createRumor(order, w.phone.pubkey), MERCHANT, w.phone);
+    w.phone.calls.length = 0;
+    for (const forced of [false, true]) {
+      if (forced) d.mode = 'live'; // even if something forced it
+      await expect(d.wrap(order, parties, w.phone, 'live')).rejects.toThrow(OrderingOffError);
+      await expect(d.deliver(wrap, { recipient: MERCHANT, buyer: w.phone.pubkey, relays: ['wss://r.example'] }, mailbox, 'live')).rejects.toThrow(OrderingOffError);
+      await expect(d.shareNote({ kind: 1, created_at: 1, content: '', tags: [] }, w.phone, publish, ['wss://r.example'])).rejects.toThrow(OrderingOffError);
+    }
+    expect(w.phone.calls).toEqual([]);
+    expect(mailbox.put).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('refuses a whole checkout before an invoice or an order record exists', async () => {
-    const dispatcher = new Dispatcher(), history = new OrderHistory(), requestInvoice = vi.fn();
-    const deps = { dispatcher, ctx: { signer, buyer: signer.pubkey, publish: vi.fn(), relaysFor: () => ['wss://r.invalid'] }, history, freshLud16: async () => 'shop@wallet.example', requestInvoice, checkSettled: vi.fn() };
-    await expect(placeOrder(draft(), deps)).rejects.toThrow(OrderingOffError);
-    expect(requestInvoice).not.toHaveBeenCalled();
-    expect(history.records).toEqual([]);
+  it('a whole checkout comes to nothing: no signature, no message, no invoice, and no live order', async () => {
+    for (const forced of [false, true]) {
+      const w = new World(), dispatcher = new Dispatcher();
+      if (forced) dispatcher.mode = 'live';
+      const orders = new Orders({ dispatcher, history: w.history, mailbox: w.mailbox, relays: READ, marketRelays: [], directories: [DIRECTORY], check: w.check, fetch: w.fetch, account: () => ({ signer: w.phone, pubkey: w.phone.pubkey }), rates: () => w.rates, refreshRates: async () => w.rates, now: () => w.now });
+      const r = await orders.place(w.form(), await w.draft(), w.cartLines);
+      expect(r.state).toBe(forced ? 'refused' : 'practice');
+      // Nor does a live order left over from another build get going again.
+      if (!w.history.get(ORDER_ID)) w.history.add(recordFromDraft(await w.draft(), 'live', 'shop-request', 'rev-1', [{ what: 'order', to: 'shop', wrap: await giftWrap(createRumor(orderMessage(await w.draft()), w.phone.pubkey), MERCHANT, w.phone) }]));
+      w.phone.calls.length = 0;
+      await orders.work();
+      await orders.work(ORDER_ID);
+      // Not even with everything there to follow up: an invoice offered, a shop asking, a receipt owed.
+      if (forced) {
+        const invoice = makeInvoice({ sats: 5, at: w.now, preimage: DEFAULT_PREIMAGE }), hash = sha256(Buffer.from(DEFAULT_PREIMAGE, 'hex'));
+        w.history.update(ORDER_ID, { stage: 'sent', answered: true, attempts: [{ hash, invoice, amountSats: 5, offeredAt: w.now, expiresAt: w.now + 600, payee: '' }] });
+      }
+      const follow = [() => orders.say(ORDER_ID, 'Hi'), () => orders.cancel(ORDER_ID), ...(forced ? [() => orders.sayPaid(ORDER_ID, w.current!.hash), () => orders.prove(ORDER_ID, DEFAULT_PREIMAGE)] : [])];
+      for (const go of follow.reverse()) await expect(go()).rejects.toThrow();
+      await orders.work(ORDER_ID);
+      expect(w.phone.calls).toEqual([]);
+      expect(w.requests).toEqual([]);
+      for (const relay of w.relays.values()) expect(relay.received).toEqual([]);
+    }
+  });
+
+  it('the mailbox won’t carry anything either', async () => {
+    const opened = vi.fn();
+    const webSocket = class { constructor() { opened(); throw new Error('no'); } } as unknown as typeof WebSocket;
+    await expect(makeMailbox({ webSocket }).put(['wss://r.example'], signed(MERCHANT_SK, 1059, []))).rejects.toThrow(OrderingOffError);
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it('will not publish to a relay, whoever asks', async () => {
@@ -76,6 +104,11 @@ describe('buy on your phone', () => {
     expect(link.marketplace).toBeNull();
     expect(link.text).toMatch(/^nostr:naddr1[0-9a-z]+$/);
     expect(nip19.decode(link.text.slice(6)).data).toEqual({ kind: 30402, pubkey: MERCHANT, identifier: 'p1', relays: ['wss://a.example', 'wss://b.example'] });
+  });
+
+  it('hands the phone a configured relay exactly as written, query and trailing slash included', () => {
+    const relays = readConfig({ VITE_READ_RELAYS: 'wss://relay.example/inbox/?tenant=shop, wss://b.example' }).readRelays;
+    expect(nip19.decode(phoneLink(p(), relays).text.slice(6)).data).toMatchObject({ relays: ['wss://relay.example/inbox/?tenant=shop', 'wss://b.example'] });
   });
 
   it('gives a link by id only if it reads back as exactly that id; otherwise a link to the exact event', () => {

@@ -7,16 +7,15 @@ import { countryCode } from './market/places';
 import { parseRelays } from './nostr/relays';
 
 export interface AppConfig {
-  /** Where listings, profiles and public order messages are read from. */
+  /**
+   * Where listings and profiles are read from. Orders never go to these because they are here:
+   * an order goes only to the relays in the shop's own inbox list (see nostr/inbox).
+   */
   readRelays: string[];
   /** Those of them run by a marketplace: without these, a list is missing a lot. */
   marketRelays: string[];
   /** Asked as well for shops' names and pictures: a public directory of Nostr profiles. */
   profileRelays: string[];
-  /** Where Gamma-dialect (Plebeian) order events are published. */
-  gammaOrderRelays: string[];
-  /** Fallback inbox for Conduit merchants with no kind 10050 / 10002 relay list. */
-  conduitOrderRelays: string[];
   /** Relays for the NIP-46 pairing conversation with the phone. */
   signerRelays: string[];
   /** Where a shared kind 1 note goes. */
@@ -55,8 +54,6 @@ export function readConfig(env: Env): AppConfig {
     readRelays,
     marketRelays: readRelays.filter((url) => /^relay\.(plebeian|conduit)\.market$/.test(new URL(url).hostname)),
     profileRelays: parseRelays(s(env, 'VITE_PROFILE_RELAYS') || 'wss://purplepag.es'),
-    gammaOrderRelays: parseRelays(s(env, 'VITE_GAMMA_ORDER_RELAYS') || 'wss://relay.plebeian.market,wss://nos.lol,wss://relay.damus.io,wss://relay.nostr.net'),
-    conduitOrderRelays: parseRelays(s(env, 'VITE_CONDUIT_ORDER_RELAYS') || 'wss://relay.conduit.market,wss://relay.ditto.pub'),
     signerRelays: parseRelays(s(env, 'VITE_SIGNER_RELAYS') || 'wss://relay.nsec.app,wss://relay.primal.net'),
     noteRelays: parseRelays(s(env, 'VITE_NOTE_RELAYS') || 'wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net'),
     curatorPubkey: /^[0-9a-f]{64}$/.test(curator) ? curator : '',

@@ -72,12 +72,9 @@ export const sampleProduct = (over: Partial<Product> = {}): Product => ({
   shipping: [{ coord: `30406:${MERCHANT}:ship1`, extraCost: 0 }], client: 'Plebeian Market', market: 'gamma', contentWarning: false, test: false, ...over,
 });
 
-/** A BOLT11-looking string whose HRP says `sats` (enough for the amount check; never a real invoice). */
-export const fakeInvoice = (sats: number): string => `lnbc${sats * 10}n1pfaketestinvoiceqqqq`;
-
 import { emptyDelivery, type Delivery } from '../../src/lib/market/order';
 import type { ShippingOption } from '../../src/lib/market/model';
 
 /** Made-up delivery details for tests (no real person or place). */
 export const delivery: Delivery = { ...emptyDelivery(), name: 'Test Buyer', street: '1 Test Street', city: 'Testville', postcode: 'TE1 1ST', country: 'gb', email: 'buyer@example.com' };
-export const ship: ShippingOption = { coord: `30406:${MERCHANT}:ship1`, pubkey: MERCHANT, d: 'ship1', title: 'Post', price: { amount: 2000, currency: 'SATS' }, countries: [], service: 'standard', duration: '' };
+export const ship: ShippingOption = { coord: `30406:${MERCHANT}:ship1`, pubkey: MERCHANT, d: 'ship1', title: 'Post', price: { amount: 2000, currency: 'SATS' }, countries: ['GB'], service: 'standard', duration: '' };

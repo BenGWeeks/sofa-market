@@ -102,6 +102,16 @@ export class Router {
     });
   }
 
+  /** All of them at once, whatever they were about to do. */
+  closeDialogs(): void {
+    const left = this.dialogs.length - this.#afterPop.length; // some may be closing already
+    this.dialogs = [];
+    if (left > 0) {
+      this.#skipPops += 1;
+      history.go(-left);
+    }
+  }
+
   tabTo(screen: Screen & { name: Tab }): void {
     const extra = this.stack.length - 1 + this.dialogs.length;
     this.dialogs = [];
