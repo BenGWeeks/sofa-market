@@ -1,17 +1,35 @@
 <script lang="ts">
   /** A QR code to carry on with a listing on your phone. Nothing is signed, sent or paid here. */
+  import { onMount, tick } from 'svelte';
   import { app } from '../lib/app.svelte';
+  import { focusInitial } from '../lib/nav/focus';
   import type { Dialog } from '../lib/nav/router.svelte';
   import Frame from './Frame.svelte';
   import QrCode from './QrCode.svelte';
+  import Seller from './Seller.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'phone' }> } = $props();
+  let gone = $state(false);
+  // It was for sale a moment ago. If the shop takes it down while the code is up, the code goes too.
+  onMount(() => app.catalog.watch(dialog.address, (c) => { if (!c.product) gone = true; }));
+  $effect(() => { if (gone) void tick().then(() => focusInitial()); });
 </script>
 
-<Frame title={dialog.marketplace ? `Open it on ${dialog.marketplace}` : 'Open it in a Nostr app'} wide>
+<Frame title={gone ? 'No longer for sale' : dialog.marketplace ? `Open it on ${dialog.marketplace}` : 'Open it in a Nostr app'} wide>
+  {#if gone}
+    <div class="stack">
+      <p class="name"><bdi>{dialog.product}</bdi></p>
+      <p role="status">The shop has just taken this listing down, so there is nothing to open on your phone.</p>
+      <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.back()}>Done</button></div>
+    </div>
+  {:else}
   <div class="two">
     <QrCode text={dialog.text} size="30rem" />
     <div class="stack">
-      <p class="name">{dialog.product}</p>
+      <div>
+        <p class="name"><bdi>{dialog.product}</bdi></p>
+        <Seller pubkey={dialog.pubkey} />
+      </div>
+      {#if dialog.unchecked}<p class="warn">We couldn’t check whether this is still for sale.</p>{/if}
       {#if dialog.marketplace}
         <p>Point your phone’s camera at the code. It opens this listing on {dialog.marketplace}’s own website, where you can buy it.</p>
         <p class="small muted">{new URL(dialog.text).host}</p>
@@ -23,10 +41,12 @@
       <div class="row"><button class="btn" data-focusable onclick={() => app.router.back()}>Done</button></div>
     </div>
   </div>
+  {/if}
 </Frame>
 
 <style>
   .two { display: grid; grid-template-columns: auto 1fr; gap: 3rem; align-items: center; }
   .stack { gap: 1.6rem; font-size: 1.6rem; }
+  .warn { color: var(--warn); }
   .name { font-size: 1.9rem; font-weight: 700; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 </style>

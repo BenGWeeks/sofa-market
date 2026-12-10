@@ -2,13 +2,16 @@
  * Favourite shops, kept only on this TV. Works without signing in, and nothing is published: a
  * Nostr follow list is public, so it would tell everyone where you shop.
  *
- * A favourite is a shop's pubkey on one marketplace. Its name and picture are remembered too,
+ * A favourite is a seller's public key. Their shop page shows what they sell on every marketplace,
+ * so one seller is one favourite, wherever it was saved. Its name and picture are remembered too,
  * so the row shows at once and a shop that can't be reached right now still has its name.
  */
 import type { Market, MerchantProfile } from './model';
+import { safeUrl } from './parse';
 
 export interface Favourite {
   pubkey: string;
+  /** Where it was saved from. */
   market: Market;
   name: string;
   picture: string;
@@ -31,7 +34,7 @@ const clean = (v: unknown): Favourite | null => {
     pubkey: f.pubkey,
     market: f.market,
     name: typeof f.name === 'string' ? f.name.slice(0, 60) : '',
-    picture: typeof f.picture === 'string' && f.picture.startsWith('https://') ? f.picture : '',
+    picture: safeUrl(f.picture),
     addedAt: Number.isFinite(f.addedAt) ? f.addedAt : 0,
   };
 };
@@ -43,26 +46,25 @@ export class Favourites {
   constructor(private readonly store?: FavouriteStore) {
     const loaded = store?.load();
     for (const f of (Array.isArray(loaded) ? loaded : []).map(clean)) {
-      if (f && !this.has(f.pubkey, f.market)) this.shops.push(f);
+      if (f && !this.has(f.pubkey)) this.shops.push(f);
     }
   }
 
-  has(pubkey: string, market: Market): boolean {
-    return this.shops.some((f) => f.pubkey === pubkey && f.market === market);
+  has(pubkey: string): boolean {
+    return this.shops.some((f) => f.pubkey === pubkey);
   }
 
-  /** This seller's favourite on any marketplace, if there is one. */
   find(pubkey: string): Favourite | undefined {
     return this.shops.find((f) => f.pubkey === pubkey);
   }
 
   /** Add or remove. Returns whether the shop is a favourite now. Throws if it can't be stored. */
   toggle(shop: { pubkey: string; market: Market; name?: string; picture?: string }, now = Date.now()): boolean {
-    const had = this.has(shop.pubkey, shop.market);
+    const had = this.has(shop.pubkey);
     const entry = had ? null : clean({ ...shop, addedAt: now });
     if (!had && !entry) throw new Error('Not a shop');
     if (!had && this.shops.length >= MAX_FAVOURITES) throw new Error(`Up to ${MAX_FAVOURITES} favourite shops fit. Remove one first.`);
-    this.replace(had ? this.shops.filter((f) => !(f.pubkey === shop.pubkey && f.market === shop.market)) : [...this.shops, entry!]);
+    this.replace(had ? this.shops.filter((f) => f.pubkey !== shop.pubkey) : [...this.shops, entry!]);
     return !had;
   }
 

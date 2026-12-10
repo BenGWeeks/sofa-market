@@ -35,10 +35,10 @@ const RESUME_EVERY_MS = 60_000;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
-class AppState {
+export class AppState {
   config = readConfig(import.meta.env);
   router = new Router();
-  catalog = new Catalog({ relays: this.config.readRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
+  catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
 
   cart = new Cart(localCartStore());
   /** Bumped on every cart change so screens re-read `cart`. */
@@ -153,7 +153,7 @@ class AppState {
   }
   priceMain(p: Pick<Product, 'price'> & { per?: string }): string {
     const s = this.sats(p);
-    return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per ? ` / ${p.per}` : ''}`;
+    return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per === 'recurring' ? ', recurring' : p.per ? ` / ${p.per}` : ''}`;
   }
   /** Secondary line: the fiat equivalent (or the listed fiat price). */
   priceSub(p: Pick<Product, 'price'>): string {
@@ -252,9 +252,25 @@ class AppState {
     this.mode = this.dispatcher.mode;
   }
 
-  /** "Buy on your phone": a QR code for the listing. Nothing is signed or sent. */
-  openOnPhone(p: Product): void {
-    this.router.openDialog({ kind: 'phone', product: p.title, ...phoneLink(p, this.config.readRelays) });
+  /**
+   * "Buy on your phone": a QR code for the listing, as it is now. It is checked first, so a code
+   * never leads to something the shop has since taken down. Nothing is signed or sent.
+   */
+  async openOnPhone(p: Product): Promise<void> {
+    const here = this.router.current;
+    let now: Product | null, unchecked = true;
+    try {
+      const c = await Promise.race([this.catalog.check(p.address), new Promise<never>((_, no) => setTimeout(no, 4000))]);
+      now = c.product;
+      unchecked = !c.sure;
+    } catch {
+      // Not answered in time, or not by everyone: say so, unless we have since heard that it's gone.
+      now = this.catalog.cached(p.address) ?? (this.catalog.withdrawn(p.address) ? null : p);
+    }
+    // They went elsewhere while it was being checked.
+    if (this.router.current !== here || this.router.dialogs.length) return;
+    if (!now) { this.toast('The shop has taken this listing down.', 'error'); return; }
+    this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, ...phoneLink(now, this.config.readRelays) });
   }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */

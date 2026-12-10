@@ -11,6 +11,8 @@ export interface AppConfig {
    * an order goes only to the relays in the shop's own inbox list (see nostr/inbox).
    */
   readRelays: string[];
+  /** Those of them run by a marketplace: without these, a list is missing a lot. */
+  marketRelays: string[];
   /** Asked as well for shops' names and pictures: a public directory of Nostr profiles. */
   profileRelays: string[];
   /** Relays for the NIP-46 pairing conversation with the phone. */
@@ -44,8 +46,10 @@ export const DEFAULT_READ_RELAYS = [
 export function readConfig(env: Env): AppConfig {
   const curator = s(env, 'VITE_CURATOR_PUBKEY').toLowerCase();
   const fiat = s(env, 'VITE_FIAT_CURRENCY').toUpperCase();
+  const readRelays = parseRelays(s(env, 'VITE_READ_RELAYS') || DEFAULT_READ_RELAYS.join(','));
   return {
-    readRelays: parseRelays(s(env, 'VITE_READ_RELAYS') || DEFAULT_READ_RELAYS.join(',')),
+    readRelays,
+    marketRelays: readRelays.filter((url) => /^relay\.(plebeian|conduit)\.market$/.test(new URL(url).hostname)),
     profileRelays: parseRelays(s(env, 'VITE_PROFILE_RELAYS') || 'wss://purplepag.es'),
     signerRelays: parseRelays(s(env, 'VITE_SIGNER_RELAYS') || 'wss://relay.nsec.app,wss://relay.primal.net'),
     noteRelays: parseRelays(s(env, 'VITE_NOTE_RELAYS') || 'wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net'),

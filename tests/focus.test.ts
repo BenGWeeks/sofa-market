@@ -9,8 +9,11 @@ import { bringBack, focusEl, moveFocus } from '../src/lib/nav/focus';
  */
 const H = 1000, FULL = 2600;
 let page: HTMLElement;
+/** Set this to see smooth scrolls start but not yet arrive. */
+let moving: number[] | null;
 
 beforeEach(() => {
+  moving = null;
   document.body.innerHTML = `
     <nav>${['home', 'shops', 'settings'].map((k, i) => `<button data-focusable data-key="${k}" data-at="0,${180 + i * 90}"></button>`).join('')}</nav>
     <main data-focus-home>
@@ -24,7 +27,7 @@ beforeEach(() => {
   Object.defineProperties(page, {
     clientHeight: { value: H }, scrollHeight: { value: FULL },
     scrollTop: { get: () => top, set: (v: number) => { top = Math.max(0, Math.min(FULL - H, v)); } },
-    scrollTo: { value: (o: { top: number }) => { page.scrollTop = o.top; } },
+    scrollTo: { value: (o: { top: number; behavior?: string }) => { if (moving && o.behavior !== 'instant') moving.push(o.top); else page.scrollTop = o.top; } },
     getBoundingClientRect: { value: () => new DOMRect(300, 0, 1500, H) },
   });
   document.querySelectorAll<HTMLElement>('[data-at]').forEach((el) => {
@@ -86,5 +89,17 @@ describe('the remote on a long page', () => {
     page.scrollTop = FULL - H;
     expect(bringBack()).toBe(true);
     expect(bringBack()).toBe(false);
+  });
+
+  it('a quick OK while the page is still moving doesn’t press what isn’t on screen yet', () => {
+    focusEl(document.querySelector<HTMLElement>('[data-key="sign-in"]'));
+    moving = [];
+    press('ArrowDown');
+    expect(at()).toBe('live'); // it has the focus…
+    expect(moving).not.toEqual([]);
+    expect(page.scrollTop).toBe(0); // …but is still below the screen
+    expect(bringBack()).toBe(true); // so OK only shows it, at once
+    expect(page.scrollTop).toBeGreaterThan(0);
+    expect(bringBack()).toBe(false); // and the next OK presses it
   });
 });

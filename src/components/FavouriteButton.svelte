@@ -4,7 +4,7 @@
   import type { Market } from '../lib/market/model';
   import Heart from './Heart.svelte';
   let { pubkey, market, name = '', picture = '' }: { pubkey: string; market: Market; name?: string; picture?: string } = $props();
-  const saved = $derived((app.favouriteTick, app.favourites.has(pubkey, market)));
+  const saved = $derived((app.favouriteTick, app.favourites.has(pubkey)));
 </script>
 <button class="btn" data-focusable data-key="favourite" aria-pressed={saved} onclick={() => app.toggleFavourite({ pubkey, market, name, picture })}>
   <Heart filled={saved} />{saved ? 'Saved' : 'Save shop'}

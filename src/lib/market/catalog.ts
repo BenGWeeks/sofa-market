@@ -4,15 +4,19 @@
  * A small in-memory cache keeps the remote snappy when going back and forth.
  *
  * A read throws RelaysDownError if too few relays answered, so a screen can say so (and offer a
- * retry) instead of showing an empty market.
+ * retry) instead of showing an empty market. If only the marketplaces' own relays didn't, the list
+ * is marked `partial`, because most of what they sell is nowhere else.
  */
 import type { NostrEvent } from 'nostr-tools/core';
-import type { Query, QueryOptions } from '../nostr/query';
+import { Bounded } from '../bounded';
+import { RelaysDownError, type Query, type QueryOptions } from '../nostr/query';
 import { KIND, parseAddress, type Collection, type Market, type MerchantProfile, type Product, type ShippingOption } from './model';
-import { Deletions, latestByAddress, matchesQuery, parseCollection, parseMuteList, parseProduct, parseProfile, parseShippingOption } from './parse';
+import { addressOf, Deletions, latestByAddress, matchesQuery, parseCollection, parseMuteList, parseProduct, parseProfile, parseShippingOption, supersedes } from './parse';
 
 export interface CatalogOptions {
   relays: string[];
+  /** Those of them that a marketplace runs. */
+  marketRelays?: string[];
   query: Query;
   curatorPubkey?: string;
   /** Hide listings flagged content-warning (default true). */
@@ -22,22 +26,72 @@ export interface CatalogOptions {
 /** How long listings wait for news of deletions. */
 export const DELETIONS_WAIT_MS = 1300;
 
+/** How often a listing whose phone code is on screen is checked again. */
+export const WATCH_MS = 20_000;
+/** How long a listing that was just checked is taken to be still for sale. */
+export const CHECKED_FOR_MS = 60_000;
+/** How long a list that a marketplace is missing from is good enough for the next screen. */
+export const GAPS_FOR_MS = 30_000;
+/** How long the first screen waits for the main listings its sizes and colours belong to. */
+export const QUICK_LOOKUP_MS = 1000;
+
+/**
+ * A list as it first shows, with what is known a little later: `later`, the same list once more
+ * relays have answered (which may have its own), and `partial`, whether a marketplace's relay never
+ * did, so there may be more. An empty list that still has a `later` doesn't mean there is nothing.
+ */
+export type Listings = Product[] & { partial?: Promise<boolean>; later?: Promise<Listings> };
+const listed = (list: Product[], partial: Promise<boolean> = Promise.resolve(false), later?: Promise<Listings>): Listings => Object.assign(list, { partial, ...(later ? { later } : {}) });
+
+/** Not other people's test listings. A shop's own page still shows all it has. */
+const real = (p: Product): boolean => !p.test;
+
+/**
+ * What is on screen, plus what came later, at the end: nothing shown moves or goes away. (One size
+ * or colour of something already there isn't new.)
+ */
+export function extend(shown: readonly Product[], later: readonly Product[]): Product[] {
+  const have = new Set(shown.flatMap((p) => (p.parent ? [p.address, p.parent] : [p.address])));
+  return [...shown, ...later.filter((p) => !have.has(p.address) && !(p.parent && have.has(p.parent)))];
+}
+
+/** Several lists as one, which shows as soon as any of them has something for it. Fails only if they all do. */
+async function merged(reads: Promise<Listings>[], pick: (parts: Product[][]) => Product[]): Promise<Listings> {
+  const parts = reads.map((): Product[] => []);
+  const firsts = reads.map((r, i) => r.then((l) => { parts[i] = l; }));
+  const ends = reads.map((r, i) => r.then((l) => l.later).then((l) => { if (l) parts[i] = l; }));
+  const partial = Promise.all(reads.map((r) => r.then((l) => l.partial, () => true))).then((p) => p.some(Boolean));
+  const all = Promise.allSettled(ends).then((done) => {
+    if (done.every((d) => d.status === 'rejected')) throw new RelaysDownError();
+    return listed(pick(parts), partial);
+  });
+  const some = await Promise.any(firsts.map((f) => f.then(() => { const now = pick(parts); if (!now.length) throw new Error('nothing yet'); return now; }))).catch(() => null);
+  return some ? listed(some, partial, Promise.allSettled(firsts).then(() => listed(pick(parts), partial, all))) : all;
+}
+
+/** Whether it is still for sale. `sure`: every marketplace's relay answered, about the listing and about deletions. */
+export interface Checked { product: Product | null; sure: boolean }
+
 export interface Category { tag: string; count: number }
 /** `market` is that of the shop's newest listing. */
 export interface Shop { pubkey: string; market: Market; count: number; latest: number; profile?: MerchantProfile }
 
 export class Catalog {
-  private products = new Map<string, Product>();
+  private products = new Bounded<string, Product>(4000);
+  /** The newest version seen of every listing, including ones that are closed, hidden or can't be read. */
+  private versions = new Bounded<string, { at: number; id: string; gone?: boolean }>(10_000);
   private deletions = new Deletions();
-  private profiles = new Map<string, MerchantProfile>();
+  private profiles = new Bounded<string, MerchantProfile>(500);
+  private checks = new Bounded<string, { at: number; now: Promise<Checked> }>(200);
+  private watchers = new Set<() => void>();
   private muted: { pubkeys: Set<string>; addresses: Set<string> } = { pubkeys: new Set(), addresses: new Set() };
   private mutedLoaded = false;
-  private recents = new Map<number, { at: number; list: Promise<Product[]> }>();
+  private recents = new Map<number, { at: number; gaps: boolean; list: Promise<Listings> }>();
 
   constructor(private readonly opts: CatalogOptions) {}
 
   private async q(filter: Parameters<Query>[1], options?: QueryOptions): Promise<NostrEvent[]> {
-    return this.opts.query(this.opts.relays, filter, options);
+    return this.opts.query(this.opts.relays, filter, { key: this.opts.marketRelays ?? [], ...options });
   }
 
   private async loadMuted(): Promise<void> {
@@ -47,48 +101,98 @@ export class Catalog {
     if (list) this.muted = parseMuteList(list);
   }
 
-  private keep(products: Product[]): Product[] {
-    const hide = this.opts.hideSensitive ?? true;
-    // A relay may only have an older version than one we have already seen.
-    const newest = latestByAddress(products).map((p) => { const seen = this.products.get(p.address); return seen && seen.createdAt > p.createdAt ? seen : p; });
-    const out = newest.filter((p) => !this.deletions.has(p) && !this.muted.pubkeys.has(p.pubkey) && !this.muted.addresses.has(p.address) && !(hide && p.contentWarning));
-    for (const p of out) this.products.set(p.address, p);
-    return out;
+  /**
+   * Events -> listings to show. The newest signed version of each is picked first, and only then
+   * asked whether it may be shown: otherwise a relay that still has the version from before a shop
+   * closed or hid a listing would bring it back.
+   */
+  private accept(events: NostrEvent[]): Product[] {
+    const newest = new Map<string, NostrEvent>();
+    for (const ev of events) {
+      const address = addressOf(ev);
+      if (!address) continue;
+      const had = newest.get(address);
+      if (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.created_at, id: had.id })) newest.set(address, ev);
+    }
+    const out: Product[] = [];
+    for (const [address, ev] of newest) {
+      const version = { at: ev.created_at, id: ev.id }, seen = this.versions.get(address);
+      if (!seen || !supersedes(seen, version)) {
+        const p = this.products.get(address)?.id === ev.id ? this.products.get(address) : parseProduct(ev);
+        this.versions.set(address, p ? version : { ...version, gone: true });
+        if (p) this.products.set(address, p); else this.products.delete(address);
+      }
+      const p = this.current(address);
+      if (p) out.push(p);
+    }
+    this.watchers.forEach((look) => look());
+    return out.sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  private parseAll(events: NostrEvent[]): Product[] {
-    return events.map((ev) => parseProduct(ev)).filter((p): p is Product => p !== null);
+  /** May this version be shown right now? */
+  private showable(p: Product): boolean {
+    if ((p.expires && p.expires <= Date.now() / 1000) || this.deletions.has(p)) return false;
+    if (this.muted.pubkeys.has(p.pubkey) || this.muted.addresses.has(p.address)) return false;
+    return !((this.opts.hideSensitive ?? true) && p.contentWarning);
+  }
+
+  /** The newest version we know of, if it may be shown. */
+  private current(address: string): Product | undefined {
+    const p = this.products.get(address);
+    return p && this.showable(p) ? p : undefined;
+  }
+
+  /** A list from a while ago, with the newest versions and without what has been withdrawn since. */
+  private still(list: Listings): Listings {
+    return listed(this.standing(list), list.partial, list.later?.then((l) => this.still(l)));
+  }
+
+  /** The same for cards a page has been showing. */
+  standing(list: readonly Product[]): Product[] {
+    const now = list.map((p) => ((this.versions.get(p.address)?.id ?? p.id) === p.id ? p : this.current(p.address)));
+    return now.filter((p): p is Product => !!p && this.showable(p));
   }
 
   /**
-   * Listings for a list screen. A deletion that reached one relay may not have reached the
-   * others, so recent deletions are read alongside; without an answer the listings still show.
+   * Listings for a list screen: what can be shown as soon as one relay has sent some, and the rest
+   * as `later`. A deletion that reached one relay may not have reached the others, so recent
+   * deletions are read alongside; without an answer the listings still show.
    */
-  private async listings(filter: Parameters<Query>[1], options?: QueryOptions): Promise<Product[]> {
+  private async listings(filter: Parameters<Query>[1], keep: (p: Product) => boolean = () => true): Promise<Listings> {
     await this.loadMuted().catch(() => {});
-    const [events] = await Promise.all([
-      this.q({ kinds: [KIND.PRODUCT], ...filter }, options),
-      this.learnDeletions({ ...(filter.authors ? { authors: filter.authors } : {}), '#k': [String(KIND.PRODUCT)], limit: 300 }),
-    ]);
-    return this.keep(this.parseAll(events));
+    const deletions = this.learnDeletions([{ ...(filter.authors ? { authors: filter.authors } : {}), '#k': [String(KIND.PRODUCT)], limit: 300 }]);
+    const shown = (events: NostrEvent[]) => this.accept(events).filter(keep);
+    let end!: (done: { all: NostrEvent[]; missing: string[] }) => void;
+    const ended = new Promise<{ all: NostrEvent[]; missing: string[] }>((r) => { end = r; });
+    const events = await this.q({ kinds: [KIND.PRODUCT], ...filter }, { first: (found) => shown(found).length > 0, onDone: (all, missing) => end({ all, missing }) });
+    await deletions.soon;
+    const partial = ended.then((e) => e.missing.length > 0);
+    const later = ended.then(async ({ all }) => { await deletions.all; return this.collapse(listed(shown(all), partial)); });
+    return this.collapse(listed(shown(events), partial, later), true);
   }
 
-  private async learnDeletions(filter: Parameters<Query>[1]): Promise<void> {
-    // Wait a moment, not for the slowest relay: later ones still count from the next look on.
-    let enough: ReturnType<typeof setTimeout> | undefined;
-    const all = this.q({ kinds: [KIND.DELETION], ...filter }, { onEvent: (ev) => this.deletions.add(ev) }).then((evs) => evs.forEach((ev) => this.deletions.add(ev)), () => { /* show what we have */ });
-    await Promise.race([all, new Promise((r) => { enough = setTimeout(r, DELETIONS_WAIT_MS); })]);
-    clearTimeout(enough);
+  /** `soon`: after a moment, not the slowest relay; later ones still count from then on. `all`: how it went, `sure` if every marketplace's relay answered. */
+  private learnDeletions(filters: Parameters<Query>[1][], options?: QueryOptions): { soon: Promise<void>; all: Promise<boolean> } {
+    const add = (ev: NostrEvent) => { this.deletions.add(ev); this.watchers.forEach((look) => look()); };
+    const all = Promise.all(filters.map(async (filter) => {
+      let sure = true;
+      try { await this.q({ kinds: [KIND.DELETION], ...filter }, { ...options, onEvent: add, onDone: (_all, missing) => { sure = !missing.length; } }); } catch { sure = false; /* show what we have */ }
+      return sure;
+    })).then((r) => r.every(Boolean));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const soon = Promise.race([all, new Promise<void>((r) => { timer = setTimeout(r, DELETIONS_WAIT_MS); })]).then(() => clearTimeout(timer));
+    return { soon, all };
   }
 
   /**
    * One card per thing for sale: sizes and colours published as listings of their own are
    * replaced by the main listing they belong to (or, if that can't be found, by one of them).
+   * `quick`: a first screen is waiting, so don't look for long.
    */
-  private async collapse(products: Product[]): Promise<Product[]> {
+  private async collapse(products: Listings, quick = false): Promise<Listings> {
     const have = new Set(products.map((p) => p.address));
     const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].slice(0, 100);
-    const parents = new Map((missing.length ? await this.byAddresses(missing).catch(() => []) : []).map((p) => [p.address, p]));
+    const parents = new Map((missing.length ? await this.byAddresses(missing, undefined, { key: [], ...(quick ? { maxWaitMs: QUICK_LOOKUP_MS } : {}) }).catch(() => []) : []).map((p) => [p.address, p]));
     const shown = new Set<string>(), out: Product[] = [];
     for (const p of products) {
       const main = (p.parent && parents.get(p.parent)) || p;
@@ -97,22 +201,30 @@ export class Catalog {
       shown.add(key);
       out.push(main);
     }
-    return out;
+    return listed(out, products.partial, products.later);
   }
 
-  async latest(limit = 120): Promise<Product[]> {
-    return this.collapse(await this.listings({ limit }, { quick: true }));
+  latest(limit = 120): Promise<Listings> {
+    return this.listings({ limit }, real);
   }
 
-  /** The same, shared: Home, Shops and Categories all start from the newest listings. */
-  recent(limit: number, maxAgeMs = 180_000, now = Date.now()): Promise<Product[]> {
-    const had = [...this.recents].find(([n, r]) => n >= limit && now - r.at < maxAgeMs)?.[1];
-    if (had) return had.list;
-    const list = this.latest(limit);
-    const entry = { at: now, list };
+  /** The newest listings, shared: Home, Shops and Categories all start from them. */
+  recent(limit: number, maxAgeMs = 180_000, now = Date.now()): Promise<Listings> {
+    const had = [...this.recents].find(([n, r]) => n >= limit && now - r.at < (r.gaps ? Math.min(maxAgeMs, GAPS_FOR_MS) : maxAgeMs))?.[1];
+    if (had) return had.list.then((l) => this.still(l));
+    const entry: { at: number; gaps: boolean; list: Promise<Listings> } = { at: now, gaps: false, list: this.latest(limit) };
     this.recents.set(limit, entry);
-    list.catch(() => { if (this.recents.get(limit) === entry) this.recents.delete(limit); });
-    return list;
+    entry.list.then((l) => {
+      void l.partial?.then((gaps) => { entry.gaps = gaps; });
+      // The next screen starts with everything, once that is ready.
+      void l.later?.then((all) => { entry.list = Promise.resolve(all); });
+    }, () => { if (this.recents.get(limit) === entry) this.recents.delete(limit); });
+    return entry.list;
+  }
+
+  /** "Try again" on a list with gaps: ask the relays, don't show the same list. */
+  forgetGaps(): void {
+    for (const [limit, r] of this.recents) if (r.gaps) this.recents.delete(limit);
   }
 
   /** The curator's featured list (kind 30405, d=featured_products), in its order; else []. */
@@ -125,60 +237,111 @@ export class Catalog {
     const wanted = list.products.slice(0, 60);
     const found = await this.byAddresses(wanted);
     const byAddr = new Map(found.map((p) => [p.address, p]));
-    return wanted.map((a) => byAddr.get(a)).filter((p): p is Product => !!p);
+    return this.collapse(wanted.map((a) => byAddr.get(a)).filter((p): p is Product => !!p));
   }
 
-  async byAddresses(addresses: string[]): Promise<Product[]> {
-    const parts = addresses.map(parseAddress).filter((a): a is NonNullable<ReturnType<typeof parseAddress>> => !!a && a.kind === KIND.PRODUCT);
-    if (!parts.length) return [];
-    let n = 0;
-    const events = await this.q({ kinds: [KIND.PRODUCT], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] }, { onEvent: () => { n++; }, enough: () => n >= parts.length });
-    const want = new Set(addresses);
-    return this.keep(this.parseAll(events).filter((p) => want.has(p.address)));
+  async byAddresses(addresses: string[], onMissing?: () => void, options?: QueryOptions, enough?: (open: number) => boolean): Promise<Product[]> {
+    const wanted = new Set(addresses.filter((a) => parseAddress(a)?.kind === KIND.PRODUCT));
+    if (!wanted.size) return [];
+    const parts = [...wanted].map((a) => parseAddress(a)!);
+    // Count the listings asked for: old versions, and other shops' ids that happen to match, don't help.
+    const waiting = new Set(wanted);
+    const events = await this.q({ kinds: [KIND.PRODUCT], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] }, { ...options, onEvent: (ev) => { waiting.delete(addressOf(ev)); }, enough: (open) => !waiting.size && (enough?.(open) ?? true), onDone: (_all, missing) => { if (missing.length) onMissing?.(); } });
+    return this.accept(events.filter((ev) => wanted.has(addressOf(ev))));
   }
 
-  /** One listing, from memory if we have it; `fresh` asks the relays first. */
-  async product(address: string, fresh = false): Promise<Product | null> {
-    const cached = this.products.get(address);
-    if (cached && !fresh) return cached;
-    const found = (await this.byAddresses([address]))[0] ?? null;
-    if (found) await this.learnDeletions({ authors: [found.pubkey], '#a': [address] });
-    if (found && !this.deletions.has(found)) return found;
-    this.products.delete(address);
-    return null;
+  /** One listing, from memory if we have it, else as `check` finds it. */
+  async product(address: string): Promise<Product | null> {
+    return this.current(address) ?? (await this.check(address)).product;
+  }
+
+  /**
+   * Is it still for sale, and is this the newest version? Waits for the marketplaces' own relays, as
+   * one that has the old version proves nothing. Remembered for a minute if they all answered, but
+   * what is known locally always counts. Throws if it wasn't found and one of them didn't answer.
+   */
+  async check(address: string, now = Date.now(), maxAgeMs = CHECKED_FOR_MS): Promise<Checked> {
+    let c = this.checks.get(address);
+    if (!c || now - c.at >= maxAgeMs) {
+      c = { at: now, now: this.look(address) };
+      this.checks.set(address, c);
+      const mine = c, forget = () => { if (this.checks.get(address) === mine) this.checks.delete(address); };
+      mine.now.then((r) => { if (!r.sure) forget(); }, forget);
+    }
+    const { product, sure } = await c.now;
+    return { product: product && (this.current(address) ?? null), sure };
+  }
+
+  private async look(address: string): Promise<Checked> {
+    const pubkey = parseAddress(address)?.pubkey ?? '', answered: QueryOptions = this.opts.marketRelays?.length ? { enough: (open) => open === 0, patient: true } : {};
+    // A shop may have deleted the listing by its address or by this version's id.
+    const byId = (id: string) => this.learnDeletions([{ authors: [pubkey], '#e': [id] }], answered).all, known = this.versions.get(address)?.id;
+    const deletions = [this.learnDeletions([{ authors: [pubkey], '#a': [address] }], answered).all, ...(known ? [byId(known)] : [])];
+    let sure = true;
+    const found = (await this.byAddresses([address], () => { sure = false; }, { patient: true }, answered.enough))[0];
+    if (!found) {
+      if (!sure && !this.withdrawn(address)) throw new RelaysDownError();
+      this.products.delete(address);
+      return { product: null, sure: true };
+    }
+    if (found.id !== known) deletions.push(byId(found.id));
+    const all = await Promise.all(deletions);
+    const product = this.current(address) ?? null;
+    return { product, sure: !product || (sure && all.every(Boolean)) };
+  }
+
+  /** We have heard that it is closed, deleted or past its time. Not just that we no longer remember it. */
+  withdrawn(address: string): boolean {
+    const p = this.products.get(address);
+    return p ? !this.showable(p) : !!this.versions.get(address)?.gone;
+  }
+
+  /**
+   * Keeps an eye on a listing while something about it is on screen. `tell` gets each new finding:
+   * at once if word of a withdrawal comes in, and from asking again every so often.
+   */
+  watch(address: string, tell: (c: Checked) => void): () => void {
+    let over = false;
+    const look = () => { if (!over && this.withdrawn(address)) tell({ product: null, sure: true }); };
+    const ask = () => void this.check(address, Date.now(), WATCH_MS / 2).then((c) => { if (!over) tell(c); }, () => {});
+    this.watchers.add(look);
+    const timer = setInterval(ask, WATCH_MS);
+    ask();
+    return () => { over = true; clearInterval(timer); this.watchers.delete(look); };
   }
 
   /** The sizes or colours of a listing that comes in several. */
   async optionsOf(p: Product): Promise<Product[]> {
     const events = await this.q({ kinds: [KIND.PRODUCT], authors: [p.pubkey], '#a': [p.address], limit: 200 });
-    return this.keep(this.parseAll(events)).filter((o) => o.parent === p.address);
+    return this.accept(events).filter((o) => o.parent === p.address);
   }
 
   cached(address: string): Product | undefined {
-    return this.products.get(address);
+    return this.current(address);
   }
 
-  async byMerchant(pubkey: string, limit = 200): Promise<Product[]> {
-    return this.collapse(await this.listings({ authors: [pubkey], limit }));
+  byMerchant(pubkey: string, limit = 200): Promise<Listings> {
+    return this.listings({ authors: [pubkey], limit });
   }
 
-  async byTag(tag: string, limit = 120): Promise<Product[]> {
+  byTag(tag: string, limit = 120): Promise<Listings> {
     const t = tag.toLowerCase();
     // Tags are matched exactly by relays; Conduit lower-cases them, others may not.
     const variants = [...new Set([t, tag, t.charAt(0).toUpperCase() + t.slice(1)])];
-    return this.collapse(await this.listings({ '#t': variants, limit }));
+    return this.listings({ '#t': variants, limit }, real);
   }
 
   /**
    * Search: there is no common full-text index, so we combine a tag lookup for each word with
    * the recent listings and match title, summary and tags locally.
    */
-  async search(query: string): Promise<Product[]> {
+  async search(query: string): Promise<Listings> {
     const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 5);
     if (!words.length) return [];
-    const [byTags, recent] = await Promise.all([this.listings({ '#t': words, limit: 200 }), this.recent(500)]);
-    const tagHits = new Set(byTags.map((p) => p.address));
-    return this.collapse(latestByAddress([...byTags, ...recent]).filter((p) => tagHits.has(p.address) || matchesQuery(p, query)));
+    return merged([this.listings({ '#t': words, limit: 200 }, real), this.recent(500)], ([tagged, newest]) => {
+      const found = latestByAddress([...tagged!, ...newest!.filter((p) => matchesQuery(p, query))]), have = new Set(found.map((p) => p.address));
+      return found.filter((p) => !p.parent || !have.has(p.parent));
+    });
   }
 
   /** Category tags across recent listings, most used first. */
@@ -218,11 +381,14 @@ export class Catalog {
     return (await this.profilesFor([pubkey])).get(pubkey);
   }
 
-  async shippingOptions(coords: string[]): Promise<ShippingOption[]> {
+  /** `onMissing`: a marketplace's relay didn't answer, so one that isn't here may still exist. */
+  async shippingOptions(coords: string[], onMissing?: () => void): Promise<ShippingOption[]> {
     const parts = coords.map(parseAddress).filter((a): a is NonNullable<ReturnType<typeof parseAddress>> => !!a && a.kind === KIND.SHIPPING);
     if (!parts.length) return [];
-    const events = await this.q({ kinds: [KIND.SHIPPING], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] });
-    const want = new Set(coords);
+    const want = new Set(coords), waiting = new Set(parts.map((p) => `${p.kind}:${p.pubkey}:${p.d}`));
+    const events = await this.q({ kinds: [KIND.SHIPPING], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] }, {
+      onEvent: (ev) => { waiting.delete(`${ev.kind}:${ev.pubkey}:${ev.tags.find((t) => t[0] === 'd')?.[1] ?? ''}`); }, enough: () => !waiting.size, onDone: (_all, missing) => { if (waiting.size && missing.length) onMissing?.(); },
+    });
     const best = new Map<string, { ev: NostrEvent; opt: ShippingOption }>();
     for (const ev of events) {
       const opt = parseShippingOption(ev);

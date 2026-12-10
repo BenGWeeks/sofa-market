@@ -64,7 +64,7 @@ export interface Product {
   description: string;
   images: ProductImage[];
   price: Price;
-  /** For rent or a subscription: 'month', 'hour'… ('' = a one-off price). */
+  /** For rent or a subscription: 'month', 'request'…, or 'recurring' if it doesn't say how often ('' = a one-off price). */
   per: string;
   /** Lower-case category tags, de-duplicated. */
   tags: string[];
@@ -73,6 +73,8 @@ export interface Product {
   stock: number | null;
   /** The shop marked it sold (NIP-99 status). */
   sold: boolean;
+  /** Not to be shown from this time on (NIP-40, in seconds); 0 = no limit. */
+  expires: number;
   visibility: 'on-sale' | 'pre-order' | 'hidden';
   format: 'physical' | 'digital';
   /** False when the listing doesn't say, and `format` is only the spec's default. */
@@ -86,6 +88,8 @@ export interface Product {
   client: string;
   market: Market;
   contentWarning: boolean;
+  /** Somebody trying out their software, not something for sale (see ./testing). */
+  test: boolean;
 }
 
 export interface ShippingOption {

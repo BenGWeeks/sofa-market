@@ -11,16 +11,27 @@
  *  - the NIP-89 `client` tag only labels where a listing came from (see detectMarket).
  */
 import type { NostrEvent } from 'nostr-tools/core';
+import { Bounded } from '../bounded';
 import { KIND, type Collection, type Market, type MerchantProfile, type Price, type Product, type ProductImage, type ShippingOption } from './model';
+import { isTestListing } from './testing';
 
 const MAX_TEXT = 200;
 const MAX_DESC = 8000;
+/** Per listing. Real ones have at most 60 tags and, bar a couple, 25 pictures. */
+const MAX_TAGS = 1000;
+const MAX_IMAGES = 24;
+const MAX_LABELS = 20;
+const MAX_SPECS = 30;
+const MAX_SHIPPING = 30;
+
+/** Marks that reorder or hide text, which could make one shop's name look like another's. */
+const TRICKS = /[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 
 /** One line, no control characters, capped. */
 export function clean(value: unknown, max = MAX_TEXT): string {
   if (typeof value !== 'string') return '';
   // eslint-disable-next-line no-control-regex
-  const oneLine = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const oneLine = value.slice(0, max * 20).replace(TRICKS, '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
@@ -28,7 +39,7 @@ export function clean(value: unknown, max = MAX_TEXT): string {
 export function cleanBlock(value: unknown, max = MAX_DESC): string {
   if (typeof value !== 'string') return '';
   // eslint-disable-next-line no-control-regex
-  const text = value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const text = value.slice(0, max * 4).replace(TRICKS, '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
@@ -60,6 +71,19 @@ export function safeUrl(value: unknown): string {
 const tagValue = (ev: NostrEvent, name: string): string | undefined => ev.tags.find((t) => t[0] === name)?.[1];
 const tagsNamed = (ev: NostrEvent, name: string): string[][] => ev.tags.filter((t) => t[0] === name);
 
+/** The first `max` different values of a tag, skipping what `read` turns down. Reads no further than it needs. */
+function collect<T>(ev: NostrEvent, name: string, max: number, read: (tag: string[], index: number) => [key: string, value: T] | null): Map<string, T> {
+  const out = new Map<string, T>();
+  let i = 0;
+  for (const t of ev.tags) {
+    if (t[0] !== name) continue;
+    const got = read(t, i++);
+    if (got && !out.has(got[0])) out.set(got[0], got[1]);
+    if (out.size >= max) break;
+  }
+  return out;
+}
+
 /** "SATS", "sat", "sats", "BTC", "usd" -> canonical upper case; junk -> ''. */
 export function normaliseCurrency(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -84,14 +108,39 @@ export function detectMarket(client: string): Market {
 /** Listings their own shop has marked as over, in the words seen on real ones (NIP-99 `status`). */
 const GONE = /^(deleted|inactive|hidden|closed|completed|expired|archived|removed|draft)$/i;
 const SOLD = /^(sold|sold[ -]out|taken|reserved)$/i;
-const PER: Record<string, string> = { hour: 'hour', day: 'day', daily: 'day', week: 'week', weekly: 'week', month: 'month', monthly: 'month', year: 'year', yearly: 'year', annually: 'year' };
+const PER: Record<string, string> = {
+  // The Gamma spec's units, then NIP-99's words.
+  h: 'hour', d: 'day', w: 'week', m: 'month', y: 'year',
+  hour: 'hour', hourly: 'hour', day: 'day', daily: 'day', week: 'week', weekly: 'week', month: 'month', monthly: 'month', year: 'year', yearly: 'year', annually: 'year',
+};
+/** Not a period at all: seen on real listings in this place, along with bare numbers. */
+const ONE_OFF = /^(one[ _-]?(time|off)|once|single|total|fixed|none|n\/a|m?sats?|btc|bitcoin|usd[ct]?|eur|base|starting from|free\b.*|[\d.,]+)$/;
+/** Sold by the piece or the use: "per request", "per 1,000 tokens". */
+const UNIT = /^([\d.,]+ )?(request|call|unit|slice|check|job|mib|gib|token|minute|item|piece|night|person|session|kg)s?$/;
+
+/** How often a price is charged (NIP-99's 4th value). Anything we can't read still isn't a one-off price. */
+export function parsePeriod(value: unknown): string {
+  const v = clean(value, 40).toLowerCase().replace(/^per[ _]/, '');
+  if (!v || ONE_OFF.test(v)) return '';
+  return Object.hasOwn(PER, v) ? PER[v]! : UNIT.test(v) ? v : 'recurring';
+}
+
+/** The listing an event is a version of, or '' if it isn't one. */
+export function addressOf(ev: NostrEvent): string {
+  const d = tagValue(ev, 'd');
+  return ev.kind === KIND.PRODUCT && /^[0-9a-f]{64}$/.test(ev.pubkey) && d && d.length <= 256 ? `${KIND.PRODUCT}:${ev.pubkey}:${d}` : '';
+}
+
+/** Which of two versions of the same listing counts: the later; if made in the same second, the lower id (NIP-01). */
+export const supersedes = (a: { at: number; id: string }, b: { at: number; id: string }): boolean => a.at > b.at || (a.at === b.at && a.id < b.id);
 
 export function parseProduct(ev: NostrEvent, now = Date.now() / 1000): Product | null {
-  if (ev.kind !== KIND.PRODUCT || !/^[0-9a-f]{64}$/.test(ev.pubkey)) return null;
-  const d = tagValue(ev, 'd');
+  const address = addressOf(ev);
+  if (!address || ev.tags.length > MAX_TAGS) return null;
+  const d = tagValue(ev, 'd')!;
   const title = clean(tagValue(ev, 'title'));
   const price = parsePrice(ev.tags.find((t) => t[0] === 'price'));
-  if (!d || d.length > 256 || !title || !price) return null;
+  if (!title || !price) return null;
   const status = (tagValue(ev, 'status') ?? '').trim();
   if (GONE.test(status)) return null;
   // NIP-40: the shop set a date after which this shouldn't be shown.
@@ -104,48 +153,47 @@ export function parseProduct(ev: NostrEvent, now = Date.now() / 1000): Product |
   const visibilityRaw = visibilities[0] ?? 'on-sale';
   const visibility = visibilityRaw === 'pre-order' ? 'pre-order' : 'on-sale';
 
-  const images: ProductImage[] = [];
-  tagsNamed(ev, 'image').forEach((t, i) => {
-    const url = safeUrl(t[1]);
-    if (!url || images.some((im) => im.url === url)) return;
-    const order = Number(t[3]);
-    images.push({ url, order: Number.isFinite(order) ? order : 1000 + i });
-  });
+  const images = [...collect(ev, 'image', MAX_IMAGES, (t, i) => {
+    const url = safeUrl(t[1]), order = t[3] === undefined || t[3] === '' ? NaN : Number(t[3]);
+    return url ? [url, { url, order: Number.isFinite(order) ? order : 1000 + i }] : null;
+  }).values()] satisfies ProductImage[];
   images.sort((a, b) => a.order - b.order);
 
-  const tags = [...new Set(tagsNamed(ev, 't').map((t) => clean(t[1], 40).toLowerCase()).filter(Boolean))].slice(0, 20);
-  const specs = tagsNamed(ev, 'spec')
-    .map((t) => [clean(t[1], 60), clean(t[2], 120)] as [string, string])
-    .filter(([k, v], i, all) => k && v && all.findIndex((o) => o[0] === k && o[1] === v) === i)
-    .slice(0, 30);
+  const tags = [...collect(ev, 't', MAX_LABELS, (t) => { const v = clean(t[1], 40).toLowerCase(); return v ? [v, v] : null; }).keys()];
+  const specs = [...collect(ev, 'spec', MAX_SPECS, (t) => {
+    const k = clean(t[1], 60), v = clean(t[2], 120);
+    return k && v ? [`${k}\n${v}`, [k, v] as [string, string]] : null;
+  }).values()];
   const stockRaw = tagValue(ev, 'stock');
   const stockNum = stockRaw === undefined ? NaN : Number(stockRaw);
   const type = (ev.tags.find((t) => t[0] === 'type') ?? []).slice(1).map((t) => String(t).toLowerCase());
   const format = type.includes('digital') ? 'digital' : 'physical';
   // One size or colour of something: the Gamma spec links it to the main listing.
   const parent = type[0] === 'variation' ? tagsNamed(ev, 'a').map((t) => t[1] ?? '').find((a) => a.startsWith(`${KIND.PRODUCT}:${ev.pubkey}:`)) ?? '' : '';
-  const shipping = tagsNamed(ev, 'shipping_option')
-    .filter((t) => typeof t[1] === 'string' && /^3040[56]:[0-9a-f]{64}:.+/.test(t[1]))
-    .filter((t, i, all) => all.findIndex((o) => o[1] === t[1]) === i)
-    .map((t) => ({ coord: t[1]!, extraCost: Math.max(0, Number(t[2]) || 0) }));
+  const shipping = [...collect(ev, 'shipping_option', MAX_SHIPPING, (t) =>
+    typeof t[1] === 'string' && t[1].length <= 400 && /^3040[56]:[0-9a-f]{64}:.+/.test(t[1]) ? [t[1], { coord: t[1], extraCost: Math.max(0, Number(t[2]) || 0) }] : null).values()];
   const client = clean(ev.tags.find((t) => t[0] === 'client')?.[1], 80);
 
+  const summary = clean(tagValue(ev, 'summary'), 300), description = cleanBlock(ev.content);
+  const marked = tagValue(ev, 'test') === 'true';
+
   return {
-    address: `${KIND.PRODUCT}:${ev.pubkey}:${d}`,
+    address,
     id: ev.id,
     pubkey: ev.pubkey,
     d,
     createdAt: ev.created_at,
     title,
-    summary: clean(tagValue(ev, 'summary'), 300),
-    description: cleanBlock(ev.content),
+    summary,
+    description,
     images,
     price,
-    per: PER[(ev.tags.find((t) => t[0] === 'price')?.[3] ?? '').trim().toLowerCase()] ?? '',
+    per: parsePeriod(ev.tags.find((t) => t[0] === 'price')?.[3]),
     tags,
     specs,
     stock: Number.isFinite(stockNum) && stockNum >= 0 ? Math.floor(stockNum) : null,
     sold: SOLD.test(status),
+    expires: expires > 0 ? expires : 0,
     visibility,
     format,
     formatStated: type.includes('digital') || type.includes('physical'),
@@ -155,6 +203,7 @@ export function parseProduct(ev: NostrEvent, now = Date.now() / 1000): Product |
     client,
     market: detectMarket(client),
     contentWarning: ev.tags.some((t) => t[0] === 'content-warning'),
+    test: isTestListing({ title, summary, description, tags, marked, sats: price.currency === 'SATS' ? price.amount : null }),
   };
 }
 
@@ -216,11 +265,11 @@ export function parseCollection(ev: NostrEvent): Collection | null {
 }
 
 /** Newest version of each addressable listing wins (relays may return several). */
-export function latestByAddress<T extends { address: string; createdAt: number }>(items: T[]): T[] {
+export function latestByAddress<T extends { address: string; createdAt: number; id: string }>(items: T[]): T[] {
   const best = new Map<string, T>();
   for (const it of items) {
     const prev = best.get(it.address);
-    if (!prev || it.createdAt > prev.createdAt) best.set(it.address, it);
+    if (!prev || supersedes({ at: it.createdAt, id: it.id }, { at: prev.createdAt, id: prev.id })) best.set(it.address, it);
   }
   return [...best.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
@@ -230,17 +279,18 @@ export function latestByAddress<T extends { address: string; createdAt: number }
  * outlives an older deletion of its address.
  */
 export class Deletions {
-  #addresses = new Map<string, number>();
-  #ids = new Map<string, string>();
+  #addresses = new Bounded<string, number>(5000);
+  /** "author:event id": anyone may name any event, so who asked is part of the key. */
+  #ids = new Bounded<string, true>(5000);
   add(ev: NostrEvent): void {
     if (ev.kind !== KIND.DELETION) return;
-    for (const [name, value] of ev.tags) {
-      if (name === 'e' && value) this.#ids.set(value, ev.pubkey);
+    for (const [name, value] of ev.tags.slice(0, MAX_TAGS)) {
+      if (name === 'e' && value && /^[0-9a-f]{64}$/.test(value)) this.#ids.set(`${ev.pubkey}:${value}`, true);
       else if (name === 'a' && value?.startsWith(`${KIND.PRODUCT}:${ev.pubkey}:`)) this.#addresses.set(value, Math.max(ev.created_at, this.#addresses.get(value) ?? 0));
     }
   }
   has(p: Pick<Product, 'address' | 'id' | 'pubkey' | 'createdAt'>): boolean {
-    return this.#ids.get(p.id) === p.pubkey || (this.#addresses.get(p.address) ?? -1) >= p.createdAt;
+    return this.#ids.has(`${p.pubkey}:${p.id}`) || (this.#addresses.get(p.address) ?? -1) >= p.createdAt;
   }
 }
 

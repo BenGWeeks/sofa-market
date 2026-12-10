@@ -2,16 +2,19 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { Catalog, type Shop } from '../lib/market/catalog';
+  import { inOrder, listOf } from '../lib/market/live.svelte';
   import Heart from '../components/Heart.svelte';
   import Loading from '../components/Loading.svelte';
   import ShopAvatar from '../components/ShopAvatar.svelte';
   import ShopName from '../components/ShopName.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
 
-  let shops = $state<Shop[]>([]);
-  let counts = $state(new Map<string, number>());
-  let loading = $state(true);
-  let down = $state(false);
+  const live = listOf(app.router.current);
+  const ask = () => app.catalog.recent(500);
+  const load = () => live.read(ask);
+  const shops = $derived(inOrder<Shop>(live, Catalog.shops, (s) => s.pubkey, 40));
+  const counts = $derived(new Map(shops.map((s) => [s.pubkey, s.count])));
   /** Favourites first, from what this TV remembers (so they show at once), then the busiest. */
   const cards = $derived.by(() => {
     void app.favouriteTick;
@@ -22,27 +25,14 @@
   });
   const listings = (pubkey: string) => {
     const n = counts.get(pubkey) ?? 0;
-    return !counts.size ? '\u00a0' : n ? `${n} recent listing${n === 1 ? '' : 's'}` : 'Nothing listed recently';
+    return !counts.size || (!n && !live.ended) ? '\u00a0' : n ? `${n} recent listing${n === 1 ? '' : 's'}` : 'Nothing listed recently';
   };
 
-  async function load() {
-    loading = true;
-    down = false;
-    try {
-      const found = Catalog.shops(await app.catalog.recent(500));
-      counts = new Map(found.map((s) => [s.pubkey, s.count]));
-      shops = found.slice(0, 40);
-    } catch {
-      down = true;
-    } finally {
-      loading = false;
-    }
-  }
-  onMount(load);
+  onMount(() => void live.open(ask, (l) => app.catalog.standing(l)));
 </script>
 
 <section class="screen">
-  <h1>Shops</h1>
+  <div class="headline"><h1>Shops</h1>{#if live.ended && !live.down}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
   {#if cards.length}
     <div class="grid">
       {#each cards as s (s.key)}
@@ -55,8 +45,8 @@
       {/each}
     </div>
   {/if}
-  {#if loading}<Loading />
-  {:else if down}<Unreachable onretry={load} />
+  {#if live.loading}<Loading />
+  {:else if live.down}<Unreachable onretry={load} />
   {:else if !cards.length}<p class="empty">No shops found.</p>{/if}
 </section>
 

@@ -4,6 +4,7 @@
   import { inStock, type MerchantProfile, type Product, type ShippingOption } from '../lib/market/model';
   import { formatListed } from '../lib/market/price';
   import { ORDERING } from '../lib/ordering';
+  import Seller from '../components/Seller.svelte';
   import FavouriteButton from '../components/FavouriteButton.svelte';
   import Loading from '../components/Loading.svelte';
   import ShopName from '../components/ShopName.svelte';
@@ -13,6 +14,9 @@
   let product = $state<Product | null>(null);
   let profile = $state<MerchantProfile | undefined>();
   let shipping = $state<ShippingOption[]>([]);
+  /** 'some': it answered, but not everywhere, so there may be more. */
+  let shippingState = $state<'loading' | 'done' | 'some' | 'failed'>('loading');
+  let checking = $state(false);
   let options = $state<Product[]>([]);
   let loading = $state(true);
   let down = $state(false);
@@ -23,20 +27,47 @@
     down = false;
     try {
       const remembered = app.catalog.cached(address);
-      product = remembered ?? await app.catalog.product(address);
+      product = remembered ?? (await app.catalog.check(address)).product;
       loading = false;
       if (!product) return;
-      const p = product;
-      void app.catalog.profile(p.pubkey).then((r) => { profile = r; }, () => {});
-      void app.catalog.shippingOptions(p.shipping.map((s) => s.coord)).then((r) => { shipping = r; }, () => {});
-      if (p.hasOptions) void app.catalog.optionsOf(p).then((r) => { options = r; }, () => {});
+      void app.catalog.profile(product.pubkey).then((r) => { profile = r; }, () => {});
+      details(product);
+      if (!remembered) return;
       // Shown from memory: check it hasn't been sold, changed or taken down since.
-      if (remembered) product = await app.catalog.product(address, true);
+      const now = (await app.catalog.check(address)).product;
+      if (now && now.id !== product.id) details(now);
+      product = now;
     } catch {
       if (!product) down = true;
     } finally {
       loading = false;
     }
+  }
+
+  /** What belongs to this version of the listing. */
+  let version = '';
+  function details(p: Product) {
+    version = p.id;
+    void loadShipping(p);
+    if (p.hasOptions) void app.catalog.optionsOf(p).then((r) => { if (version === p.id) options = r; }, () => {});
+    else options = [];
+  }
+  async function loadShipping(p: Product) {
+    const mine = p.id;
+    shippingState = 'loading';
+    let missing = false;
+    try {
+      const found = await app.catalog.shippingOptions(p.shipping.map((s) => s.coord), () => { missing = true; });
+      if (version !== mine) return;
+      shipping = found;
+      shippingState = !missing ? 'done' : found.length ? 'some' : 'failed';
+    } catch { if (version === mine) shippingState = 'failed'; }
+  }
+
+  async function phone() {
+    if (!product || checking) return;
+    checking = true;
+    try { await app.openOnPhone(product); } finally { checking = false; }
   }
   onMount(load);
   /** "Small", "Blue, Large": what makes an option different, from its specs or the end of its title. */
@@ -90,7 +121,10 @@
     </div>
 
     <div class="info">
-      <h1>{product.title}</h1>
+      <div class="stack title">
+        <h1><bdi>{product.title}</bdi></h1>
+        <Seller pubkey={product.pubkey} known={profile?.name} />
+      </div>
       <div>
         <p class="price big">{app.priceMain(product)}</p>
         {#if app.priceSub(product)}<p class="muted">{app.priceSub(product)}</p>{/if}
@@ -104,9 +138,9 @@
           {/if}
           <button class="btn" data-focusable onclick={share}>Share</button>
         {:else}
-          <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={() => app.openOnPhone(product!)}>{available ? 'Buy on your phone' : 'See it on your phone'}</button>
+          <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={phone}>{checking ? 'Checking it’s still there…' : available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {/if}
-        <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
+        <button class="btn" data-focusable data-key="shop" onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
         <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name || app.shopName(product.pubkey)} picture={profile?.picture || app.face(product.pubkey).picture} />
       </div>
       <div class="row">
@@ -130,10 +164,16 @@
       {#if product.format === 'physical'}
         <div class="stack ship">
           <h3>Shipping</h3>
-          {#if shipping.length}
+          {#if shippingState === 'failed'}
+            <p class="muted">We couldn’t load this shop’s shipping options.</p>
+            <div class="row"><button class="btn" data-focusable data-key="shipping-retry" onclick={() => loadShipping(product!)}>Try again</button></div>
+          {:else if shippingState === 'loading' && !shipping.length}<p class="muted">Looking up the shop’s shipping options…</p>
+          {:else if shipping.length}
             {#each shipping as s (s.coord)}
               <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{:else} · countries not stated{/if}</p>
             {/each}
+            {#if shippingState === 'some'}<p class="small muted">There may be more: part of the marketplace didn’t answer.</p>{/if}
+          {:else if product.shipping.length}<p class="muted">This item’s shipping options couldn’t be found.</p>
           {:else}<p class="muted">The shop hasn’t published shipping options for this item.</p>{/if}
         </div>
       {/if}
@@ -155,6 +195,7 @@
   .thumb:focus { opacity: 1; transform: scale(1.03); }
   .thumb img { width: 100%; height: 100%; object-fit: cover; }
   .info { display: grid; gap: 1.8rem; align-content: start; min-width: 0; }
+  .title { gap: 0.8rem; }
   .info h1 { font-size: 2.8rem; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .big { font-size: 3rem; }
   .summary { font-size: 1.8rem; }

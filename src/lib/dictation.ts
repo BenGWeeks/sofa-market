@@ -35,7 +35,7 @@ export type Heard = { text: string } | { message: string } | { cancelled: true }
 /** Listen once. Aborting makes Sofa stop listening. Never tries again by itself. */
 export async function listen(post: Fetch, signal: AbortSignal): Promise<Heard> {
   try {
-    const r = await post('/api/dictate', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', signal });
+    const r = await post('/api/dictate', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', referrerPolicy: 'same-origin', signal });
     const reply = (await r.json()) as { ok?: unknown; text?: unknown; error?: unknown; message?: unknown } | null;
     if (signal.aborted) return { cancelled: true };
     const said = typeof reply?.message === 'string' ? reply.message.trim() : '';

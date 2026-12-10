@@ -2,44 +2,33 @@
   /** Search by keyboard or by voice; also opened by a ?q= deep link from Sofa. */
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import type { Product } from '../lib/market/model';
+  import { listOf } from '../lib/market/live.svelte';
   import Keyboard from '../components/Keyboard.svelte';
   import Loading from '../components/Loading.svelte';
   import Mic from '../components/Mic.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
 
   let { initial = '' }: { initial?: string } = $props();
   let value = $state('');
   let searched = $state('');
-  let results = $state<Product[]>([]);
-  let loading = $state(false);
+  const live = listOf(app.router.current);
   let typing = $state(true);
-  let latest = 0;
-  let down = $state(false);
 
-  async function run(q: string) {
+  /** `again`: coming Back to this page, which still has its results. */
+  async function run(q: string, again = false) {
     const query = q.trim().slice(0, 120);
     if (!query) return;
-    const mine = ++latest;
     value = searched = query;
     // Kept with the page, so coming Back from a product shows these results again.
     const here = app.router.current.screen;
     if (here.name === 'search') here.query = query;
-    loading = true;
-    down = false;
     typing = false;
     // Let go of the button that started this, so the first result can take focus.
     (document.activeElement as HTMLElement | null)?.blur();
-    try {
-      const found = await app.catalog.search(query);
-      if (mine !== latest) return;
-      results = found;
-    } catch {
-      if (mine === latest) down = true;
-    } finally {
-      if (mine === latest) loading = false;
-    }
+    const ask = () => app.catalog.search(query);
+    await (again ? live.open(ask, (l) => app.catalog.standing(l), query) : live.read(ask, query));
   }
 
   const speak = () => app.router.openDialog({ kind: 'listening', onText: (text) => void run(text) });
@@ -47,7 +36,7 @@
   onMount(() => {
     void app.refreshDictation();
     value = initial;
-    if (initial) void run(initial);
+    if (initial) void run(initial, true);
   });
 </script>
 
@@ -68,13 +57,13 @@
   {#if typing}
     <div class="kb"><Keyboard bind:value submitLabel="Search" onsubmit={run} keyPrefix="search" beside={mic} /></div>
   {/if}
-  {#if loading}<Loading text="Searching listings…" />
-  {:else if down && !typing}<Unreachable onretry={() => run(searched)} />
+  {#if searched && live.loading}<Loading text="Searching listings…" />
+  {:else if live.down && !typing}<Unreachable onretry={() => run(searched)} />
   {:else if searched && !typing}
-    {#if results.length}
-      <p class="muted">{results.length} result{results.length === 1 ? '' : 's'}</p>
-      <ProductGrid products={results} autofocus />
-    {:else}<p class="empty">Nothing matched “{searched}”.</p>{/if}
+    {#if live.products.length}
+      <div class="headline"><p class="muted">{live.products.length} result{live.products.length === 1 ? '' : 's'}</p>{#if live.ended}<Incomplete partial={live.partial} onretry={() => run(searched)} />{/if}</div>
+      <ProductGrid products={live.products} autofocus />
+    {:else}<p class="empty">Nothing matched “{searched}”.</p>{#if live.ended}<Incomplete partial={live.partial} onretry={() => run(searched)} />{/if}{/if}
   {/if}
 </section>
 
