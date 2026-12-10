@@ -12,9 +12,9 @@
     const abort = new AbortController();
     const { onText } = dialog;
     void listen((input, init) => fetch(input, init), abort.signal).then(async (heard) => {
-      if (abort.signal.aborted || 'cancelled' in heard) return;
+      if (abort.signal.aborted) return;
       await app.router.closeDialog();
-      if ('text' in heard) onText(heard.text); else app.toast(heard.message, 'error');
+      if ('text' in heard) onText(heard.text); else if ('message' in heard) app.toast(heard.message);
     });
     return () => abort.abort();
   });

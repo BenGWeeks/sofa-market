@@ -8,7 +8,8 @@ const KEYBOARD = 'You can use the keyboard instead.';
 const MESSAGES: Record<string, string> = {
   locked: 'The TV is locked, so it can’t listen. Unlock it and try again.',
   busy: 'Sofa is already listening to something. Try again in a moment.',
-  rate_limited: 'That was a lot of tries. Wait a moment, then try again.',
+  // Also for a few seconds after someone cancels.
+  rate_limited: 'Just a moment. Wait a few seconds, then try again.',
   // What a Sofa from before voice search answers.
   invalid: `This version of Sofa can’t listen for apps yet. ${KEYBOARD}`,
   unknown_app: `Sofa doesn’t know this app as “sofa-market”, so it won’t listen for it. ${KEYBOARD}`,
@@ -31,12 +32,17 @@ export async function canDictate(get: Fetch): Promise<boolean> {
 
 export type Heard = { text: string } | { message: string } | { cancelled: true };
 
-/** Listen once. Aborting makes Sofa stop listening. */
+/** Listen once. Aborting makes Sofa stop listening. Never tries again by itself. */
 export async function listen(post: Fetch, signal: AbortSignal): Promise<Heard> {
   try {
     const r = await post('/api/dictate', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', signal });
-    const reply = (await r.json()) as { ok?: unknown; text?: unknown; error?: unknown } | null;
+    const reply = (await r.json()) as { ok?: unknown; text?: unknown; error?: unknown; message?: unknown } | null;
     if (signal.aborted) return { cancelled: true };
+    const said = typeof reply?.message === 'string' ? reply.message.trim() : '';
+    // Back, Home or Sofa's own button: they know they cancelled, so say nothing.
+    if (reply?.ok === false && reply.error === 'failed' && /^cancell?ed\.?$/i.test(said)) return { cancelled: true };
+    // Sofa's bar has gone by now, so what went wrong is ours to show.
+    if (reply?.ok === false && reply.error === 'failed' && said) return { message: said };
     if (reply?.ok !== true) return { message: messageFor(typeof reply?.error === 'string' ? reply.error : '') };
     // Whisper likes to end with a full stop; a search doesn't want one.
     const text = typeof reply.text === 'string' ? reply.text.trim().replace(/[.!?…]+$/u, '').trim() : '';
