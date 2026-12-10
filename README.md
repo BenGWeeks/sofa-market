@@ -291,7 +291,8 @@ wallet. The first live order needs your approval, and ideally should go to a sho
 Gaps and next steps:
 
 1. **First real order**, to a shop that can read Gamma messages, to confirm them end to end.
-2. **Few shops can take one.** A shop needs a kind 10050 list, and software that reads these orders.
+2. **Not every shop can take one.** A shop needs a kind 10050 list, which about one in four had in
+   December 2026, and software that reads these orders, which can't be told from outside.
 3. **Splits** (a share of the price for other people) aren't paid: the shop gets the whole total.
 4. **Ways to pay:** Lightning only. Payment requests for on-chain Bitcoin or ecash are shown as not supported.
 5. **Product variants**: sizes and colours show on the main listing. Choosing one happens on your phone.
