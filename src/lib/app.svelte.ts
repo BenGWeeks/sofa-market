@@ -353,20 +353,22 @@ export class AppState {
   #accounts = localAccountStore();
   /**
    * What this session's lookups came to, per key: the profile found (or the one kept, if that was
-   * newer), NO_PROFILE, or 'failed' (no relay answered). A key in here, or being looked up, is not
+   * newer), NO_PROFILE, or failed (no relay answered), with the profile shown then, so it stays
+   * shown even if it is later pushed out of what is kept. A key in here, or being looked up, is not
    * asked for again this session, whatever happened to what is kept on the TV (storage full, or
    * pushed out by other keys). Only the newest few are remembered; one that drops out may be asked again.
    */
-  #accountOutcomes = new Map<string, Kept | 'failed'>();
+  #accountOutcomes = new Map<string, Kept | { failed: true; profile: Account | null }>();
   #accountAsking = new Set<string>();
   #knowAccount(pubkey: string): void {
     const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
-    this.account = isProfile(outcome) ? outcome : isProfile(kept) ? kept : null;
+    const known = outcome && 'failed' in outcome ? outcome.profile : outcome;
+    this.account = isProfile(known) ? known : isProfile(kept) ? kept : null;
     if (this.#accountAsking.has(pubkey) || outcome) return;
     this.#accountAsking.add(pubkey);
     void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
   }
-  #accountOutcome(pubkey: string, outcome: Kept | 'failed'): void {
+  #accountOutcome(pubkey: string, outcome: Kept | { failed: true; profile: Account | null }): void {
     this.#accountOutcomes.delete(pubkey);
     this.#accountOutcomes.set(pubkey, outcome);
     for (const k of this.#accountOutcomes.keys()) { if (this.#accountOutcomes.size <= MAX_ACCOUNT_OUTCOMES) break; this.#accountOutcomes.delete(k); }
@@ -376,7 +378,12 @@ export class AppState {
     try {
       const found = await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: [pubkey] });
       for (const ev of found) { const a = ev.pubkey === pubkey ? parseAccount(ev) : null; if (a && (!newest || a.at > newest.at)) newest = a; }
-    } catch { this.#accountOutcome(pubkey, 'failed'); return; /* what is kept, if anything, stays */ }
+    } catch {
+      // What was shown stays shown (and kept, if it is), for the rest of the session.
+      const kept = this.#accounts.load(pubkey), shown = this.userPubkey === pubkey ? this.account : null;
+      this.#accountOutcome(pubkey, { failed: true, profile: shown ?? (isProfile(kept) ? kept : null) });
+      return;
+    }
     const had = this.#accounts.load(pubkey);
     const now: Kept = isProfile(had) && (!newest || had.at >= newest.at) ? had : newest ?? (had ?? NO_PROFILE);
     this.#accountOutcome(pubkey, now);

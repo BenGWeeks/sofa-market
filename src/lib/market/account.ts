@@ -57,7 +57,9 @@ export const localAccountStore = (): AccountStore => {
       if (!a || typeof a !== 'object') return null;
       if (a.miss === true) return NO_PROFILE;
       // Read back through the same rules: what is kept here is never trusted more than what came.
-      return { displayName: clean(a.displayName, 60), name: clean(a.name, 60), picture: safeUrl(a.picture), nip05: clean(a.nip05, 120), about: cleanBlock(a.about, 600), at: Number(a.at) || 0 };
+      const p: Account = { displayName: clean(a.displayName, 60), name: clean(a.name, 60), picture: safeUrl(a.picture), nip05: clean(a.nip05, 120), about: cleanBlock(a.about, 600), at: Number(a.at) || 0 };
+      // An earlier test build kept "no profile" as an empty one dated 0: that is a miss too.
+      return !p.at && !p.displayName && !p.name && !p.picture && !p.nip05 && !p.about ? NO_PROFILE : p;
     },
     save: (pubkey, a) => {
       const kept = Object.entries({ ...all(), [pubkey]: { ...a, seen: Date.now() } }).sort(([, x], [, y]) => (y.seen ?? 0) - (x.seen ?? 0)).slice(0, MAX_ACCOUNTS);

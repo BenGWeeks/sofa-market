@@ -210,8 +210,8 @@ signer on your phone. OK on your name opens the Account page, which shows:
 - "Sign out", which asks first.
 
 Settings links to the same page. Only your own profile (kind 0) is asked for, from the relays the
-app already reads, at most once a session per key, whatever the answer (a profile, none, or no relay
-answering). It is kept on this TV (`sofa-market:accounts`, up to 4 keys, with "no profile" kept as
+app already reads, at most once a session for each of the last 16 accounts signed in with, whatever
+the answer (a profile, none, or no relay answering; then whatever was shown stays shown). It is kept on this TV (`sofa-market:accounts`, up to 4 keys, with "no profile" kept as
 just that), so it shows at once next time. The picture follows the same rules as every other picture:
 public https addresses only. Your phone's signer is never asked to sign anything here. With ordering
 switched off, signing in asks only for your public key, the connection to the phone is closed once

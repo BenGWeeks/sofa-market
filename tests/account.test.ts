@@ -46,6 +46,9 @@ describe('the profile of whoever is signed in', () => {
     localStorage.clear();
     localAccountStore().save(ME, NO_PROFILE);
     expect([localAccountStore().load(ME), localAccountStore().keys()]).toEqual([{ miss: true }, [ME]]);
+    // An earlier test build's "no profile": an empty one dated 0. Read as the miss it is.
+    localStorage.setItem('sofa-market:accounts', JSON.stringify({ [ME]: { displayName: '', name: '', picture: '', nip05: '', about: '', at: 0 } }));
+    expect(localAccountStore().load(ME)).toEqual({ miss: true });
   });
 });
 
@@ -422,6 +425,31 @@ describe('the menu’s account item and the Account page', () => {
     expect(once).toBeGreaterThan(0);
     await app.signOut(); app.adoptIdentity(ME); await pass(8000);
     expect(asked).toHaveLength(once);
+  });
+
+  it('keeps showing a name it had when no relay answered, even once it is no longer kept', async () => {
+    const others = Array.from({ length: MAX_ACCOUNTS }, () => generateSecretKey());
+    const events = [profile({ name: 'me' }), ...others.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `other ${i}` }), 1_765_000_000))];
+    localStorage.setItem('sofa-market:accounts', JSON.stringify({ [ME]: { name: 'me', at: 1_765_000_000, seen: 1 } }));
+    let down = true;
+    const r: FakeRelay = { events, after: ((f: Filter) => { if (f.authors?.includes(ME)) asked.push(f); return down ? 'silent' : 10; }) as never };
+    await start(new Proxy({}, { get: () => r }) as Record<string, FakeRelay>);
+    app.adoptIdentity(ME); await pass(8000);
+    const once = asked.length;
+    expect(item().querySelector('.who')!.textContent).toBe('me');
+    down = false;
+    for (const k of others) { app.adoptIdentity(getPublicKey(k)); await pass(3000); }
+    expect(localAccountStore().load(ME)).toBeNull(); // pushed out by the others
+    app.adoptIdentity(ME); await pass(3000);
+    expect(item().querySelector('.who')!.textContent).toBe('me');
+    expect(asked).toHaveLength(once);
+  });
+
+  it('an older build’s empty record is a miss, so a profile dated 0 replaces it', async () => {
+    localStorage.setItem('sofa-market:accounts', JSON.stringify({ [ME]: { displayName: '', name: '', picture: '', nip05: '', about: '', at: 0, seen: 1 } }));
+    await start({ [PLEB]: mine([profile({ name: 'zero' }, 0)]) });
+    app.adoptIdentity(ME); await pass(3000);
+    expect(item().querySelector('.who')!.textContent).toBe('zero');
   });
 
   it('a profile dated 0 still replaces a kept “no profile”', async () => {
