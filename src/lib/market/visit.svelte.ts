@@ -28,6 +28,8 @@ export const ROWS_AT_FIRST = 4, ROWS_MORE = 3;
 /** How long the favourites' row may hold up the ones below it. */
 const FAVOURITES_FIRST_MS = 1200;
 const READS_AT_ONCE = 2;
+/** Asked of each relay for a category's row, which shows twelve. "See all" asks for more. */
+const ROW_READ = 60;
 const REST_AFTER_MS = 1500;
 const SAVE_AFTER_MS = 2500;
 /** "See all" stops here. */
@@ -50,7 +52,7 @@ interface Spec extends Shape {
   /** For a row with an order of its own: each one's place in it. */
   at?: ReadonlyMap<string, number>;
   /** More listings for it than the newest ones. */
-  read?: () => Promise<Listings>;
+  read?: (full?: boolean) => Promise<Listings>;
   fed: 'no' | 'reading' | 'yes';
   /** Only if nothing else is left to show. */
   last?: boolean;
@@ -101,6 +103,8 @@ export class Visit {
   #laid = new Map<string, Spec>();
   #pool = new Bounded<string, Product>(3500);
   #all = false;
+  /** The newest listings have begun to come in, or have had their chance. */
+  #heard = false;
   #whenAll: (() => void)[] = [];
   #saved = new Bounded<string, Product>(MAX_SAVED);
   #options: ShippingOption[] = [];
@@ -229,7 +233,7 @@ export class Visit {
       if (id === 'spotlight') out.push({ id, label: 'Shop spotlight', perShop: ROW_LENGTH, fits: () => false, fed: 'yes' });
       else if (id === 'under') out.push({ id, label: 'Under', fits: () => false, fed: 'yes' });
       else if (id === 'different') out.push({ id, label: 'Something different', perShop: 1, fits: () => false, fed: 'yes' });
-      else out.push({ id, label: categoryLabel(id), fits: (p) => categoryOf(p) === id, read: () => d.catalog.byTags(tagsFor(id as CategoryId)), fed: 'no' });
+      else out.push({ id, label: categoryLabel(id), fits: (p) => categoryOf(p) === id, read: (full) => d.catalog.byTags(tagsFor(id as CategoryId), full ? 200 : ROW_READ), fed: 'no' });
     }
     if (d.place.on) out.push({ id: 'everything', label: 'More that fits', min: 1, perShop: 4, last: true, fits: () => true, fed: 'yes' });
     return out;
@@ -271,11 +275,12 @@ export class Visit {
         try {
           let list: Listings | undefined = await read();
           if (first) this.partial = list.partial;
-          for (; list; list = list.later ? await list.later : undefined) { if (run !== this.#run) return; this.#take(list); }
+          for (; list; list = list.later ? await list.later : undefined) { if (run !== this.#run) return; if (list.length) this.#heard = true; this.#take(list); }
         } catch { failed++; }
       };
       // The small read first, so something shows soon; the big one once that has begun to answer, or has had its chance.
       const newest = reads[0]!();
+      setTimeout(() => { if (run === this.#run && !this.#heard) { this.#heard = true; this.#lay(); } }, REST_AFTER_MS);
       const rest = Promise.race([newest.catch(() => {}), new Promise((r) => setTimeout(r, REST_AFTER_MS))]).then(() => follow(reads[1]!));
       await Promise.all([follow(() => newest, true), rest, ...(d.place.on ? [follow(() => d.place.reaching())] : [])]);
       if (run !== this.#run) return;
@@ -369,6 +374,8 @@ export class Visit {
 
   /** Read for the rows on screen that aren't full, then for the next ones. */
   #feedAhead(shown: number): void {
+    // The newest listings first: on the same connections, anything else asked now would slow them down.
+    if (!this.#heard) return;
     const short = this.rows.filter((r) => r.cards.length < ROW_LENGTH).map((r) => this.#laid.get(r.id)).filter((s): s is Spec => !!s);
     const missing = Math.max(0, this.#wanted - shown) + 1;
     for (const spec of [...this.#queue.filter((s) => s.id === 'favourites' || s.id === 'viewed'), ...short, ...this.#queue.filter((s) => s.read && s.fed === 'no').slice(0, this.#all ? Infinity : missing)]) this.#feed(spec);
@@ -417,7 +424,7 @@ export class Visit {
       const rest = this.#arranger.order(this.#candidates(spec, this.#good()), spec);
       return extend(row?.cards.filter((p) => !this.gone.has(p.address)) ?? [], rest).slice(0, MAX_ALL);
     };
-    const now = pick([]), reads = [d.catalog.recent(500), ...(spec.read ? [spec.read()] : []), ...(d.place.on ? [d.place.reaching()] : [])];
+    const now = pick([]), reads = [d.catalog.recent(500), ...(spec.read ? [spec.read(true)] : []), ...(d.place.on ? [d.place.reaching()] : [])];
     const rest = merged(reads, pick);
     return now.length ? listed(now, rest.then((l) => l.partial ?? false, () => true), rest.catch(() => listed(now))) : rest;
   }

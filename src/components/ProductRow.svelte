@@ -52,7 +52,8 @@
 
 <style>
   .shelf { display: grid; gap: 1rem; min-width: 0; }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: 3rem; min-height: 2.6rem; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 3rem; height: 2.6rem; }
+  /* The note beside it comes later and is taller: it may stick out, but nothing moves for it. */
   .head h2 { font-size: 1.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Five cards and a glimpse of the sixth. The padding leaves room for the focus ring, which a strip would clip. */
   .strip { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 5 * 1.8rem) / 5.3); gap: 1.8rem; overflow-x: auto; scrollbar-width: none; padding: 1rem; margin: -1rem; }

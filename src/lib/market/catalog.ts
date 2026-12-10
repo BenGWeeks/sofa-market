@@ -25,6 +25,7 @@ export interface CatalogOptions {
 
 /** How long listings wait for news of deletions. */
 export const DELETIONS_WAIT_MS = 1300;
+const DELETIONS_FRESH_MS = 60_000;
 
 /** How often a listing whose phone code is on screen is checked again. */
 export const WATCH_MS = 20_000;
@@ -160,7 +161,7 @@ export class Catalog {
    */
   private async listings(filter: Parameters<Query>[1], keep: (p: Product) => boolean = () => true): Promise<Listings> {
     await this.loadMuted().catch(() => {});
-    const deletions = this.learnDeletions([{ ...(filter.authors ? { authors: filter.authors } : {}), '#k': [String(KIND.PRODUCT)], limit: 300 }]);
+    const deletions = filter.authors ? this.learnDeletions([{ authors: filter.authors, '#k': [String(KIND.PRODUCT)], limit: 300 }]) : this.recentDeletions();
     const shown = (events: NostrEvent[]) => this.accept(events).filter(keep);
     let end!: (done: { all: NostrEvent[]; missing: string[] }) => void;
     const ended = new Promise<{ all: NostrEvent[]; missing: string[] }>((r) => { end = r; });
@@ -169,6 +170,13 @@ export class Catalog {
     const partial = ended.then((e) => e.missing.length > 0);
     const later = ended.then(async ({ all }) => { await deletions.all; return this.collapse(listed(shown(all), partial)); });
     return this.collapse(listed(shown(events), partial, later), true);
+  }
+
+  #lately: { at: number; read: { soon: Promise<void>; all: Promise<boolean> } } | null = null;
+  /** The latest deletions by anyone: one read serves every list that opens within a minute. */
+  private recentDeletions(now = Date.now()): { soon: Promise<void>; all: Promise<boolean> } {
+    if (!this.#lately || now - this.#lately.at > DELETIONS_FRESH_MS) this.#lately = { at: now, read: this.learnDeletions([{ '#k': [String(KIND.PRODUCT)], limit: 300 }]) };
+    return this.#lately.read;
   }
 
   /** `soon`: after a moment, not the slowest relay; later ones still count from then on. `all`: how it went, `sure` if every marketplace's relay answered. */
@@ -224,6 +232,7 @@ export class Catalog {
 
   /** "Try again" on a list with gaps: ask the relays, don't show the same list. */
   forgetGaps(): void {
+    this.#lately = null;
     for (const [limit, r] of this.recents) if (r.gaps) this.recents.delete(limit);
   }
 
