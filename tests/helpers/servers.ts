@@ -52,6 +52,8 @@ export interface RelayOptions {
   /** Refuses a second subscription on a connection while the first is open. */
   oneSubscription?: boolean;
   loginToWrite?: boolean;
+  /** What it says to an event before the login (default "auth-required: log in first"). */
+  loginFirst?: string;
   /** Answers every event with this refusal. */
   refuse?: string;
   /** Accepts connections and then says nothing. */
@@ -99,7 +101,7 @@ export class LocalRelay {
         else if (verb === 'EVENT') {
           const ev = rest[0] as NostrEvent;
           this.writers.push(loggedIn);
-          if (this.options.loginToWrite && !loggedIn) { send(['OK', ev.id, false, 'auth-required: log in first']); return; }
+          if (this.options.loginToWrite && !loggedIn) { send(['OK', ev.id, false, this.options.loginFirst ?? 'auth-required: log in first']); return; }
           if (this.options.refuse) { send(['OK', ev.id, false, this.options.refuse]); return; }
           if (!verifyEvent(JSON.parse(JSON.stringify(ev)) as NostrEvent)) { send(['OK', ev.id, false, 'invalid: bad signature']); return; }
           if (this.events.some((e) => e.id === ev.id)) { send(['OK', ev.id, false, 'duplicate: have it']); return; }

@@ -65,12 +65,17 @@ describe('giving a message to relays', () => {
       ['auth-required please log in', { unclear: true, logins: 0 }], // not the NIP-42 form: no login, and not a clear no
       ['duplicate content rejected by policy', { unclear: true, logins: 0 }], // not "duplicate:": not delivered
       ['we are busy', { unclear: true, logins: 0 }],
+      ['blocked', { unclear: true, logins: 0 }], // no colon: not the NIP-01 form
     ];
     for (const [i, [refuse, want]] of cases.entries()) {
       const url = `wss://r${i}.example`, a = await net.relay(url, { refuse }), w = await wrap();
       const d = await box().put([url], w);
       expect([d.accepted, !!d.refused[0]?.unclear, a.logins.length], refuse).toEqual([[], want.unclear, want.logins]);
     }
+    // "auth-required" not in the NIP-01 form, from a relay that does want a login: no login, and unclear.
+    const c = await net.relay(C, { loginToWrite: true, loginFirst: 'auth-required please log in' });
+    const e = await box().put([C], await wrap());
+    expect([e.accepted, !!e.refused[0]?.unclear, c.logins.length]).toEqual([[], true, 0]);
     // After a login, a clear no is a clear no.
     const b = await net.relay(B, { loginToWrite: true, refuse: 'blocked: wait' });
     const d = await box().put([B], await wrap());
