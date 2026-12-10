@@ -67,8 +67,7 @@ export class Vectors {
     return (this.#loaded ??= (async () => {
       const era = this.#era;
       // Older files, from another model or an earlier version, go before anything else is done.
-      const old = await readdir(dirname(this.file)).catch(() => []);
-      await Promise.all(old.filter((f) => /^vectors-.*\.bin(\.part)?$/.test(f) && f !== basename(this.file)).map((f) => rm(join(dirname(this.file), f), { force: true }).catch(() => {})));
+      await this.#removeAll(false).catch(() => {});
       // A file that is too big isn't ours.
       const bytes = await stat(this.file).then((s) => (s.size <= MAX_KEPT * RECORD ? readFile(this.file) : Buffer.alloc(0))).catch(() => Buffer.alloc(0));
       if (era !== this.#era) return; // forgotten meanwhile
@@ -80,7 +79,8 @@ export class Vectors {
   #save() {
     clearTimeout(this.#saving);
     this.#saving = undefined;
-    return (this.#writing = this.#writing.then(() => this.#write()));
+    // One that failed doesn't hold up the next.
+    return (this.#writing = this.#writing.catch(() => {}).then(() => this.#write()));
   }
   async #write() {
     const bytes = Buffer.alloc(this.#kept.size * RECORD);
@@ -100,8 +100,19 @@ export class Vectors {
     this.#loaded = Promise.resolve();
     clearTimeout(this.#saving);
     this.#saving = undefined;
-    this.#writing = this.#writing.then(() => Promise.all([rm(this.file, { force: true }), rm(`${this.file}.part`, { force: true })]));
-    await this.#writing;
+    // Every version's file, and any half-written one. A failure is told, and blocks nothing after it.
+    const done = this.#writing.catch(() => {}).then(() => this.#removeAll(true));
+    this.#writing = done.catch(() => {});
+    await done;
+  }
+
+  /** Vector files in the cache folder: all of them, or all but this version's. */
+  async #removeAll(all) {
+    const dir = dirname(this.file);
+    let names;
+    try { names = await readdir(dir); } catch (e) { if (e?.code === 'ENOENT') return; throw e; }
+    await Promise.all(names.filter((f) => /^vectors-.*\.bin(\.part)?$/.test(f) && (all || (f !== basename(this.file) && f !== `${basename(this.file)}.part`))).map((f) => rm(join(dir, f), { force: true })));
+    if (all) await Promise.all([rm(this.file, { force: true }), rm(`${this.file}.part`, { force: true })]);
   }
 
   #stop() {

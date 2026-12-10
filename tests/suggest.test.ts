@@ -294,6 +294,24 @@ describe('the server’s side', () => {
     expect(existsSync(join(dir, 'cache', 'v.bin'))).toBe(false);
   });
 
+  it('clears every version’s file, even before any work, and says when it couldn’t', async () => {
+    const { v } = make(), cache = join(dir, 'cache');
+    mkdirSync(cache, { recursive: true });
+    for (const f of ['vectors-e8f8c211-1.bin', 'vectors-e8f8c211-1.bin.part', 'vectors-0badc0de-2.bin', 'v.bin', 'v.bin.part']) writeFileSync(join(cache, f), 'looked at');
+    writeFileSync(join(cache, 'model.onnx'), 'not ours');
+    await v.forget();
+    expect(['vectors-e8f8c211-1.bin', 'vectors-e8f8c211-1.bin.part', 'vectors-0badc0de-2.bin', 'v.bin', 'v.bin.part'].filter((f) => existsSync(join(cache, f)))).toEqual([]);
+    expect(existsSync(join(cache, 'model.onnx'))).toBe(true);
+    // One that can't be deleted: Clear says so, and once it can be, the next try works, as does all else.
+    mkdirSync(join(cache, 'vectors-stuck-1.bin')); writeFileSync(join(cache, 'vectors-stuck-1.bin', 'x'), 'x');
+    await expect(v.forget()).rejects.toThrow();
+    rmSync(join(cache, 'vectors-stuck-1.bin'), { recursive: true });
+    await expect(v.forget()).resolves.toBeUndefined();
+    expect(await v.of(items(4))).toHaveLength(1);
+    await v.close();
+    expect(existsSync(join(cache, 'v.bin'))).toBe(true);
+  });
+
   it('doesn’t read a file that can’t be its own', async () => {
     const { v, workers } = make(), file = join(dir, 'cache', 'v.bin');
     mkdirSync(join(dir, 'cache')); writeFileSync(file, Buffer.alloc(12_001 * 416, 1));
