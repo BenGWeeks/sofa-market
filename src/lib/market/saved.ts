@@ -25,8 +25,11 @@ export const localShelfStore = (key = 'sofa-market:last-visit'): ShelfStore => (
 /** Its description goes, but not what that said about it: see ./unfit. */
 const trimmed = (p: Product): Product => ({ ...p, ...(sensitive(p) ? { delicate: true } : {}), summary: p.summary.slice(0, 160), description: '', images: p.images.slice(0, 1), specs: [], tags: p.tags.slice(0, 12), shipping: p.shipping.slice(0, 8) });
 
-/** 2: the earlier one put what was looked at first, so it is thrown away unread. */
-const SHELF_VERSION = 2;
+/**
+ * 3: what the earlier ones kept could depend on what was looked at (version 1 put it first; version 2,
+ * from builds before round B was finished, through withdrawals and the like), so they are thrown away unread.
+ */
+const SHELF_VERSION = 3;
 export function pack(products: readonly Product[], options: readonly ShippingOption[], now = Date.now()): string {
   const kept = products.slice(0, MAX_SAVED).map(trimmed), used = new Set(kept.flatMap((p) => p.shipping.map((s) => s.coord)));
   return JSON.stringify({ v: SHELF_VERSION, at: now, products: kept, options: options.filter((o) => used.has(o.coord)).slice(0, MAX_SAVED_OPTIONS) });

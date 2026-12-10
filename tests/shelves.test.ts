@@ -386,8 +386,9 @@ describe('what is kept for the next visit', () => {
     expect(unpack(good, now + 13 * 86_400_000).products).toHaveLength(1);
     expect(unpack(good, now + 15 * 86_400_000).products).toEqual([]);
     expect(unpack(good, now - 1000).products).toEqual([]);
-    // The earlier format put what was looked at first: it is thrown away unread.
+    // Earlier formats could depend on what was looked at: they are thrown away unread.
     expect(unpack({ ...good, v: 1 }, now).products).toEqual([]);
+    expect(unpack({ ...good, v: 2 }, now).products).toEqual([]);
     const p = good.products[0] as Record<string, unknown>;
     for (const bad of [null, 5, {}, { ...p, address: 'x' }, { ...p, price: { amount: -1, currency: 'GBP' } }, { ...p, id: 'nope' }, { ...p, expires: 5 }, { ...p, contentWarning: true }]) expect(unpack({ ...good, products: [bad] }, now).products, JSON.stringify(bad)).toEqual([]);
     expect(unpack({ ...good, products: [{ ...p, images: [{ url: 'javascript:alert(1)' }] }] }, now).products[0]!.images).toEqual([]);
