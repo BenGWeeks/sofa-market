@@ -2471,6 +2471,27 @@ describe('one open order at a time', () => {
     expect([got.includes('receipt'), got.some((x) => x.startsWith('I’ve paid'))]).toEqual([true, false]);
   });
 
+  it('the reviewer’s case: a renewed “I’ve paid” every shop relay refused, then taken back: the buyer’s inbox has only the first claim and the correction', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash); // the first claim: the shop has it
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    Object.assign(w.provider.invoices[0]!, { settled: true, proof: '' });
+    await w.orders.work(); // the provider reopens the question
+    await w.orders.sayPaid(ORDER_ID, hash).catch(() => {}); // a renewed claim, refused by every relay
+    expect(w.record.outbox.filter((o) => o.what === 'paid').map((o) => [o.to, !!o.tried])).toEqual([['shop', false], ['me', false]]);
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {}); // and taken back
+    expect(w.record.outbox.some((o) => o.what === 'paid')).toBe(false);
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    w.restart();
+    await w.orders.work();
+    const claims = (await mineGot(w)).filter((r) => /I’ve paid/.test(r.content)), corrections = (await mineGot(w)).filter((r) => /I haven’t paid/.test(r.content));
+    const shopClaims = (await w.shopReads()).filter((m) => /I’ve paid/.test(m.rumor.content)).map((m) => m.rumor.id);
+    expect([claims.map((r) => r.id), corrections.length, (await shopGot(w)).filter((x) => x === 'unpaid').length]).toEqual([shopClaims, 1, 1]);
+    expect(shopClaims.length).toBe(1);
+  });
+
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {
     for (const end of ['cancelled', 'completed', 'received', 'closed'] as const) {
       const w = await invoiced(), { hash } = w.due!;

@@ -249,16 +249,28 @@
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
         {#if said}<p class="muted">Shop says: “{said}”</p>{/if}
         {#if over}<p data-key="nostr-app">This order is finished. To write to the shop, use your Nostr app.</p>{/if}
+        <!-- Whatever the order's step or state: the correction waits for this answer, and nothing else can give it. -->
+        {#if live}
+          {#each record.attempts.filter((x) => x.reopened && !x.provenAt) as a (a.hash)}
+            <div class="stack" data-key="reopened">
+              <p>The payment provider now says the invoice for {app.satsWithFiat(a.amountSats)} was paid, after you said you hadn’t paid it. Did you pay this invoice?</p>
+              <div class="row">
+                <button class="btn" data-focusable data-key="reopened-paid" disabled={busy} onclick={() => sayPaid(a)}>I’ve paid</button>
+                <button class="btn" data-focusable data-key="reopened-not-paid" disabled={busy} onclick={() => notPaid(a)}>I didn’t pay it</button>
+              </div>
+            </div>
+          {/each}
+        {/if}
         <div class="row">
           {#if step === 'pay' && !showing}<button class="btn primary" data-focusable data-key="show" disabled={busy || revealing} onclick={reveal}>{revealing ? 'Reading the shop’s messages…' : 'Show code to pay'}</button>{/if}
           {#if step === 'new-price' && request}
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'declined'))}>Don’t accept</button>
           {/if}
-          {#if invoice && invoice.expiresAt <= now && (over ? mayHaveTold(invoice) && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
+          {#if invoice && !invoice.reopened && invoice.expiresAt <= now && (over ? mayHaveTold(invoice) && !invoice.correction : ['ran-out', 'reported', 'moved-on'].includes(step))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
           {#if step === 'stuck' && canRetry}<button class="btn primary" data-focusable data-key="retry" disabled={busy} onclick={() => act(() => app.orders.retry(orderId))}>Try again</button>
           {:else if step === 'stuck'}<button class="btn primary" data-focusable data-key="ask-again" disabled={busy} onclick={askForAnother}>Ask the shop for a new one</button>{/if}
-          {#if invoice && !over && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
+          {#if invoice && !invoice.reopened && !over && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
           {#if unproven.length}<button class="btn" data-focusable data-key="proof" disabled={busy} onclick={() => enterProof(unproven)}>Enter proof of payment</button>{/if}
           {#if !over && (step === 'paid-other' || step === 'cancelled-paid')}<button class="btn" data-focusable data-key="settle" disabled={busy} onclick={askToSettle}>Ask the shop to put it right</button>{/if}
           {#if live && !over}<button class="btn" data-focusable data-key="write" disabled={busy} onclick={write}>Message the shop</button>{/if}

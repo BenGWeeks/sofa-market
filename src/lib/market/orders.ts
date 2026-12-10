@@ -786,7 +786,7 @@ export class Orders {
       if (!before) throw new Error('There is no such invoice on this order.');
       if (before.expiresAt > this.now()) throw new Error('That invoice can still be paid. Wait until it has run out.');
       if (before.provenAt) return '';
-      const r = this.own(orderId), queued = r.outbox.some((o) => o.what === 'paid' && o.to === 'shop' && o.hash === hash);
+      const r = this.own(orderId);
       // "I've paid" was sent, or tried at a relay that may have taken it without our knowing: then the shop is
       // owed a correction. One still waiting for its first try is simply never sent.
       const owed = mayHaveTold(before) || r.outbox.some((o) => o.what === 'paid' && o.to === 'shop' && o.hash === hash && o.tried);
@@ -795,8 +795,8 @@ export class Orders {
         problem: undefined,
         // That the shop may have the claim is kept (toldPaid), so a later "I didn't pay it" still corrects it.
         attempts: r.attempts.map((x) => (x.hash === hash ? { ...without(x, 'saidPaidAt', 'notice', 'reopened'), notPaid: true as const, ...(owed ? { correction: 'pending' as const, verifying: true as const, toldPaid: true as const } : {}) } : x)),
-        // The buyer's own copy goes on if the shop's may have got there.
-        outbox: r.outbox.filter((o) => o.what !== 'paid' || o.hash !== hash || (o.to === 'me' && (!queued || owed))),
+        // Each queued claim goes, and its buyer's copy with it unless that claim's own shop wrap may have got there.
+        outbox: retire(r.outbox, (o) => o.what === 'paid' && o.hash === hash),
       });
       // Then the provider has the last word.
       if (await this.lastWord(orderId, hash)) {
@@ -821,9 +821,15 @@ export class Orders {
    */
   sayPaid(orderId: string, hash: string): Promise<string> {
     return this.locked(orderId, async () => {
-      const a = this.own(orderId).attempts.find((x) => x.hash === hash);
+      const a = this.own(orderId).attempts.find((x) => x.hash === hash), r = this.own(orderId);
       if (!a) throw new Error('There is no such invoice on this order.');
-      if (finished(this.own(orderId))) throw new Error(FINISHED);
+      if (finished(r)) {
+        if (!a.reopened) throw new Error(FINISHED);
+        // The question the provider reopened is answered on a finished order too. The shop already has "I've paid"
+        // (that is why there is a correction): the correction is withdrawn, and nothing new is sent.
+        this.patchAttempt(orderId, hash, { correction: undefined, reopened: undefined, notPaid: undefined }, { outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
+        return 'The shop already has your message that you’ve paid, so nothing more is sent.';
+      }
       // "I didn't pay it" is taken back in the same write: a correction still queued never goes.
       if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined, correction: undefined, reopened: undefined }, { outbox: retire(this.own(orderId).outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
       return this.tellShop(orderId, hash);

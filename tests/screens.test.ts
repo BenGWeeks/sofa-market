@@ -423,6 +423,49 @@ describe('a finished order on its page', () => {
   });
 });
 
+describe('an invoice the provider reopened, after “I didn’t pay it”', () => {
+  const reopened = (over: Partial<OrderRecord>, otherProven = false) => {
+    const invoice = makeInvoice({ sats: TOTAL, at: NOW - 7200 }), i = checkInvoice(invoice, { sats: TOTAL, now: NOW - 7100 });
+    const other = makeInvoice({ sats: TOTAL, at: NOW - 3000, preimage: '44'.repeat(32) }), j = checkInvoice(other, { sats: TOTAL, now: NOW - 2900 });
+    return order({
+      answered: true, ...over,
+      attempts: [
+        { hash: i.paymentHash, invoice, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 7200, payee: i.payee, settledAt: NOW - 200, correction: 'pending', reopened: true, toldPaid: true },
+        ...(otherProven ? [{ hash: j.paymentHash, invoice: other, amountSats: TOTAL, expiresAt: j.expiresAt, offeredAt: NOW - 3000, payee: j.payee, provenAt: NOW - 100, receipt: 'sent' as const }] : []),
+      ],
+    });
+  };
+  const STATES: [string, Partial<OrderRecord>, boolean][] = [
+    ['open, with another invoice proven', {}, true],
+    ['cancelled by the buyer', { cancelled: 'buyer', cancelledAt: NOW - 100, cancelNotice: 'sent' }, false],
+    ['cancelled by the shop', { cancelled: 'shop', orderStatus: 'cancelled' }, false],
+    ['completed', { orderStatus: 'completed', completedAt: NOW - 100 }, false],
+    ['closed on this TV', { closedAt: NOW - 100 }, false],
+  ];
+  it.each(STATES)('can be answered “I didn’t pay it” when the order is %s, and the correction goes', async (_name, over, otherProven) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven)));
+    await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
+    expect([!!button('reopened-paid'), !!button('reopened-not-paid')]).toEqual([true, true]);
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('reopened-not-paid');
+    await press('I haven’t paid');
+    await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]).toMatchObject({ correction: 'sent' }));
+    expect([relays['shop-inbox.example']!.events.length, app.history.get(ORDER_ID)!.attempts[0]!.reopened, page()]).toEqual([before + 1, undefined, expect.not.stringMatching(/Did you pay this invoice\?/)]);
+  });
+  it.each(STATES)('can be answered “I’ve paid” when the order is %s: the correction is withdrawn', async (_name, over, otherProven) => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven)));
+    await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('reopened-paid');
+    await press('Yes, I’ve paid');
+    await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
+    expect([app.history.get(ORDER_ID)!.attempts[0]!.correction, page()]).toEqual([undefined, expect.not.stringMatching(/Did you pay this invoice\?/)]);
+    // A finished order sends nothing more: the shop already has "I've paid". An open one says it again.
+    if (otherProven) await until(() => expect(relays['shop-inbox.example']!.events.length).toBe(before + 1));
+    else expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['The shop already has your message that you’ve paid, so nothing more is sent.']]);
+  });
+});
+
 describe('what one person started isn’t finished in front of the next', () => {
   const gone = (what: RegExp) => { expect(everything()).not.toMatch(what); expect(app.router.dialogs).toEqual([]); expect(app.cart.lines).toEqual([]); };
   const slowShop = () => { for (const m of MARKETS) relays[m]!.after = 2000; };
