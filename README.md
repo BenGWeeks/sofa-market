@@ -14,7 +14,7 @@ It reads the open listing data that **Plebeian Market**, **Conduit Market** and 
 publish, so you can browse them in one place. It is an independent app with its own name and
 design. It is not affiliated with any marketplace.
 
-**Nostr marketplaces on the TV** | **Remote controlled** | **Plebeian Market + Conduit Market** | **Buy on your phone** | **Voice search** | **No keys on the TV** | **Svelte 5 web app**
+**Nostr marketplaces on the TV** | **Remote controlled** | **Plebeian Market + Conduit Market** | **Buy on your phone** | **Voice search** | **Your signing key stays on the phone** | **Svelte 5 web app**
 
 ![Platform](https://img.shields.io/badge/platform-Linux%20TV%20PC%20%7C%20web-lightgrey.svg)
 ![Svelte](https://img.shields.io/badge/svelte-5-ff3e00.svg)
@@ -61,7 +61,7 @@ Nostr relays.
 | A product | Buy on your phone | A shop |
 |---|---|---|
 | ![A product page: pictures, the price in sats, and the shop](docs/screenshots/product.png) | ![The phone code for a listing on Plebeian Market](docs/screenshots/phone-qr.png) | ![A shop's page with its profile and listings](docs/screenshots/shop.png) |
-| Pictures, the price in sats with what the shop listed it at, and the shop. | Scan the code to open the listing on its marketplace's own website. | The shop's own profile, and everything it has listed. |
+| Pictures, the price in sats with what the shop listed it at, and the shop. | Scan the code to open the listing on its marketplace's own website. | The shop's own profile, and its listings. |
 
 ## Home: something new each time
 

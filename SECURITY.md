@@ -75,32 +75,41 @@ connection in your phone's signer), then tell us.
 ## How Sofa Market protects itself
 
 - **Loopback only:** `scripts/serve.mjs` listens on `127.0.0.1` (port 8742 by default) and serves only
-  files inside `dist/`, never through a symlink. Every answer carries a strict Content Security Policy
-  (only the app's own scripts; pictures over `https:` only, relays over `wss:` only),
+  files inside `dist/`, never through a symlink. Every answer carries a Content Security Policy that
+  allows only the app's own scripts (`script-src 'self'`); pictures and relays are left open by scheme
+  (`img-src 'self' https: data:`, `connect-src 'self' https: wss:`). Answers also carry
   `X-Frame-Options: DENY`, `no-referrer`, `nosniff`, and a Permissions Policy that turns off the
   microphone, camera and location.
-- **Only our own page may use the API:** a request must come from loopback with the exact `Host`, and
-  anything that acts also needs the exact `Origin` and a custom header. That stops another web page open
-  on the TV, and DNS rebinding. Voice search sends Sofa a fixed request over its control socket; nothing
+- **Only our own page may use the API (in a browser):** a request must come from loopback with the exact
+  `Host`, and anything that acts also needs the exact `Origin` and a custom header. That stops another web
+  page open on the TV, and DNS rebinding. It is a browser-origin protection only: any local process can
+  send the same headers. Voice search sends Sofa a fixed request over its control socket; nothing
   from the page is passed on, and the page never touches the microphone.
-- **No keys on the TV:** sign-in is only with a NIP-46 remote signer on your phone (`nostrconnect://` QR
-  code or `bunker://` link). An `nsec`, `ncryptsec` or raw hex key is refused. With ordering off, the phone
-  is asked for your public key and nothing else, the connection is closed as soon as it arrives, and only
-  that public key is kept.
+- **Your signing key stays on the phone:** sign-in is only with a NIP-46 remote signer on your phone
+  (`nostrconnect://` QR code or `bunker://` link). An `nsec`, `ncryptsec` or raw hex key is refused. The TV
+  makes a temporary pairing key of its own, which signs and publishes the encrypted pairing requests to the
+  signer relays; it can't act as you. With ordering off, the phone is asked for your public key and nothing
+  else, the connection is closed as soon as it arrives, and only that public key is kept. (A build with
+  ordering on can keep the pairing key, to resume the connection.)
 - **No wallet on the TV:** it never holds a wallet connection and never pays for anything.
 - **Ordering is locked:** off by default, with no setting to turn it on. The dispatcher and the relay
   publisher both refuse to send anything, and the cart, checkout and orders screens aren't in the build.
   Only a developer build with `SOFA_MARKET_ORDERING=developer-testing-only` includes them (a `.env` file
   can't), and `tests/ordering.test.ts` covers the lock. Even then it starts in DRY RUN.
-- **Nothing is published:** favourite shops, what you looked at and suggestions stay on the TV. The TV
-  never posts a review, a comment, a follow list or a note in a normal build.
-- **Strangers' content is data:** everything from relays is size-limited and parsed strictly. Pictures
-  load only over `https` from public names, never an IP address or a home-network name (known limit: a
-  public name whose DNS points into the home network would still be requested, as a picture). A shop's
-  name sits beside part of its public key, which can't be copied.
+- **The normal build can't publish orders, reviews or notes:** nor comments or a follow list. Favourite
+  shops, what you looked at and suggestions are stored only on the TV. Relays can still infer some of it
+  from what the TV asks them: loading the favourites row asks for those shops' listings, and opening a
+  listing or shop asks for that listing or shop.
+- **Strangers' content is data:** everything from relays is size-limited and parsed strictly. A picture
+  address must be `https` with a public host name, not an IP address or a home-network name. That check is
+  on the address as written: there is no DNS or redirect check, so a public name that resolves or redirects
+  into the home network would still be requested (as a picture). A shop's name sits beside a fragment of
+  its public key, as an aid to recognising it, not proof: anyone can copy the characters shown, though
+  only the full key authenticates the listing.
 - **Suggestions stay local:** the language model runs in a low-priority helper on this computer, with no
   network connection; the model runtime's own reporting is switched off. `npm run model` fetches one exact
   version and checks each file's SHA-256.
-- **Tests never touch the network:** `tests/setup.ts` makes every `fetch` and `WebSocket` throw.
+- **Tests need no external services:** `tests/setup.ts` makes every `fetch` and `WebSocket` throw. The
+  local server's tests use real loopback HTTP and Unix sockets.
 - **Pinned CI:** every GitHub Action is pinned to a full commit SHA, and each job gets only the permissions
   it needs. Every commit is scanned with gitleaks, and tracked files with a private-details check.

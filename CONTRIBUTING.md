@@ -23,8 +23,9 @@ and screenshots, can be read by anyone and stays in the history.
   `PRIVACY_ALLOWLIST` repository variable. Only the phrase standing on its own passes: a part of it, or a
   longer name or address containing it, is still caught.
 - **Check screenshots and recordings before committing.** Take them with a fresh browser profile, signed
-  out. Strangers' public listings are fine, but skip anything adult or offensive, and make sure no npub,
-  account name, address or home-network IP shows. A QR code in a screenshot must be harmless (a public
+  out. Strangers' public listings are fine (including a seller's shortened key, which is public shop
+  identity), but skip anything adult or offensive, and make sure no npub of yours, account name, address
+  or home-network IP shows. A QR code in a screenshot must be harmless (a public
   listing's phone code, or a pairing code from a fresh profile).
 - **If a secret is ever committed, treat it as leaked**, even if you delete it in a later commit, because it
   stays in the history. Rotate or revoke it first, then tell the maintainer privately (see
@@ -42,7 +43,7 @@ and screenshots, can be read by anyone and stays in the history.
 
 ## Development setup
 
-You need Node.js 24 and npm.
+You need Node.js 24.x (24.15.0 or newer) and npm.
 
 ```sh
 git clone https://github.com/BenGWeeks/sofa-market.git
@@ -75,12 +76,15 @@ It needs the network, so CI doesn't run it.
 - **TypeScript strict mode**, Svelte 5 runes, and no new runtime dependencies without discussion.
 - **Strangers' content is data.** Everything from a relay is untrusted: size-limit it, parse it strictly,
   and never put it where it is trusted (HTML, a URL that isn't checked, a phone code for another listing).
-  Pictures load only over `https` from public names.
-- **Nothing about the viewer leaks.** What Home asks relays for must not depend on what was looked at.
-  Favourites and viewing history stay on the TV, and nothing is published.
+  A picture address must be `https` with a public host name (checked as written: no DNS or redirect check).
+- **Keep what the viewer does private.** What Home asks relays for must not depend on what was looked
+  at. Favourites and viewing history are stored only on the TV. Relays can still infer favourites, because
+  loading that row asks for those shops' listings: don't widen what can be inferred. The normal build
+  can't publish orders, reviews or notes.
 - **Ordering stays locked.** Don't add a setting or a `.env` switch for it. Code that sends events must go
   through `Dispatcher` / `publishToRelays`, which refuse while ordering is off.
-- **No keys and no wallet on the TV.** Signing happens on the phone (NIP-46). Never accept an `nsec`.
+- **Your signing key stays on the phone, and there is no wallet on the TV.** Signing happens on the phone
+  (NIP-46); the TV only makes a temporary pairing key. Never accept an `nsec`.
 - **Remote-only UX.** Every feature must be fully usable with arrows, OK and Back.
 - **10-foot UI.** Keep text readable from the sofa, and give every focusable element the lime focus state
   (see "Brand" in the README and `src/app.css`).
@@ -91,8 +95,9 @@ It needs the network, so CI doesn't run it.
 
 - **Unit tests** use Vitest, in `tests/`. Add tests for every behaviour change, especially parsing, the
   filters on Home, and anything that decides what is sent or shown.
-- **Tests use fakes only.** `tests/setup.ts` makes every `fetch` and `WebSocket` throw, so no test can
-  reach a relay, a wallet server or a price API. Keep it that way: use the helpers in `tests/helpers/`.
+- **Tests need no external services.** `tests/setup.ts` makes every `fetch` and `WebSocket` throw, so no
+  test can reach a relay, a wallet server or a price API. Keep it that way: use the helpers in
+  `tests/helpers/`. The local server's tests use real loopback HTTP and Unix sockets.
 - **On a real TV**, drive the change with the remote. Note what you could and couldn't verify in the PR.
 
 ## Pull requests
