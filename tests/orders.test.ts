@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { canCancel, hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { canCancel, hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -575,7 +575,7 @@ describe('paying: what is said, what is reported and what is proven are three th
       await w.shopSays(says(w, status));
       await w.orders.check();
       await w.orders.work();
-      expect(w.step, status).toBe('moved-on');
+      expect(w.step, status).toBe(status === 'completed' ? 'completed' : 'moved-on');
       expect(progress(w.record)).not.toMatch(/^Paid/);
       expect(w.due).toBeNull();
       expect(provenOf(w.record)).toEqual([]);
@@ -952,21 +952,23 @@ describe('one unresolved invoice at a time', () => {
   it('an invoice belongs to one order for good: reused for another, or for this one, it is refused', async () => {
     const w = new World(), other = '7c1f2f0e-0000-4000-8000-000000000002';
     await w.place();
-    // An earlier order, received since (one is open at a time), whose shop asks again.
-    w.history.add({ ...w.record, orderId: other, cartRev: 'another-cart', receivedAt: w.now });
     w.now += 60;
-    const pay = [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now })]];
-    await w.shopSays(request(w, { pay }));
-    await w.orders.check();
-    await w.shopSays(request(w, { order: other, pay }));
+    await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now })]] }));
     await w.orders.check();
     expect(w.record.attempts).toHaveLength(1);
-    expect(w.history.get(other)).toMatchObject({ attempts: [], problem: expect.stringMatching(/used before/) });
     // Another invoice with the same hash is the same thing to a wallet.
     w.now = w.current!.expiresAt;
     await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, expiry: 7200 })]] }));
     await w.orders.sayNotPaid(ORDER_ID, w.current!.hash);
     expect([w.step, w.record.attempts.length]).toEqual(['stuck', 1]);
+    // Nor for the next order, once this one is over (one is open at a time).
+    await w.orders.cancel(ORDER_ID);
+    w.cartLines = w.linesFor(listing());
+    expect((await w.place(w.form({ orderId: other }))).state).toBe('placed');
+    w.now += 60;
+    await w.shopSays(request(w, { order: other, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now })]] }));
+    await w.orders.check();
+    expect(w.history.get(other)).toMatchObject({ attempts: [], problem: expect.stringMatching(/used before/) });
     // Nor will storage take it, or let go of one, or change one.
     const a = w.record.attempts[0]!, no = /belongs to one order/;
     expect(() => w.history.update(other, { attempts: [a] })).toThrow(no);
@@ -1773,10 +1775,82 @@ describe('one open order at a time', () => {
       expect([w.step, w.due, await w.show(), w.provider.invoices.length, w.record.attempts.length]).toEqual(['closed', null, '', invoices, 1]);
       expect(canCancel(w.record, w.now)).toBe(false);
       await w.orders.retry(ORDER_ID).catch(() => {});
-      await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed').catch(() => {});
+      expect(w.record.request).toBeUndefined(); // shown, but no new terms for a finished order
+      await w.orders.answerPrice(ORDER_ID, w.orders.conversation(ORDER_ID).filter((m) => m.type === 'payment-request').at(-1)!.id, 'agreed').catch(() => {});
       expect([await w.show(), w.provider.invoices.length, w.record.attempts.length]).toEqual(['', invoices, 1]);
     }
     expect((await second(w)).state).toBe('placed');
+  });
+
+  it('finished is for good: later news is shown, but brings no invoice, no code, no Cancel, and doesn’t open it again', async () => {
+    // Received.
+    const w = await invoiced();
+    await w.shopSays(shippingUpdate({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, status: 'shipped' }));
+    await w.orders.check();
+    expect(await w.orders.received(ORDER_ID)).toBe('');
+    const invoices = w.provider.invoices.length, attempts = w.record.attempts.length, asked = w.relay(MY_INBOX).asked.length;
+    w.restart();
+    for (const later of [() => request(w, { sats: TOTAL + 10 }), () => request(w), () => says(w, 'pending'), () => says(w, 'cancelled')]) {
+      w.now += 5;
+      await w.shopSays(later());
+      await w.orders.check();
+      await w.orders.retry(ORDER_ID).catch(() => {});
+      expect([w.step, progress(w.record, w.now), w.record.cancelled, w.record.request, canCancel(w.record, w.now), w.orders.openOrder(w.phone.pubkey)]).toEqual(['received', 'Received', undefined, undefined, false, '']);
+      expect([w.provider.invoices.length, w.record.attempts.length]).toEqual([invoices, attempts]);
+    }
+    const reads = w.relay(MY_INBOX).asked.length;
+    expect(await w.show()).toBe(''); // not even read for
+    expect(w.relay(MY_INBOX).asked.length).toBe(reads);
+    expect(reads).toBeGreaterThan(asked);
+    // Completed, and then "pending" and a new request: still completed, and the next order is the only open one.
+    const x = new World();
+    await x.place();
+    x.now += 60;
+    await x.shopSays(says(x, 'completed'));
+    await x.orders.check();
+    expect((await second(x)).state).toBe('placed');
+    for (const later of [() => says(x, 'pending'), () => request(x)]) {
+      x.now += 5; // each newer than the "completed"
+      await x.shopSays(later());
+      await x.orders.check();
+      expect([x.step, x.record.attempts, x.orders.openOrder(x.phone.pubkey), await x.show()]).toEqual(['completed', [], OTHER, '']);
+    }
+    expect(x.record.orderStatus).toBe('pending'); // shown as the shop says it, all the same
+  });
+
+  it('a stored end that isn’t a time this TV wrote is ignored: the order stays open', async () => {
+    const w = new World();
+    await w.place();
+    for (const bad of ['TRACK-788', null, Infinity]) {
+      w.history.update(ORDER_ID, { receivedAt: bad as unknown as number, closedAt: bad as unknown as number, completedAt: bad as unknown as number });
+      expect([w.orders.openOrder(w.phone.pubkey), w.step]).toEqual([ORDER_ID, 'waiting']);
+    }
+  });
+
+  it('an invoice queued for the shop never reaches it once the order is finished, after a restart too', async () => {
+    for (const how of ['closed here', 'stored that way'] as const) {
+      const w = new World();
+      w.publish(READ, profile([['payment_preference', 'lud16']]));
+      await w.place();
+      await w.shopSays(says(w, 'pending'));
+      for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked'; // the shop's inbox is down
+      await w.orders.check();
+      expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)).toEqual(['payment-request']);
+      w.now += 5;
+      await w.shopSays(says(w, 'confirmed'));
+      await w.orders.check();
+      if (how === 'closed here') {
+        expect(await w.orders.closeHere(ORDER_ID)).toBe('');
+        expect(w.record.outbox).toEqual([]);
+      } else w.history.update(ORDER_ID, { closedAt: w.now }); // the last guard, right before it goes
+      w.restart();
+      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      await w.orders.work();
+      await w.orders.check();
+      await w.orders.work();
+      expect(await typesSent(w), how).toEqual(['16/1']);
+      expect(w.record.outbox.filter((o) => o.to === 'shop')).toEqual([]);
+    }
   });
 
   it('two placed at once with different shops: only the first goes', async () => {
@@ -2072,16 +2146,24 @@ describe('a code to pay shows only right after the shop’s latest word has been
     return other;
   };
 
-  it('the reveal takes in only its own order’s news: another order’s waits for the next check', async () => {
+  it('A received, B open: a reveal is only ever for B; A’s later news is shown at the next check and never brings a code', async () => {
     const w = await invoiced(), other = closedOther(w);
+    expect(w.orders.openOrder(w.phone.pubkey)).toBe(ORDER_ID);
+    const asked = w.relay(MY_INBOX).asked.length;
+    expect(await w.orders.show(other)).toEqual({ problem: '' }); // a finished order: not even read for
+    expect(w.relay(MY_INBOX).asked.length).toBe(asked);
     w.now += 60;
+    const pay = [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, preimage: '44'.repeat(32) })]];
     await w.shopSays(shippingUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'delivered' }));
-    await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'cancelled' }));
+    await w.shopSays(paymentRequest({ order: other, to: w.phone.pubkey, at: w.now, sats: TOTAL, pay }));
+    await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now + 1, status: 'pending' }));
     expect(await w.show()).toBe('code');
     await new Promise((r) => setTimeout(r, 100));
-    expect([w.history.get(other)!.shippingStatus, w.history.get(other)!.cancelled]).toEqual(['shipped', undefined]);
+    expect(w.history.get(other)!.shippingStatus).toBe('shipped'); // the reveal took in only B's
     await w.orders.check();
-    expect([w.history.get(other)!.shippingStatus, w.history.get(other)!.cancelled]).toEqual(['delivered', 'shop']);
+    const a = w.history.get(other)!;
+    expect([a.shippingStatus, a.orderStatus, a.request, a.attempts, stepOf(a, w.now), await w.orders.show(other)]).toEqual(['delivered', 'pending', undefined, [], 'received', { problem: '' }]);
+    expect(w.orders.openOrder(w.phone.pubkey)).toBe(ORDER_ID);
   });
 
   it('another order being busy doesn’t hold up this one’s code', async () => {
@@ -2403,7 +2485,7 @@ describe('"Paid" means the agreed amount, proven', () => {
       await w.place();
       await w.shopSays(says(w, status));
       await w.orders.check();
-      expect(w.step).toBe('moved-on');
+      expect(w.step).toBe(status === 'completed' ? 'completed' : 'moved-on');
       expect(progress(w.record), status).toBe(shown);
     }
   });

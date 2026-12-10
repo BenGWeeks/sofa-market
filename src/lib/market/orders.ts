@@ -31,7 +31,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, canClose, canReceive, hasWork, isOpen, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, isOpen, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -104,6 +104,14 @@ const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? 'Your phone d
 const retired = (r: OrderRecord): Pick<OrderRecord, 'outbox' | 'attempts'> => ({
   outbox: r.outbox.filter((o) => o.to === 'me' || (o.what !== 'order' && o.what !== 'payment-request')),
   attempts: withoutUntold(r).attempts,
+});
+/**
+ * Finished (completed, received, closed here): nothing more goes out of its own accord, but a receipt
+ * the buyer owes, with its proof. An invoice the shop never heard of was never shown, and is done with.
+ */
+const ended = (r: OrderRecord): Pick<OrderRecord, 'outbox' | 'attempts'> => ({
+  outbox: r.outbox.filter((o) => o.what === 'receipt' && r.attempts.some((a) => a.hash === o.hash && a.provenAt)),
+  attempts: withoutUntold(r).attempts.map(({ notice, correction, ...a }) => ({ ...a, ...(notice === 'sent' ? { notice } : {}), ...(correction === 'sent' ? { correction } : {}) })),
 });
 /** An invoice the shop hasn't heard of yet, for terms that no longer hold: it isn't told any more, and was never shown. */
 const withoutUntold = (r: OrderRecord): Pick<OrderRecord, 'outbox' | 'attempts'> => ({
@@ -379,7 +387,8 @@ export class Orders {
         if (item.to === 'me') continue; // the buyer's own copy can wait
         return SHOP_INBOX_PROBLEM[inbox.state];
       }
-      this.own(orderId);
+      // Never an invoice to the shop for a finished order, whatever was queued before it finished.
+      if (item.what === 'payment-request' && item.to === 'shop' && finished(this.own(orderId))) { this.update(orderId, drop()); continue; }
       if (item.to === 'me') this.ownWraps.add(item.wrap.id);
       const { accepted } = await dispatcher.deliver(item.wrap, { recipient, buyer: r.buyer, relays: inbox.relays }, mailbox, 'live');
       if (!accepted.length) {
@@ -465,6 +474,9 @@ export class Orders {
         this.reveals.delete(reveal);
         return { problem: reveal.stopped ? '' : 'Sign in with your phone to read the shop’s answer.' };
       }
+      // Only the one open order is ever paid: a finished one isn't even read for.
+      const target = this.d.history.get(orderId);
+      if (!target || !isOpen(target)) { this.reveals.delete(reveal); return { problem: '' }; }
       // The time counts from the start of the reading, on the clock and on a timer the clock can't move.
       const start = this.now(), started = performance.now();
       const left = () => Math.min(start + SHOW_S - this.now(), SHOW_S - (performance.now() - started) / 1000);
@@ -540,13 +552,14 @@ export class Orders {
    */
   private take(orderId: string, messages: OrderMessage[]): void {
     if (!messages.length) return;
-    const r = this.own(orderId), heard = { ...r.heard }, patch: Partial<OrderRecord> = { answered: true, heard };
+    const r = this.own(orderId), done = finished(r), heard = { ...r.heard }, patch: Partial<OrderRecord> = { answered: true, heard };
     const markOf = (m: OrderMessage): Mark => [m.at, m.id];
     const newest = <T extends OrderMessage['type']>(type: T, than?: Mark) => messages.filter((m): m is MessageOf<T> => m.type === type && isNewer(markOf(m), than)).at(-1);
     const status = newest('status', heard.status), shipping = newest('shipping', heard.shipping), request = newest('payment-request', r.request && [r.request.at, r.request.id]);
     if (status) { patch.orderStatus = status.status; heard.status = markOf(status); }
     if (shipping) { patch.shippingStatus = shipping.status; heard.shipping = markOf(shipping); }
-    if (request) {
+    // A finished order only shows what the shop says: no new terms, and no going back.
+    if (request && !done) {
       const pay = request.payments.filter((p) => p.medium === 'lightning' && p.reference);
       const lightning = (pay.find((p) => looksLikeInvoice(p.reference)) ?? pay[0])?.reference ?? '';
       Object.assign(patch, { problem: undefined, ...withoutUntold(r) });
@@ -558,7 +571,11 @@ export class Orders {
       };
     }
     // Once cancelled, always cancelled, whatever came before or after it: nobody should pay for it any more.
-    if (!r.cancelled && messages.some((m) => m.type === 'status' && m.status === 'cancelled')) Object.assign(patch, { cancelled: 'shop', ...retired(r) });
+    const says = (s: string) => messages.some((m) => m.type === 'status' && m.status === s);
+    if (!done && says('cancelled')) Object.assign(patch, { cancelled: 'shop', ...retired(r) });
+    else if (!done && says('completed')) Object.assign(patch, ended(r));
+    // Completed once, completed for good: a later status doesn't undo it.
+    if (!Number.isFinite(r.completedAt) && (says('completed') || r.orderStatus === 'completed')) patch.completedAt = Math.floor(this.now());
     this.update(orderId, patch);
   }
 
@@ -693,7 +710,7 @@ export class Orders {
   received(orderId: string): Promise<string> {
     return this.locked(orderId, async () => {
       if (!canReceive(this.own(orderId))) return 'Only an open order the shop has sent can be marked as received.';
-      this.update(orderId, { receivedAt: Math.floor(this.now()) });
+      this.update(orderId, { receivedAt: Math.floor(this.now()), ...ended(this.own(orderId)) });
       return '';
     });
   }
@@ -702,7 +719,7 @@ export class Orders {
   closeHere(orderId: string): Promise<string> {
     return this.locked(orderId, async () => {
       if (!canClose(this.own(orderId), this.now())) return 'Only an open order that can’t be cancelled any more, such as a paid one, can be closed here.';
-      this.update(orderId, { closedAt: Math.floor(this.now()) });
+      this.update(orderId, { closedAt: Math.floor(this.now()), ...ended(this.own(orderId)) });
       return '';
     });
   }

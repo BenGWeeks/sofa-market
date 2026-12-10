@@ -119,6 +119,8 @@ export interface OrderRecord {
   receivedAt?: number;
   /** When the buyer closed it on this TV, unable to cancel it (their choice, kept here, sent nowhere). */
   closedAt?: number;
+  /** When this TV first read the shop's "completed". It stays completed, whatever the shop says after. */
+  completedAt?: number;
 }
 
 /** A checkout under way: the order id it will have, so starting again doesn't make another order. */
@@ -170,7 +172,7 @@ export const untold = (r: OrderRecord, hash: string): boolean => r.outbox.some((
 export type Step =
   | 'practice' | 'unclear'
   | 'cancelled' | 'cancelled-reported' | 'cancelled-paid'
-  | 'paid' | 'paid-other' | 'closed'
+  | 'paid' | 'paid-other' | 'closed' | 'received' | 'completed'
   | 'sending' | 'moved-on' | 'reported'
   // There is an unresolved invoice, and no other is offered until it is resolved:
   | 'ran-out' | 'telling' | 'superseded' | 'pay'
@@ -186,8 +188,10 @@ export function stepOf(r: OrderRecord, now: number): Step {
   const proven = provenOf(r), a = unresolvedOf(r)[0], reported = !!a && !!(a.saidPaidAt || a.settledAt);
   if (r.cancelled) return proven.length ? 'cancelled-paid' : reported ? 'cancelled-reported' : 'cancelled';
   if (proven.length) return sumOf(proven) === agreedOf(r) ? 'paid' : 'paid-other';
-  // Closed on this TV: whatever the shop says next is shown, but nothing is paid here any more.
-  if (r.closedAt) return 'closed';
+  // Finished, for good: whatever the shop says next is shown, but changes nothing here, and nothing is paid any more.
+  if (when(r.closedAt)) return 'closed';
+  if (when(r.receivedAt)) return 'received';
+  if (completed(r)) return 'completed';
   if (r.stage === 'sending') return 'sending';
   if (movedOn(r)) return 'moved-on';
   if (a) {
@@ -206,7 +210,7 @@ export const sumOf = (list: PaymentAttempt[]): number => list.reduce((n, a) => n
 const LABELS: Record<Step, string> = {
   practice: 'Not sent', unclear: 'Needs checking',
   cancelled: 'Cancelled', 'cancelled-reported': 'Payment reported after cancellation', 'cancelled-paid': 'Cancelled, but paid',
-  paid: 'Paid', 'paid-other': 'Paid, but not the agreed amount', closed: 'Closed on this TV',
+  paid: 'Paid', 'paid-other': 'Paid, but not the agreed amount', closed: 'Closed on this TV', received: 'Received', completed: 'Completed',
   sending: 'Not delivered yet', 'moved-on': 'The shop has answered', reported: 'Payment reported',
   'ran-out': 'The invoice has run out', telling: 'Telling the shop', superseded: 'Don’t pay now', pay: 'Waiting for payment',
   'new-price': 'New price from the shop', declined: 'Waiting for new terms', stuck: 'No invoice yet', answered: 'The shop has answered', waiting: 'Waiting for the shop',
@@ -217,13 +221,18 @@ export function progress(r: OrderRecord, now = Date.now() / 1000): string {
   if (step === 'cancelled' && r.cancelled === 'shop') return 'Cancelled by the shop';
   // Once it is paid, or the shop has gone on, what the shop says about it is the news.
   const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
-  if (r.closedAt) return 'Closed on this TV';
-  if (r.receivedAt) return 'Received';
+  if (when(r.closedAt)) return 'Closed on this TV';
+  if (when(r.receivedAt)) return 'Received';
   return (step === 'paid' || step === 'moved-on') && said ? statusLabel(said) : LABELS[step];
 }
 
 /** One live order is open at a time: from placing until it is cancelled, completed, or the buyer has received it. */
-export const isOpen = (r: OrderRecord): boolean => r.mode === 'live' && !r.cancelled && r.orderStatus !== 'completed' && !r.receivedAt && !r.closedAt;
+/** A time this TV wrote down: anything else stored there is ignored. */
+const when = (t: unknown): t is number => typeof t === 'number' && Number.isFinite(t);
+const completed = (r: OrderRecord): boolean => when(r.completedAt) || r.orderStatus === 'completed';
+/** Cancelled, completed, received or closed on this TV: for good, whatever comes after. */
+export const finished = (r: OrderRecord): boolean => !!r.cancelled || completed(r) || when(r.receivedAt) || when(r.closedAt);
+export const isOpen = (r: OrderRecord): boolean => r.mode === 'live' && !finished(r);
 /** "Close this order on this TV": for an open order that can no longer be cancelled, such as a paid one. */
 export const canClose = (r: OrderRecord, now: number): boolean => isOpen(r) && !canCancel(r, now);
 /** "I've received it" is there once the shop has sent it. */
@@ -237,7 +246,7 @@ export const wantsInvoice = (r: OrderRecord, now: number, unasked: boolean): boo
 /** Not once it is paid or may have been, or the shop has gone on with an order it sent an invoice for. */
 export const canCancel = (r: OrderRecord, now: number): boolean => {
   const step = stepOf(r, now);
-  return r.mode === 'live' && !r.cancelled && !['paid', 'paid-other', 'reported', 'closed'].includes(step) && !(step === 'moved-on' && r.attempts.length > 0);
+  return r.mode === 'live' && !finished(r) && !['paid', 'paid-other', 'reported'].includes(step) && !(step === 'moved-on' && r.attempts.length > 0);
 };
 
 /** Something is still to be sent, without the buyer doing anything. */
@@ -251,7 +260,7 @@ export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string
 
 const FIELDS = new Set<string>([
   'orderId', 'merchant', 'buyer', 'createdAt', 'totalSats', 'agreedSats', 'lines', 'mode', 'cartRev', 'stage', 'pays', 'outbox', 'answered', 'heard',
-  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt', 'closedAt',
+  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt', 'closedAt', 'completedAt',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
   'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying',

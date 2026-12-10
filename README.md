@@ -299,8 +299,15 @@ or you say "I've received it" (there once the shop says it has sent it; your wor
 While one is open, checkout says "Finish your current order first" and offers to open it, and the order code refuses
 another, also one placed at the same moment with another shop. Practice orders aren't held back. An open order that
 can't be cancelled any more, such as a paid one, can be closed with "Close this order on this TV", after a
-confirmation: it only stops waiting here and tells the shop nothing. It then shows "Closed on this TV". What the
-shop says later is still shown at the next check, but a closed order never gets an invoice or a code to pay again.
+confirmation: it only stops waiting here and tells the shop nothing. It then shows "Closed on this TV".
+
+Cancelled, completed, received and closed on this TV are for good. What the shop says later is still shown at the
+next check, but it never changes where the order is: no new terms, no invoice, no code, no Cancel, and it doesn't
+count as open again (a "completed" stays so, even if a later status says otherwise). On finishing, whatever the order
+still had queued for the shop is dropped (a cancellation is still sent, and so is a receipt with its proof), and
+right before anything goes out, a payment request for a finished order is refused. So only the one open order is
+ever paid: "Show code to pay" reads nothing for a finished one, and what a reveal reads about other orders is taken
+in at the next check. A stored end time that isn't a number this TV wrote is ignored.
 
 **One invoice at a time.** Once an invoice exists for an order, no other is shown for it until the first is done
 with: proven paid, or you say it wasn't, which is only possible after the invoice itself has run out. Time

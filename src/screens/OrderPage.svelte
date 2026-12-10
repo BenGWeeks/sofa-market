@@ -62,6 +62,9 @@
       case 'cancelled-paid': return { title: 'Cancelled, but paid', lines: [`${paid} went through. Only the shop can give it back.`, receipt, ...other] };
       case 'paid': return { title: 'Paid ✓', lines: [paid, receipt, ...other], good: true };
       case 'paid-other': return { title: 'Paid, but not the agreed amount', lines: [`Paid: ${paid}`, `Agreed: ${agreed}`, 'That is between you and the shop now: this TV shows no more invoices for this order.', receipt, ...other] };
+      case 'closed': return { title: 'Closed on this TV', lines: ['You closed this order here. The shop wasn’t told.', 'What it says later still shows here when you check, but there is nothing more to pay on this TV.'] };
+      case 'received': return { title: 'Received', lines: ['You said you’ve received it. That is kept on this TV only, and the order is finished.'], good: true };
+      case 'completed': return { title: 'Completed', lines: ['The shop says the order is completed. There is nothing more to pay on this TV.'], good: true };
       case 'sending': return { title: 'Not delivered yet', lines: ['The shop’s inbox hasn’t taken the order so far. This TV keeps trying for a day. There is nothing to pay.'] };
       case 'moved-on': return r.orderStatus === 'confirmed'
         ? { title: 'The shop says it’s paid', lines: ['That’s the shop’s word: this TV has no proof of a payment.'], good: true }
