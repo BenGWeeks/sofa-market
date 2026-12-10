@@ -1989,18 +1989,18 @@ describe('one open order at a time', () => {
     }
   });
 
-  it('signed out while a shop relay is being connected to: nothing goes, and it stays queued', async () => {
+  it.each([['never tried', false], ['tried before', true]] as const)('signed out while a shop relay is being connected to (%s): nothing goes, and it stays queued', async (_name, tried) => {
     const net = new LocalNet(), x = new World();
     try {
       const relay = await net.relay(SHOP_INBOX[0]!), Ws = net.WebSocket;
-      for (const u of SHOP_INBOX) x.relay(u).down = true;
+      for (const u of SHOP_INBOX) if (tried) x.relay(u).refuses = 'blocked'; else x.relay(u).down = true;
       await x.place();
-      for (const u of SHOP_INBOX) x.relay(u).down = false;
+      for (const u of SHOP_INBOX) x.relay(u).down = x.relay(u).refuses = undefined;
       class SignOutWhileConnecting extends Ws { constructor(url: string | URL) { super(url); x.signedIn = false; } }
       const real = makeMailbox({ ordering: true, webSocket: SignOutWhileConnecting, waitMs: 600, graceMs: 100 });
       x.mailbox.put = (relays, wrap, ready) => real.put(relays.filter((u) => u === SHOP_INBOX[0]), wrap, ready);
       await x.orders.work();
-      expect([relay.published, x.history.get(ORDER_ID)!.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])]).toEqual([[], [['order', false]]]);
+      expect([relay.published, x.history.get(ORDER_ID)!.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])]).toEqual([[], [['order', tried]]]);
     } finally {
       net.close();
     }
