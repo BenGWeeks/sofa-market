@@ -1429,13 +1429,40 @@ describe('no order without a known total', () => {
     expect((await w.checkUp()).options).toMatchObject([{ service: 'pickup', place: 'Stall 4, Testville' }]);
     expect((await w.place()).state).toBe('placed');
   });
+  it('pickup says the place and its town together, and an address with its town is enough', async () => {
+    for (const [tags, at] of [
+      [[['location', 'Stall 4'], ['pickup-city', 'Testville']], 'Stall 4, Testville'],
+      [[['pickup-address', '1 Test Street'], ['pickup-city', 'Testville']], '1 Test Street, Testville'],
+      [[['location', 'Stall 4, Testville'], ['pickup-city', 'Testville']], 'Stall 4, Testville'],
+    ] as const) {
+      const w = new World();
+      w.publish(READ, signed(MERCHANT_SK, 30406, [['d', 'post'], ['title', 'Pickup'], ['price', '0', 'SATS'], ['country', 'GB'], ['service', 'pickup'], ...tags.map((t) => [...t])], '', NOW));
+      const c = await w.checkUp();
+      expect(c.options.map((o) => o.pickupAt), at).toEqual([at]);
+      expect((await w.place()).state, at).toBe('placed');
+    }
+    const w = new World();
+    w.publish(READ, signed(MERCHANT_SK, 30406, [['d', 'post'], ['title', 'Pickup'], ['price', '0', 'SATS'], ['country', 'GB'], ['service', 'pickup'], ['pickup-city', 'Testville']], '', NOW));
+    expect((await w.checkUp()).options).toEqual([]);
+  });
   it('a country the option may or may not cover is a no; a country’s name this TV knows counts as its code', async () => {
     const w = new World();
     w.publish(READ, shippingEvent([['country', 'FR', 'Ruritania']]));
     await expect(w.draft()).rejects.toThrow(/doesn’t say clearly whether it delivers to GB/);
-    const x = new World();
-    x.publish(READ, shippingEvent([['country', 'United Kingdom']]));
-    await expect(x.draft()).resolves.toMatchObject({ shipping: { coord: SHIP } });
+    for (const whole of ['United Kingdom', 'Great Britain', 'UK', 'GB', 'GBR']) {
+      const x = new World();
+      x.publish(READ, shippingEvent([['country', whole]]));
+      await expect(x.draft(), whole).resolves.toMatchObject({ shipping: { coord: SHIP } });
+    }
+  });
+  it('a part of a country isn’t proof of the whole: Scotland doesn’t cover an address in Cardiff', async () => {
+    for (const part of ['Scotland', 'England', 'Wales', 'Northern Ireland']) {
+      const w = new World(), form = w.form({ delivery: { ...w.form().delivery, city: 'Cardiff', postcode: 'CF10 1AA' } });
+      w.publish(READ, shippingEvent([['country', part]]));
+      await expect(w.draft(form), part).rejects.toThrow(/doesn’t say clearly whether it delivers to GB/);
+      await expect(w.place(form), part).rejects.toThrow(/doesn’t say clearly/);
+      for (const r of w.relays.values()) expect(r.received, part).toEqual([]);
+    }
   });
 });
 
@@ -1969,7 +1996,7 @@ describe('one open order at a time', () => {
       for (const u of SHOP_INBOX) x.relay(u).down = true;
       await x.place();
       for (const u of SHOP_INBOX) x.relay(u).down = false;
-      class SignOutWhileConnecting extends Ws { constructor(url: string) { super(url); x.signedIn = false; } }
+      class SignOutWhileConnecting extends Ws { constructor(url: string | URL) { super(url); x.signedIn = false; } }
       const real = makeMailbox({ ordering: true, webSocket: SignOutWhileConnecting, waitMs: 600, graceMs: 100 });
       x.mailbox.put = (relays, wrap, ready) => real.put(relays.filter((u) => u === SHOP_INBOX[0]), wrap, ready);
       await x.orders.work();

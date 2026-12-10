@@ -13,7 +13,7 @@
 import type { NostrEvent } from 'nostr-tools/core';
 import { Bounded } from '../bounded';
 import { KIND, type Collection, type Market, type MerchantProfile, type Price, type Product, type ProductImage, type ShippingOption } from './model';
-import { countryCode } from './places';
+import { countryCode, wholeCountry } from './places';
 import { isTestListing } from './testing';
 
 const MAX_TEXT = 200;
@@ -229,7 +229,7 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
   const d = tagValue(ev, 'd');
   const price = parsePrice(ev.tags.find((t) => t[0] === 'price'));
   if (!d || !price) return null;
-  const countries = tagsNamed(ev, 'country').flatMap((t) => t.slice(1)).map((c) => clean(c, 60)).map((c) => (/^[A-Za-z]{2,3}$/.test(c) ? c.toUpperCase() : countryCode(c) || c.toUpperCase())).filter(Boolean);
+  const countries = tagsNamed(ev, 'country').flatMap((t) => t.slice(1)).map((c) => clean(c, 60)).map((c) => wholeCountry(c) || c.toUpperCase()).filter(Boolean);
   const duration = ev.tags.find((t) => t[0] === 'duration');
   const town = clean(tagValue(ev, 'pickup-city'), 60), at = clean(tagValue(ev, 'pickup-address'), 120) || clean(tagValue(ev, 'location'), 120);
   const unit: Record<string, string> = { H: 'hours', D: 'days', W: 'weeks', M: 'months', Y: 'years' };
@@ -244,6 +244,7 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
     duration: duration && duration[1] && duration[2] && unit[duration[3] ?? ''] ? `${clean(duration[1], 4)}–${clean(duration[2], 4)} ${unit[duration[3]!]}` : '',
     from: countryCode(tagValue(ev, 'pickup-country') ?? '') || originOf(tagValue(ev, 'conduit_shipping_table')),
     place: town || at,
+    pickupAt: at && town && !at.toLowerCase().includes(town.toLowerCase()) ? `${at}, ${town}` : at || town,
   };
 }
 

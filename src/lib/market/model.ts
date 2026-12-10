@@ -114,6 +114,8 @@ export interface ShippingOption {
   from?: string;
   /** For collection in person: the town or address, in the shop's words. */
   place?: string;
+  /** For collection in person: all it says of where, the address with its town ("Stall 4, Bristol"). */
+  pickupAt?: string;
 }
 
 export interface MerchantProfile {
