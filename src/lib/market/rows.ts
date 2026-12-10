@@ -51,11 +51,11 @@ export class Arranger {
   #first = new Map<string, number>();
   constructor(readonly seed: string, private readonly now = Date.now() / 1000) {}
 
-  /** Everything that could go in the row, in its order for this visit. */
+  /** Everything that could go in the row, in its order for this visit: what no other row shows yet comes first. */
   order(pool: readonly Product[], shape: Shape): Product[] {
     if (shape.order === 'given') return [...pool];
     if (shape.order === 'newest') return [...pool].sort((a, b) => b.createdAt - a.createdAt || (a.address < b.address ? -1 : 1));
-    return pool.map((p) => ({ p, at: -Math.log(chance(`${this.seed}\n${shape.id}\n${p.address}`)) / weight(p, this.now) })).sort((a, b) => a.at - b.at).map((x) => x.p);
+    return pool.map((p) => ({ p, again: this.#used.get(p.address) ?? 0, at: -Math.log(chance(`${this.seed}\n${shape.id}\n${p.address}`)) / weight(p, this.now) })).sort((a, b) => a.again - b.again || a.at - b.at).map((x) => x.p);
   }
 
   /**

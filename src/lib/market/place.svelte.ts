@@ -30,7 +30,7 @@ export class Place {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #reaching: { at: number; country: string; list: Promise<Listings> } | null = null;
 
-  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'>, private readonly store: PlaceStore, fallback: string) {
+  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached'>>, private readonly store: PlaceStore, fallback: string) {
     const saved = readPlace(store.load(), fallback);
     this.country = saved.country;
     this.filters = saved.filters;
@@ -79,7 +79,13 @@ export class Place {
   reach(p: Product): Reach { void this.tick; return this.#delivery.of(p); }
   label(p: Product): string { return label(this.reach(p), this.filters, this.country); }
   /** The listings that fit what was asked for. */
-  pick(products: readonly Product[]): { shown: Product[]; unsaid: number } { void this.tick; return this.#delivery.pick(products, this.filters); }
+  pick(products: readonly Product[]): { shown: Product[]; unsaid: number } {
+    void this.tick;
+    // Judged by the newest version we know, which is the one its card shows: a slow relay may send an old one.
+    const of = new Map(products.map((p) => { const now = this.catalog.cached?.(p.address); return [now && now.createdAt > p.createdAt ? now : p, p]; }));
+    const { shown, unsaid } = this.#delivery.pick([...of.keys()], this.filters);
+    return { shown: shown.map((p) => of.get(p)!), unsaid };
+  }
   /** What we know of their shipping options, to keep beside them. */
   optionsFor(products: readonly Product[]): ShippingOption[] { return this.#delivery.options(products); }
   fits(p: Product): boolean { return !this.on || this.pick([p]).shown.length > 0; }

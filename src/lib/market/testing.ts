@@ -45,6 +45,12 @@ const SAYS_SO = /\b(this is (just |only )?a test\b|(a|an automated|synthetic) te
 /** Nobody sells a real thing for this many sats (about a penny), but test listings often cost it. */
 const TOKEN_SATS = 21;
 
+/** Enough doubt to keep it off Home, which only shows a few of thousands. It stays in lists and search. */
+export const maybeTest = (title: string): boolean => {
+  const t = title.toLowerCase();
+  return !REAL_TEST.test(t) && (EDGE.test(t) || /\btest (items?|jobs?|pictures?|widgets?|seats?|listings?)\b/.test(t));
+};
+
 export function isTestListing(p: Tested): boolean {
   const title = p.title.toLowerCase();
   if (p.marked || p.tags.some((t) => MARKER_TAG.test(t))) return true;

@@ -7,11 +7,12 @@
   const open = () => (gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
   const delivery = $derived(app.place.label(product));
   const image = $derived(product.images[0]?.url ?? '');
+  let broken = $state('');
 </script>
 
 <button class="card" class:gone data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{name}p-{product.address}" onclick={open}>
   <div class="art">
-    {#if image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="ph">{product.title.slice(0, 1)}</span>{/if}
+    {#if image && broken !== image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => (broken = image)} />{:else}<span class="ph">{product.title.slice(0, 1)}</span>{/if}
     {#if gone}<span class="badge">No longer listed</span>{:else if !inStock(product)}<span class="badge">Sold out</span>{:else if product.visibility === 'pre-order'}<span class="badge">Pre-order</span>{/if}
     <!-- Over the picture, as it is often known only later: nothing moves when it comes. -->
     {#if delivery && !gone}<span class="badge where">{delivery}</span>{/if}

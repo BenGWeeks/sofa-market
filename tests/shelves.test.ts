@@ -51,6 +51,11 @@ describe('the shuffle', () => {
     expect(new Arranger('s').add([], copies, { id: 'x', perShop: 12, min: 1 })).toHaveLength(1);
   });
 
+  it('shows what no other row has before repeating anything', () => {
+    const a = new Arranger('s'), pool = many(24), one = a.add([], pool, { id: '1' }), two = a.add([], pool, { id: '2' });
+    expect(new Set([...one, ...two]).size).toBe(24);
+  });
+
   it('hides a row with too few, without using any of them up', () => {
     const a = new Arranger('s'), few = many(MIN_ROW - 1);
     for (let i = 0; i < 5; i++) expect(a.add([], few, { id: `r${i}` })).toEqual([]);
@@ -102,6 +107,8 @@ describe('which shelf', () => {
 
   it('wants a picture, stock and a price somebody meant', () => {
     expect(homeworthy(item(1), {})).toBe(true);
+    for (const t of ['SERVIZIO TEST', 'Laptop (test)', 'Escrow test job', 'Test shirt']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(false);
+    for (const t of ['Blood test', 'Water test kit', 'Testimony of Yvonne']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(true);
     for (const over of [{ images: [] }, { stock: 0 }, { sold: true }, { test: true }, { price: { amount: 0, currency: 'SATS' } }, { price: { amount: 12345, currency: 'USD' } }, { price: { amount: 999999, currency: 'EUR' } }, { price: { amount: 21, currency: 'BTC' } }] as Partial<Product>[]) expect(homeworthy(item(1, 1, over), {}), JSON.stringify(over)).toBe(false);
   });
 
@@ -174,6 +181,12 @@ describe('who delivers here', () => {
     expect(label(d.of(list[1]!), f(false, false), 'GB')).toBe('');
     d.move('DE');
     expect(d.of(list[0]!).to).toBe('no');
+  });
+
+  it('judges by the newest version known, as that is what the card shows', () => {
+    const old = item(1, 1, { format: 'digital', formatStated: true }), now = item(1, 1, { createdAt: old.createdAt + 5 });
+    const place = new Place({ shippingOptions: async () => [], allShipping: async () => [], byShops: async () => listed([]), cached: () => now }, { load: () => ({ filters: { to: true } }), save: () => {} }, 'GB');
+    expect(place.pick([old])).toEqual({ shown: [], unsaid: 1 });
   });
 
   it('remembers the choice, and reads it back warily', () => {

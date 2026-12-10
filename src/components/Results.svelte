@@ -18,7 +18,7 @@
   <ProductGrid products={live.shown} {autofocus} />
   {#if app.place.on && waiting}<Loading text="Looking for more…" />
   {:else if live.unsaid}<p class="muted">{live.unsaid} more don’t say where they deliver.</p>{/if}
-{:else if waiting}<Loading />
+{:else if waiting}<Loading text={app.place.on && live.products.length ? `Checking who delivers to ${countryName(app.place.country)}…` : undefined} />
 {:else if app.place.on && live.products.length}
   <p class="empty">Nothing here is known to {asked}.{live.unsaid ? ` ${live.unsaid} listing${live.unsaid === 1 ? ' doesn’t' : 's don’t'} say. To see those too, choose “Include shops that don’t say”.` : ''}</p>
 {:else}<p class="empty">{empty}</p>{/if}
