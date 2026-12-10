@@ -23,14 +23,17 @@ design. It is not affiliated with any marketplace.
   marketplace's website (Plebeian Market, Conduit Market or Shopstr), where you can buy it. If a
   listing doesn't show where it came from, the code is a standard `nostr:naddr…` link instead,
   which needs a phone app that shows Nostr listings, such as Amethyst. The listing is checked again
-  just before the code shows. A few listings have an id that can't be put in a link exactly; their
+  just before the code shows, and while it is open. If a marketplace's relay didn't answer, the code
+  says it couldn't be checked; if the shop takes the listing down, the code goes away. A few listings have an id that can't be put in a link exactly; their
   code points to that exact version of the listing (`nostr:nevent…`). The site addresses were
   checked against the live sites (`src/lib/market/phone.ts`).
 - **Fresh, and quick to show.** The first listings show as soon as one relay has sent its own, and
   shops' names are remembered on this TV, so they show at once and refresh quietly. Listings that are
   sold, expired, closed or deleted are marked or left out, and sizes and colours are one card, not
   many. If the relays don't answer, the app says so and offers "Try again". If only a marketplace's
-  own relay is missing, the list says it may be incomplete.
+  own relay is missing, the list says it may be incomplete. Listings from slower relays are added
+  after the ones on screen, which never move. A list says it is empty only once every relay has
+  answered or run out of time.
 - **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
@@ -50,10 +53,16 @@ of read as opening a shop, so a relay's operator can see that this TV asked.
 
 Developers try out their marketplaces on the same relays that real shops use: in December 2026 about
 half of the shops with live listings were somebody's automated tests. Home, Shops, Categories and
-Search leave those out, by one rule (`src/lib/market/testing.ts`): the listing is marked as a test
-("[TEST] …", "… (test)", a `["test", "true"]` tag), is called nothing but a test ("Test mug",
-"journey widget"), or says it is one. The word alone isn't enough, so a "Bitcoin test kit" still
-shows, and some tests get through. A shop's own page shows everything it has.
+Search leave those out, by one rule (`src/lib/market/testing.ts`). Hiding a real shop is worse than
+letting a test through, so a listing is hidden only if:
+
+- it carries a marker nobody puts on real goods ("[TEST] …", a `["test", "true"]` tag), or a name
+  only a program or a placeholder has ("Test Widget 1782990995463", "Test product"); or
+- its title starts or ends with "test" **and** there is a second sign, such as a `test` hashtag,
+  "do not buy", a price of a few sats, or a description that says it's a test listing.
+
+A word like "test", "demo" or "synthetic" alone never hides anything, so a "PCB test fixture kit"
+shows, and so do some tests. A shop's own page shows everything it has.
 
 ## Shop names
 
@@ -309,3 +318,17 @@ Gaps and next steps:
 12. **On-screen polish**: no UI test harness yet. Home, a product, a shop, search and Settings
     have been checked in headless Chromium at 1920x1080 against real listings, but not yet
     driven with the TV's remote.
+
+## Known issues
+
+Small, and not fixed yet:
+
+- A list and a product page can disagree for a while after a lookup found nothing, or once the app
+  has forgotten which version of a listing was the newest (it remembers 10,000).
+- A shop whose profile has no name isn't asked about again, so it keeps its stand-in name.
+- If a listing changes while its page is open, the old shipping or sizes can stay on screen. If
+  reading the sizes fails, there is no "Try again" for them.
+- The size limits on what relays send apply only after the relay library has read the whole message.
+  In a deletion that names more than 1,000 things, the rest are ignored.
+- With a custom relay list in which no address is usable, the "may be incomplete" notice never
+  settles.
