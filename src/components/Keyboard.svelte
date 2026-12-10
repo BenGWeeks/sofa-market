@@ -57,34 +57,34 @@
   {#each rows as row, r (r)}
     <div class="keys">
       {#each row as key, i (i)}
-        <button class="key" data-focusable data-key="{keyPrefix}-{r}-{i}" data-autofocus={r === 1 && i === 0 ? '' : undefined} onclick={() => type(key)}>{key}</button>
+        <button class="key fill" data-focusable data-key="{keyPrefix}-{r}-{i}" data-autofocus={r === 1 && i === 0 ? '' : undefined} onclick={() => type(key)}>{key}</button>
       {/each}
     </div>
   {/each}
   <div class="keys bottom">
-    <button class="key wide" data-focusable onclick={() => (shift = !shift)} disabled={page !== 'abc'} class:on={shift}>Shift</button>
-    <button class="key wide" data-focusable onclick={() => (page = page === 'abc' ? 'sym' : 'abc')}>{page === 'abc' ? '#+=' : 'abc'}</button>
-    <button class="key space" data-focusable onclick={() => type(' ')}>Space</button>
-    <button class="key wide" data-focusable onclick={del}>Delete</button>
-    <button class="key wide" data-focusable onclick={() => (value = '')}>Clear</button>
-    <button class="key go" data-focusable data-key="{keyPrefix}-submit" onclick={() => onsubmit(value)}>{submitLabel}</button>
+    <button class="key fill wide" data-focusable onclick={() => (shift = !shift)} disabled={page !== 'abc'} class:on={shift}>Shift</button>
+    <button class="key fill wide" data-focusable onclick={() => (page = page === 'abc' ? 'sym' : 'abc')}>{page === 'abc' ? '#+=' : 'abc'}</button>
+    <button class="key fill space" data-focusable onclick={() => type(' ')}>Space</button>
+    <button class="key fill wide" data-focusable onclick={del}>Delete</button>
+    <button class="key fill wide" data-focusable onclick={() => (value = '')}>Clear</button>
+    <button class="key fill go" data-focusable data-key="{keyPrefix}-submit" onclick={() => onsubmit(value)}>{submitLabel}</button>
   </div>
   <p class="small muted hint">A keyboard plugged into the TV works too, and so does paste.</p>
 </div>
 
 <style>
   .kb { display: grid; gap: 0.8rem; }
-  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--ink); border: 0.15rem solid var(--line); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
-  .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--accent); animation: blink 1s steps(1) infinite; }
+  .field { min-height: 5rem; padding: 1rem 1.6rem; border-radius: var(--radius); background: var(--ink); font-size: 2.2rem; overflow-wrap: anywhere; user-select: text; }
+  .caret { display: inline-block; width: 0.2rem; height: 2.4rem; margin-left: 0.2rem; vertical-align: -0.3rem; background: var(--fg); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .keys { display: flex; gap: 0.6rem; }
   .key { flex: 1; min-height: 4.4rem; border-radius: 0.8rem; background: var(--surface-2); font-size: 1.8rem; font-weight: 600; text-align: center; }
-  .key:focus { background: var(--accent); color: var(--accent-ink); transform: scale(1.08); }
+  .key:focus { transform: scale(1.03); }
   .key:disabled { opacity: 0.4; }
-  .key.on { box-shadow: inset 0 0 0 0.2rem var(--accent); }
+  .key.on { background: var(--fg); color: var(--bg); }
   .bottom .key { font-size: 1.5rem; }
   .wide { flex: 1.4; }
   .space { flex: 3; }
-  .go { flex: 2; background: var(--fg); color: var(--bg); }
+  .go { flex: 2; font-weight: 800; box-shadow: inset 0 0 0 0.16rem var(--fg); }
   .hint { margin-top: 0.4rem; }
 </style>

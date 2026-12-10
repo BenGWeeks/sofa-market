@@ -116,9 +116,12 @@ opening a shop, so a relay's operator can see that this TV asked.
 ## Brand
 
 Sofa Market is a KnowAll AI app, in KnowAll's colours: charcoal surfaces (`#0f1216`, panels
-`#1a2027` / `#232b34` / `#2d3641`), lime `#9dfe0a` for focus and actions with ink `#0d1013` text
-on it, and Mulish type, bundled from `@fontsource/mulish` (no font CDN). DRY RUN is amber and
-dashed so it is never mistaken for the brand colour. The app has its own mark (a market-stall
+`#1a2027` / `#232b34` / `#2d3641`), lime `#9dfe0a` with ink `#0d1013` text, and Mulish
+type, bundled from `@fontsource/mulish` (no font CDN). **Lime means "you are here":** it is used
+only for the focused item and the logo. A focused card has one 4px outline on its edge; a focused
+button, menu item or key is solid lime. There are no glows, rings or hairline borders, and surfaces
+are told apart by shade. The tokens and both focus rules are in `src/app.css`. DRY RUN is a plain
+amber label. The app has its own mark (a market-stall
 awning over a sofa). KnowAll appears only as the "by" credit, in the menu and in Settings.
 
 - `assets/brand/logo.svg`: the app logo, also the favicon. `logo-512.png` is the same at 512 px.

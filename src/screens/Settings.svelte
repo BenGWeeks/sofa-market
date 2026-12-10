@@ -4,7 +4,7 @@
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
   import logoUrl from '../../assets/brand/logo.svg';
-  import knowallUrl from '../../assets/brand/knowall-ai-lime.png';
+  import knowallUrl from '../../assets/brand/knowall-ai-light.png';
 
   // Saved addresses: placeholders until the phone unlocks one; unlocked copies live only in
   // this screen's memory and are wiped when it closes or the account changes.
@@ -108,7 +108,7 @@
 
   <div class="panel stack">
     <h2>Sending</h2>
-    <p>Mode: <strong class:live={app.mode === 'live'} class="mode">{app.mode === 'live' ? 'LIVE' : 'DRY RUN'}</strong></p>
+    <p>Mode: <strong class:live={app.mode === 'live'} class="mode-label">{app.mode === 'live' ? 'LIVE' : 'DRY RUN'}</strong></p>
     <p class="muted small">DRY RUN builds orders and notes and shows them, but signs and sends nothing and creates no invoices.</p>
     <div class="row"><button class="btn" class:danger={app.mode !== 'live'} data-focusable onclick={toggleLive}>{app.mode === 'live' ? 'Back to DRY RUN' : 'Switch to LIVE…'}</button></div>
   </div>
@@ -142,12 +142,10 @@
 </section>
 
 <style>
-  .mode { color: var(--dry); }
   .addr { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1.2rem 1.6rem; border-radius: var(--radius); background: var(--surface-2); }
   .what { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; align-items: baseline; }
-  .mode.live { color: var(--live); }
   .about { display: grid; grid-template-columns: auto 1fr auto; gap: 2.4rem; align-items: center; }
-  .app-logo { width: 9rem; height: 9rem; border-radius: 2rem; box-shadow: 0 0 2.4rem rgba(157, 254, 10, 0.25); }
-  .credit { display: grid; justify-items: center; gap: 0.6rem; padding-left: 2.4rem; border-left: 0.1rem solid var(--line); }
+  .app-logo { width: 9rem; height: 9rem; border-radius: 2rem; }
+  .credit { display: grid; justify-items: center; gap: 0.6rem; }
   .credit img { width: 11rem; height: auto; }
 </style>

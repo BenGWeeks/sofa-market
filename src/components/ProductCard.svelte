@@ -22,11 +22,11 @@
 <style>
   /* Every card is the same shape: a fixed 3:2 picture (cropped to fit, whatever its own shape)
      over a fixed-height text block, so rows line up and nothing is pushed out of view. */
-  .card { display: grid; grid-template-rows: auto 1fr; align-content: start; border-radius: calc(var(--radius) * 1.3); background: var(--surface); border: 0.1rem solid var(--line); overflow: hidden; width: 100%; min-width: 0; }
-  .card:focus { transform: scale(1.04); border-color: var(--accent); }
+  .card { display: grid; grid-template-rows: auto 1fr; align-content: start; border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; width: 100%; min-width: 0; }
+  .card:focus { transform: scale(1.03); }
   .art { position: relative; aspect-ratio: 3 / 2; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
   img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-  .ph { font-size: 5rem; font-weight: 900; color: var(--line); text-transform: uppercase; }
+  .ph { font-size: 5rem; font-weight: 900; color: var(--raised); text-transform: uppercase; }
   .badge { position: absolute; top: 1rem; left: 1rem; padding: 0.3rem 1rem; border-radius: 999rem; background: rgba(13, 16, 19, 0.82); font-size: var(--text-min); font-weight: 700; }
   .meta { display: grid; gap: 0.25rem; padding: 0.9rem 1.3rem 1.1rem; align-content: start; min-width: 0; }
   .title {

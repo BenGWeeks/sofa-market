@@ -39,7 +39,7 @@
       <div class="row">
         {#if market}<FavouriteButton {pubkey} {market} {name} {picture} />{/if}
         {#if !loading}<span class="chip">{products.length} listing{products.length === 1 ? '' : 's'}</span>{/if}
-        {#if products.length && market}<span class="chip">Orders: {app.marketLabel(market)}</span>{/if}
+        {#if products.length && market}<span class="chip">{market === 'conduit' ? 'Conduit Market' : 'Plebeian Market and others'}</span>{/if}
         {#if profile && !profile.lud16}<span class="chip">No lightning address: the shop invoices you</span>{/if}
       </div>
     </div>

@@ -57,8 +57,8 @@
 
 <style>
   .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2rem; }
-  .shop { position: relative; display: grid; justify-items: center; gap: 0.8rem; padding: 2rem 1.2rem; border-radius: calc(var(--radius) * 1.3); background: var(--surface); border: 0.1rem solid var(--line); text-align: center; }
-  .shop:focus { transform: scale(1.05); }
-  .heart { position: absolute; top: 1.1rem; right: 1.2rem; display: grid; color: var(--accent); font-size: 1.8rem; }
+  .shop { position: relative; display: grid; justify-items: center; gap: 0.8rem; padding: 2rem 1.2rem; border-radius: calc(var(--radius) * 1.3); background: var(--surface); text-align: center; }
+  .shop:focus { transform: scale(1.03); }
+  .heart { position: absolute; top: 1.1rem; right: 1.2rem; display: grid; color: var(--fg); font-size: 1.6rem; }
   .name { font-weight: 700; font-size: 1.7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 </style>

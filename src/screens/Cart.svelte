@@ -32,7 +32,7 @@
       {#each lines as l (l.address)}
         <div class="line">
           {#if l.image}<img src={l.image} alt="" referrerpolicy="no-referrer" />{:else}<span class="img"></span>{/if}
-          <button class="title" data-focusable data-key="cl-{l.address}" onclick={() => app.router.push({ name: 'product', address: l.address })}>{l.title}</button>
+          <button class="title fill" data-focusable data-key="cl-{l.address}" onclick={() => app.router.push({ name: 'product', address: l.address })}>{l.title}</button>
           <div class="qty">
             <button class="btn" data-focusable aria-label="One fewer" onclick={() => qty(l, -1)}>−</button>
             <span class="n">{l.quantity}</span>
@@ -58,5 +58,5 @@
   .qty .btn { min-width: 4.2rem; padding: 0.6rem; }
   .n { min-width: 3rem; text-align: center; font-size: 1.8rem; font-weight: 700; }
   .line .price { text-align: right; }
-  .foot { display: flex; justify-content: space-between; align-items: center; padding-top: 1rem; border-top: 0.1rem solid var(--line); }
+  .foot { display: flex; justify-content: space-between; align-items: center; }
 </style>

@@ -21,8 +21,7 @@
   h2 { font-size: 1.8rem; margin-top: 0.4rem; }
   /* Padding (and the matching negative margin) leaves room for the focus ring, which a scrolling strip would clip. */
   .strip { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 4 * 2rem) / 5); gap: 2rem; overflow-x: auto; scrollbar-width: none; padding: 1rem; margin: -1rem; }
-  .fav { display: flex; align-items: center; gap: 1rem; min-width: 0; padding: 0.9rem 1.1rem; border-radius: calc(var(--radius) * 1.3); background: var(--surface); border: 0.1rem solid var(--line); }
-  .fav:focus { border-color: var(--accent); }
+  .fav { display: flex; align-items: center; gap: 1rem; min-width: 0; padding: 0.9rem 1.1rem; border-radius: calc(var(--radius) * 1.3); background: var(--surface); }
   .name { flex: 1; min-width: 0; font-weight: 700; font-size: 1.5rem; line-height: 1.2; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
-  .heart { display: grid; color: var(--accent); font-size: 1.3rem; }
+  .heart { display: grid; color: var(--muted); font-size: 1.3rem; }
 </style>

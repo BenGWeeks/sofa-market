@@ -90,7 +90,7 @@
         {/if}
       </div>
       <div class="stack">
-        <span class="tag" class:live={record.mode === 'live'}>{record.mode === 'live' ? 'LIVE order' : 'DRY RUN: never sent'}</span>
+        <span class="mode-label" class:live={record.mode === 'live'}>{record.mode === 'live' ? 'LIVE order' : 'DRY RUN: never sent'}</span>
         {#each record.lines as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         <p>Total <span class="price">{record.totalSats.toLocaleString('en')} sats</span></p>
         <p>Status: <strong>{record.mode === 'dry-run' ? 'Not sent' : statusLabel(summary?.status ?? record.status ?? 'pending')}</strong></p>
@@ -111,10 +111,8 @@
 <style>
   .cols { display: grid; grid-template-columns: auto 1fr; gap: 4rem; align-items: start; }
   .pay { display: grid; gap: 1.2rem; justify-items: center; }
-  .placeholder { width: 36rem; height: 36rem; border: 0.3rem dashed var(--line); border-radius: calc(var(--radius) * 1.5); display: grid; place-content: center; gap: 1rem; padding: 3rem; text-align: center; color: var(--muted); }
+  .placeholder { width: 36rem; height: 36rem; background: var(--surface); border-radius: calc(var(--radius) * 1.5); display: grid; place-content: center; gap: 1rem; padding: 3rem; text-align: center; color: var(--muted); }
   .placeholder strong { font-size: 2.6rem; color: var(--dry); }
-  .placeholder.paid strong { color: var(--ok); }
+  .placeholder.paid strong { color: var(--fg); }
   .big { font-size: 2.4rem; }
-  .tag { justify-self: start; padding: 0.3rem 1rem; border-radius: 999rem; border: 0.12rem solid var(--dry); color: var(--dry); font-weight: 700; font-size: var(--text-min); }
-  .tag.live { border-color: var(--live); color: var(--live); }
 </style>

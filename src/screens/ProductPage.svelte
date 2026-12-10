@@ -121,8 +121,8 @@
   .thumbs { display: flex; gap: 1rem; overflow-x: auto; scrollbar-width: none; padding: 0.6rem; }
   .thumb { position: relative; flex: none; width: 9rem; height: 7rem; border-radius: var(--radius); overflow: hidden; opacity: 0.6; }
   .thumb.on { opacity: 1; }
-  .thumb.on::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 0.5rem; background: var(--accent); }
-  .thumb:focus { opacity: 1; transform: scale(1.06); }
+  .thumb.on::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 0.5rem; background: var(--fg); }
+  .thumb:focus { opacity: 1; transform: scale(1.03); }
   .thumb img { width: 100%; height: 100%; object-fit: cover; }
   .info { display: grid; gap: 1.8rem; align-content: start; min-width: 0; }
   .info h1 { font-size: 2.8rem; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

@@ -28,7 +28,7 @@
 
 <style>
   .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1.4rem; }
-  .cat { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.6rem 1.8rem; border-radius: var(--radius); background: var(--surface); border: 0.1rem solid var(--line); }
-  .cat:focus { background: var(--accent); color: var(--accent-ink); }
+  .cat { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.6rem 1.8rem; border-radius: var(--radius); background: var(--surface); }
+  .cat:focus { transform: scale(1.03); }
   .name { font-weight: 600; font-size: 1.7rem; text-transform: capitalize; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

@@ -187,7 +187,7 @@
 <section class="screen">
   <header class="row spread">
     <h1>Checkout · {profile?.name || 'Shop'}</h1>
-    <span class="mode" class:live={app.mode === 'live'}>{app.mode === 'live' ? 'LIVE: real order' : 'DRY RUN: nothing will be sent'}</span>
+    <span class="mode-label" class:live={app.mode === 'live'}>{app.mode === 'live' ? 'LIVE: real order' : 'DRY RUN: nothing will be sent'}</span>
   </header>
 
   {#if loading}<Loading />
@@ -281,13 +281,12 @@
 
 <style>
   .spread { justify-content: space-between; }
-  .mode { padding: 0.5rem 1.4rem; border-radius: 999rem; border: 0.15rem solid var(--dry); color: var(--dry); font-weight: 700; font-size: var(--text-min); }
-  .mode.live { background: var(--live); border-color: var(--live); color: #200; }
   .cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 3rem; align-items: start; }
-  .opt { display: flex; justify-content: space-between; padding: 1.3rem 1.8rem; border-radius: var(--radius); background: var(--surface); border: 0.15rem solid var(--line); }
-  .opt.on { border-color: var(--accent); }
+  .opt { display: flex; justify-content: space-between; padding: 1.3rem 1.8rem; border-radius: var(--radius); background: var(--surface); }
+  .opt.on { background: var(--raised); font-weight: 700; }
+  .opt.on > :first-child::before { content: '✓ '; }
   .fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; }
-  .field { display: grid; gap: 0.3rem; padding: 1.1rem 1.4rem; border-radius: var(--radius); background: var(--surface); border: 0.1rem solid var(--line); }
+  .field { display: grid; gap: 0.3rem; padding: 1.1rem 1.4rem; border-radius: var(--radius); background: var(--surface); }
   .val { font-size: 1.7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .total { font-size: 2rem; font-weight: 700; }
   .warn { color: var(--warn); }
