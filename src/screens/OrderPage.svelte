@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, canReceive, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, canClose, canReceive, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -192,6 +192,13 @@
       confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), ACCEPTED),
     });
   }
+  function closeHere() {
+    app.router.openDialog({
+      kind: 'confirm', title: 'Close this order on this TV?',
+      body: 'This only stops waiting here; it tells the shop nothing. Whatever the shop says later is still shown when you check, but no code to pay is shown for it again. Then you can order again.',
+      confirmLabel: 'Close it on this TV', cancelLabel: 'Keep waiting', onConfirm: () => act(() => app.orders.closeHere(orderId), 'Closed on this TV. You can order again.'),
+    });
+  }
   function write() {
     app.router.openDialog({
       kind: 'keyboard', title: 'Message the shop', submitLabel: 'Send',
@@ -248,6 +255,7 @@
           <!-- Never disabled: the highlight starts here, and must not slide on to a button that does something. -->
           {#if live}<button class="btn" data-focusable data-autofocus data-key="check" aria-busy={checking} onclick={() => check()}>{checking ? 'Checking…' : 'Check for an answer'}</button>{/if}
           {#if live && canReceive(record)}<button class="btn" data-focusable data-key="received" disabled={busy} onclick={() => act(() => app.orders.received(orderId), 'Marked as received. You can order again.')}>I’ve received it</button>{/if}
+          {#if live && canClose(record, now)}<button class="btn" data-focusable data-key="close-here" disabled={busy} onclick={closeHere}>Close this order on this TV</button>{/if}
           {#if canCancel(record, now)}<button class="btn" data-focusable data-key="cancel" disabled={busy} onclick={cancel}>Cancel order</button>{/if}
           <button class="btn" data-focusable data-key="buy-again" disabled={reordering || !record.lines.length} onclick={buyAgain}>{reordering ? 'Checking the shop…' : 'Buy again'}</button>
           <button class="btn" data-focusable onclick={() => app.router.tabTo({ name: 'orders' })}>All orders</button>

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { canCancel, hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -1752,6 +1752,31 @@ describe('one open order at a time', () => {
       expect((await second(w)).state).toBe('placed');
       expect(w.orders.openOrder(w.phone.pubkey)).toBe(OTHER);
     }
+  });
+
+  it('a paid order closed on this TV: nothing is sent, the TV can order again, and no later message reopens payment', async () => {
+    const w = await invoiced();
+    expect(await w.orders.closeHere(ORDER_ID)).toMatch(/can’t be cancelled/); // while it can be cancelled, that is the way
+    const { hash } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    expect(w.step).toBe('reported');
+    const sent = atShop(w), invoices = w.provider.invoices.length;
+    expect(await w.orders.closeHere(ORDER_ID)).toBe('');
+    expect([atShop(w), progress(w.record, w.now), w.orders.openOrder(w.phone.pubkey)]).toEqual([sent, 'Closed on this TV', '']);
+    // The shop asks again, at the agreed amount and at another, and writes: shown at the next check, and no more.
+    for (const sats of [TOTAL, TOTAL + 50]) {
+      w.now += 60;
+      await w.shopSays(request(w, { sats, pay: [['payment', 'lightning', makeInvoice({ sats, at: w.now })]] }));
+      await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, content: `Still there? ${sats}` }));
+      expect(await w.orders.check()).toBe('');
+      expect(w.orders.conversation(ORDER_ID)).toContainEqual(expect.objectContaining({ type: 'message', note: `Still there? ${sats}` }));
+      expect([w.step, w.due, await w.show(), w.provider.invoices.length, w.record.attempts.length]).toEqual(['closed', null, '', invoices, 1]);
+      expect(canCancel(w.record, w.now)).toBe(false);
+      await w.orders.retry(ORDER_ID).catch(() => {});
+      await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed').catch(() => {});
+      expect([await w.show(), w.provider.invoices.length, w.record.attempts.length]).toEqual(['', invoices, 1]);
+    }
+    expect((await second(w)).state).toBe('placed');
   });
 
   it('two placed at once with different shops: only the first goes', async () => {

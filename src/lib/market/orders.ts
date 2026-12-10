@@ -31,7 +31,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, canReceive, hasWork, isOpen, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canClose, canReceive, hasWork, isOpen, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -694,6 +694,15 @@ export class Orders {
     return this.locked(orderId, async () => {
       if (!canReceive(this.own(orderId))) return 'Only an open order the shop has sent can be marked as received.';
       this.update(orderId, { receivedAt: Math.floor(this.now()) });
+      return '';
+    });
+  }
+
+  /** "Close this order on this TV": it only stops waiting here, and tells the shop nothing. No code is ever shown for it again. */
+  closeHere(orderId: string): Promise<string> {
+    return this.locked(orderId, async () => {
+      if (!canClose(this.own(orderId), this.now())) return 'Only an open order that can’t be cancelled any more, such as a paid one, can be closed here.';
+      this.update(orderId, { closedAt: Math.floor(this.now()) });
       return '';
     });
   }

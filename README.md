@@ -297,7 +297,10 @@ what was agreed, shows no more invoices for that order, and can ask the shop to 
 **One open order at a time.** An order is open from placing until it is cancelled, the shop says it is completed,
 or you say "I've received it" (there once the shop says it has sent it; your word, kept on this TV, sent nowhere).
 While one is open, checkout says "Finish your current order first" and offers to open it, and the order code refuses
-another, also one placed at the same moment with another shop. Practice orders aren't held back.
+another, also one placed at the same moment with another shop. Practice orders aren't held back. An open order that
+can't be cancelled any more, such as a paid one, can be closed with "Close this order on this TV", after a
+confirmation: it only stops waiting here and tells the shop nothing. It then shows "Closed on this TV". What the
+shop says later is still shown at the next check, but a closed order never gets an invoice or a code to pay again.
 
 **One invoice at a time.** Once an invoice exists for an order, no other is shown for it until the first is done
 with: proven paid, or you say it wasn't, which is only possible after the invoice itself has run out. Time
@@ -339,8 +342,6 @@ TV can't save it, no code shows until it can.
 
 **Known issues:**
 - Don't change your inbox relays while an order is open; the TV uses the list it read when you pressed Show code.
-- An order that is paid but that the shop never marks as sent or completed stays open, and can't be cancelled from
-  here once paid: no other order can be placed from this TV until the shop answers.
 - A cancellation the shop sends seconds before the code shows, or while it shows, can still reach your relays too
   late for this TV to hear it before you scan.
 - If the TV can't save a newer inbox list and is then restarted, an older list from a relay that hasn't heard of the

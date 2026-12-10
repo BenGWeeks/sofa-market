@@ -12,6 +12,7 @@ import type { OrderRecord } from '../src/lib/market/history';
 import type { Screen } from '../src/lib/nav/router.svelte';
 import { fakeSigner, MERCHANT, MERCHANT_SK, signed, type FakeSigner } from './helpers/fakes';
 import { makeInvoice } from './helpers/invoice';
+import { checkInvoice } from '../src/lib/pay/bolt11';
 import { FakeSocket, liveSockets, setRelays, type FakeRelay } from './helpers/relays';
 import { paymentRequest, shopOpens, statusUpdate, wrapFrom } from './helpers/shop';
 
@@ -378,6 +379,27 @@ describe('one open order at a time', () => {
     app.router.push({ name: 'checkout', merchant: MERCHANT });
     await until(() => expect(button('f-email')).toBeTruthy());
     expect(page()).not.toMatch(/Finish your current order first/);
+  });
+});
+
+describe('a paid order closed on this TV', () => {
+  it('asks first, says it tells the shop nothing, sends nothing, and then shows it closed', async () => {
+    const invoice = makeInvoice({ sats: TOTAL, at: NOW - 500 }), i = checkInvoice(invoice, { sats: TOTAL, now: NOW - 400 });
+    const reported = order({ attempts: [{ hash: i.paymentHash, invoice, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 500, payee: i.payee, saidPaidAt: NOW - 300 }], answered: true });
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reported));
+    await until(() => expect(button('close-here')).toBeTruthy());
+    expect(button('cancel')).toBeUndefined();
+    const sent = relays['shop-inbox.example']!.events.length;
+    await press('close-here');
+    const asked = dialog();
+    if (asked?.kind !== 'confirm') throw new Error('no confirmation');
+    expect(asked.body).toMatch(/only stops waiting here; it tells the shop nothing/);
+    expect(app.history.get(ORDER_ID)!.closedAt).toBeUndefined(); // not before the yes
+    await app.router.closeDialog();
+    await asked.onConfirm();
+    await settle();
+    await until(() => expect(page()).toMatch(/Closed on this TV/));
+    expect([relays['shop-inbox.example']!.events.length, button('close-here'), button('show'), app.openOrder()]).toEqual([sent, undefined, undefined, '']);
   });
 });
 
