@@ -54,9 +54,19 @@ export interface OwnInbox {
    * for as long as its connection lasts.
    */
   read(relays: string[], filters: Filter[], login: SignLogin): Promise<Answers>;
+  /** Listen on every relay, over the same connections, for what comes in until `close`. */
+  listen(relays: string[], filters: Filter[], login: SignLogin): Promise<Ear>;
   /** Not needed for now: closes the connections, once nothing is being read. The next read opens new ones. */
   rest(): void;
   /** For good, and at once: somebody signed out. */
+  close(): void;
+}
+
+export interface Ear {
+  /** The ids of what the relays sent since they started listening. */
+  heard(): string[];
+  /** A relay didn't start listening, or stopped: something may have come in unheard. */
+  broken(): boolean;
   close(): void;
 }
 
@@ -162,10 +172,10 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
       /** The relays that have answered before: the connection, if it is still there, and whether that took a login. */
       const lines = new Map<string, { relay: Relay | null }>();
       const open = new Set<Relay>();
-      let reading = 0, resting = true, closed = false;
+      let reading = 0, listening = 0, resting = true, closed = false;
       const hangUp = (relay: Relay) => { open.delete(relay); relay.close(); };
       const tidy = () => {
-        if (!closed && (reading || !resting)) return;
+        if (!closed && (reading || listening || !resting)) return;
         for (const relay of [...open]) hangUp(relay);
         for (const line of lines.values()) line.relay = null;
       };
@@ -197,6 +207,50 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
               } catch (e) { hangUp(relay); throw e; }
             });
           } finally { reading--; tidy(); }
+        },
+        async listen(relays, filters, login) {
+          const heard = new Set<string>(), subs: { close(): void }[] = [];
+          let broken = false, over = false;
+          listening++;
+          resting = false;
+          const one = async (url: string) => {
+            let relay = lines.get(url)?.relay;
+            if (!relay?.connected) {
+              relay = await connect(url);
+              open.add(relay);
+              lines.set(url, { relay });
+            }
+            for (let again = true; ; again = false) {
+              const r = await new Promise<{ done: boolean; reason: string }>((resolve) => {
+                let started = false;
+                const timer = setTimeout(() => resolve({ done: false, reason: 'no answer in time' }), waitMs);
+                subs.push(relay.subscribe(filters, {
+                  // What a relay holds already is for the reading: only what comes after that counts here.
+                  onevent: (e) => { if (started) heard.add(e.id); },
+                  oneose: () => { started = true; clearTimeout(timer); resolve({ done: true, reason: '' }); },
+                  // Stopped after it had started: from then on nothing more is heard.
+                  onclose: (reason) => { clearTimeout(timer); if (started && !over) broken = true; resolve({ done: false, reason }); },
+                  eoseTimeout: waitMs + 60_000,
+                }));
+              });
+              if (r.done) return;
+              if (!again || closed || !LOGIN_FIRST.test(r.reason)) throw new Error(r.reason);
+              await relay.auth(login);
+            }
+          };
+          const started = await Promise.allSettled(relays.map(one));
+          if (started.some((s) => s.status === 'rejected')) broken = true;
+          return {
+            heard: () => [...heard],
+            broken: () => broken,
+            close() {
+              if (over) return;
+              over = true;
+              for (const s of subs) s.close();
+              listening--;
+              tidy();
+            },
+          };
         },
         rest() { resting = true; tidy(); },
         close() { closed = true; tidy(); },

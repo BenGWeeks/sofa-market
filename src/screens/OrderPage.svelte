@@ -43,7 +43,8 @@
   /** This TV can fetch an invoice itself; otherwise the shop has to send a new request. */
   const canRetry = $derived(!!record && (request ? !!request.lightning && !looksLikeInvoice(request.lightning) && (request.expiresAt ?? Infinity) > now : record.pays === 'lightning-address'));
   const shipping = $derived(messages.filter((m): m is MessageOf<'shipping'> => m.type === 'shipping').at(-1));
-  const said = $derived(messages.filter((m) => m.note).at(-1)?.note ?? '');
+  // A note that has run out goes with the clock, not only with the next reading.
+  const said = $derived(messages.filter((m) => m.note && (m.expiresAt === null || m.expiresAt > now)).at(-1)?.note ?? '');
   /** Every invoice a proof could still turn up for, also those said not to be paid. */
   const unproven = $derived(record && live ? record.attempts.filter((a) => !a.provenAt && !untold(record, a.hash)) : []);
   const clock = (s: number) => new Date(s * 1000).toLocaleString('en-GB', s - now > 12 * 3600 ? { dateStyle: 'medium', timeStyle: 'short' } : { timeStyle: 'short' });

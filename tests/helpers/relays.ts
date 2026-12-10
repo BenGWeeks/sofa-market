@@ -13,14 +13,19 @@ let relays: Record<string, FakeRelay> = {};
  */
 export const setRelays = (r: Record<string, FakeRelay>): void => { relays = r; };
 
+/** How many fake sockets are connected now, by host. */
+export const liveSockets = new Map<string, number>();
+
 export const FakeSocket = class {
   static OPEN = 1;
+  #host: string;
   readyState = 0;
   onopen?: () => void; onclose?: (e: unknown) => void; onerror?: (e: unknown) => void; onmessage?: (e: { data: string }) => void;
   #relay: FakeRelay;
   constructor(url: string) {
-    this.#relay = relays[new URL(url).hostname] ?? { events: [], after: 1 };
-    setTimeout(() => { if (this.#relay.after === 'down') { this.readyState = 3; this.onerror?.({}); this.onclose?.({}); } else { this.readyState = 1; this.onopen?.(); } }, 0);
+    this.#host = new URL(url).hostname;
+    this.#relay = relays[this.#host] ?? { events: [], after: 1 };
+    setTimeout(() => { if (this.#relay.after === 'down') { this.readyState = 3; this.onerror?.({}); this.onclose?.({}); } else { this.readyState = 1; liveSockets.set(this.#host, (liveSockets.get(this.#host) ?? 0) + 1); this.onopen?.(); } }, 0);
   }
   send(text: string) {
     const message = JSON.parse(text) as [string, NostrEvent];
@@ -40,5 +45,5 @@ export const FakeSocket = class {
       this.onmessage?.({ data: JSON.stringify(['EOSE', id]) });
     }, wait);
   }
-  close() { this.readyState = 3; this.onclose?.({}); }
+  close() { if (this.readyState === 1) liveSockets.set(this.#host, liveSockets.get(this.#host)! - 1); this.readyState = 3; this.onclose?.({}); }
 } as unknown as typeof WebSocket;

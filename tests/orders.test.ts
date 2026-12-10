@@ -1874,13 +1874,33 @@ describe('a code to pay shows only right after the shop’s latest word has been
     };
   };
 
-  it('a cancellation that comes in while the phone opens the rest: the relays are asked again first, and there is no code', async () => {
+  it('anything that comes in during the reveal means no code: the inbox is listened to throughout', async () => {
     const w = await invoiced();
     w.now += 5;
     await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now, content: 'Thanks!' }));
     slowPhone(w, 2, () => w.shopSays(says(w, 'cancelled')));
+    expect(await w.show()).toMatch(/Try again/);
     expect(await w.show()).toBe('');
     expect(w.step).toBe('cancelled');
+    // Also once everything has been read, while the provider is asked last of all.
+    const x = await invoiced(), push = x.requests.push.bind(x.requests);
+    let once = true;
+    x.requests.push = (...urls: string[]) => { if (once && urls.some((u) => u.includes('/verify/'))) { once = false; void x.shopSays(says(x, 'cancelled')); } return push(...urls); };
+    expect(await x.show()).toMatch(/Try again/);
+    expect(x.ears).toBe(0);
+    // A listener that stops is no listener.
+    const y = await invoiced();
+    y.requests.push = (...urls: string[]) => { if (urls.some((u) => u.includes('/verify/'))) y.relay(MY_INBOX).down = true; return push(...urls); };
+    expect(await y.show()).toMatch(/Try again/);
+  });
+
+  it('the buyer’s own copies, sent during the reveal, are no news', async () => {
+    const w = new World();
+    w.publish(READ, profile([['payment_preference', 'lud16']]));
+    await w.place();
+    w.now += 60;
+    await w.shopSays(says(w, 'pending'));
+    expect(await w.show()).toBe('code'); // fetched the invoice, and told the shop and itself
   });
 
   it('the 90 seconds count from the start of the reading: a slow phone leaves less, and too little is "Try again"', async () => {
@@ -1896,15 +1916,46 @@ describe('a code to pay shows only right after the shop’s latest word has been
     expect(await w.show()).toMatch(/Try again/);
   });
 
+  const shortCancel = (w: World, seconds: number) => { const c = says(w, 'cancelled'); return { ...c, tags: [...c.tags, ['expiration', String(w.now + seconds)]] }; };
+
   it('a cancellation still good when it was opened stays one, though it runs out before it is taken in', async () => {
     const w = await invoiced();
     w.now += 5;
-    const cancel = says(w, 'cancelled');
-    await w.shopSays({ ...cancel, tags: [...cancel.tags, ['expiration', String(w.now + 20)]] });
-    await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now - 1 }));
-    slowPhone(w, 15);
-    expect(await w.show()).toBe('');
+    await w.shopSays(shortCancel(w, 20));
+    const { signEvent } = w.phone, waiting: (() => void)[] = [];
+    w.phone.signEvent = async (t) => { await new Promise<void>((r) => waiting.push(r)); return signEvent(t); };
+    const busy = w.orders.say(ORDER_ID, 'Is it blue?');
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    const reading = w.orders.check(ORDER_ID);
+    await new Promise((r) => setTimeout(r, 50));
+    w.now += 30; // it runs out while the order is busy
+    w.phone.signEvent = signEvent;
+    waiting.forEach((go) => go());
+    await busy;
+    await reading;
     expect(w.step).toBe('cancelled');
+  });
+
+  it('a message that had run out by the time the phone had opened it counts for nothing', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(shortCancel(w, 15));
+    slowPhone(w, 10); // a wrap and its seal: 20 seconds
+    expect(await w.show()).toBe('code');
+    expect(w.step).toBe('pay');
+    expect(await typesSent(w)).not.toContain('14');
+  });
+
+  it('what another order hears during the reveal is noted down on it, though its invoice waits', async () => {
+    const w = await invoiced(), other = '7c1f2f0e-0000-4000-8000-000000000002';
+    w.cartLines = w.linesFor(listing());
+    await w.place(w.form({ orderId: other }));
+    w.now += 60;
+    await w.shopSays(statusUpdate({ order: other, to: w.phone.pubkey, at: w.now, status: 'cancelled' }));
+    expect(await w.show()).toBe('code');
+    await vi.waitFor(() => expect(w.history.get(other)!.cancelled).toBe('shop'));
+    w.restart();
+    expect(w.history.get(other)!.cancelled).toBe('shop');
   });
 
   it('another order’s trouble doesn’t hold up this one’s code', async () => {
@@ -2115,8 +2166,7 @@ describe('a code to pay shows only right after the shop’s latest word has been
       w.relay(MY_INBOX).asked = [];
       expect(await w.show()).toBe('');
       expect(w.step).toBe(news);
-      // The reading, then the relay alone is asked whether anything else has come in.
-      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }, { since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }]);
+      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.record.createdAt - WRAP_BACKDATE_S) }]);
     }
   });
 

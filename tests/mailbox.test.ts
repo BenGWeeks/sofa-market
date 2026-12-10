@@ -181,6 +181,34 @@ describe('your own inbox, read again and again', () => {
     expect([...a.logins, ...b.logins]).toEqual([]);
   });
 
+  it('listens over the same connection for what comes in, until closed; a hang-up is noticed', async () => {
+    const a = await net.relay(A, { loginToRead: true }), inbox = box().ownInbox(), live = [{ kinds: [1059], '#p': [buyer.pubkey], limit: 0 }];
+    a.events.push(mail('already there'));
+    const ear = await inbox.listen([A], live, login);
+    await inbox.read([A], filter, login);
+    expect([a.logins.length, a.open]).toEqual([1, 1]);
+    const news = mail('new');
+    await box().put([A], news);
+    await expect.poll(() => ear.heard()).toEqual([news.id]);
+    expect(ear.broken()).toBe(false);
+    a.hangUp();
+    await expect.poll(() => ear.broken()).toBe(true);
+    ear.close();
+    inbox.rest();
+    await closes(a);
+  });
+
+  it('a listener keeps the connection open while it listens, and closing it lets it go', async () => {
+    const a = await net.relay(A), inbox = box().ownInbox();
+    const ear = await inbox.listen([A], [{ kinds: [1059], '#p': [buyer.pubkey], limit: 0 }], login);
+    inbox.rest();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(a.open).toBe(1);
+    ear.close();
+    await closes(a);
+    expect((await inbox.listen([B], [{ kinds: [1059] }], login)).broken()).toBe(true); // nobody there
+  });
+
   it('a connection that has gone quiet is given up, and replaced', async () => {
     const a = await net.relay(A, { loginToRead: true }), inbox = box({ waitMs: 200 }).ownInbox();
     await inbox.read([A], filter, login);

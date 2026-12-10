@@ -13,7 +13,7 @@ import type { OrderDraft, Delivery } from '../../src/lib/market/order';
 import { Orders, type OrderDeps, type OrderForm, type PlaceResult } from '../../src/lib/market/orders';
 import { parseProduct } from '../../src/lib/market/parse';
 import { Catalog } from '../../src/lib/market/catalog';
-import type { Answers, Mailbox, SignLogin } from '../../src/lib/nostr/mailbox';
+import type { Answers, Ear, Mailbox, SignLogin } from '../../src/lib/nostr/mailbox';
 import { makeQuery } from '../../src/lib/nostr/query';
 import { SafetyError } from '../../src/lib/nostr/giftwrap';
 import { MERCHANT, MERCHANT_SK, delivery, fakeSigner, signed, type FakeSigner } from './fakes';
@@ -83,6 +83,27 @@ export class World {
 
   /** Connections to the buyer's own inbox: how many are open, and a way to cut them all. */
   lines = new Set<string>();
+  /** Listeners on the buyer's own inbox that are still open. */
+  ears = 0;
+  private async listen(relays: string[], filters: Filter[], login: SignLogin): Promise<Ear> {
+    const matching = (url: string) => (this.relays.get(url)?.events ?? []).filter((e) => filters.some((f) => matchFilter(f, e))).map((e) => e.id);
+    const before = new Set(relays.flatMap(matching));
+    let broken = false, over = false;
+    for (const url of relays) {
+      const r = this.relays.get(url);
+      if (!r || r.down) { broken = true; continue; }
+      if (r.wantsLogin && !this.lines.has(url)) {
+        try { await login({ kind: 22242, created_at: this.now, content: '', tags: [['relay', url], ['challenge', 'x']] }); } catch { broken = true; continue; }
+      }
+      this.lines.add(url);
+    }
+    this.ears++;
+    return {
+      heard: () => relays.flatMap(matching).filter((id) => !before.has(id)),
+      broken: () => broken || relays.some((u) => this.relays.get(u)?.down),
+      close: () => { if (!over) { over = true; this.ears--; } },
+    };
+  }
   private async ask(relays: string[], filters: Filter[], login?: SignLogin | null, lines?: Set<string>): Promise<Answers> {
       let cut = false;
       const events = new Map<string, NostrEvent>(), answered: string[] = [], failed: { url: string; reason: string }[] = [];
@@ -106,6 +127,7 @@ export class World {
     ask: (relays, filters) => this.ask(relays, filters),
     ownInbox: () => ({
       read: (relays, filters, login) => this.ask(relays, filters, login, this.lines),
+      listen: (relays, filters, login) => this.listen(relays, filters, login),
       rest: () => this.lines.clear(),
       close: () => this.lines.clear(),
     }),

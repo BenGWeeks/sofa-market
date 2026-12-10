@@ -307,17 +307,18 @@ to be done with before the new one shows.
 
 **Read, then show, then hide.** There is no code on the order's page until you press "Show code to pay". That
 reads your whole inbox and takes in everything the shop said, while nothing else can change the order. Only if
-the order still waits for that payment then is the code shown. Just before, the relays alone are asked whether
-anything has come in since (the phone isn't needed for that); if so, that is read too, and if the time is gone the
-screen says "Try again". If the invoice has a provider that can be asked, it is asked as well. The 90 seconds count
+the order still waits for that payment then is the code shown. From the moment you press, every relay of your
+inbox is listened to (the phone isn't needed for that): if anything comes in before the code would show, other than
+this TV's own copies, there is no code and the screen says "Try again". If the invoice has a provider that can be
+asked, it is asked last, just before the code shows. Leaving the page stops all of this. The 90 seconds count
 from the start of the reading, so a slow phone leaves less, on a timer that setting the TV's clock can't move; the
 code also goes when the invoice runs out, if that is sooner. The seconds count down, then the code hides and the
 button comes back. "Check for an answer" hides it at once, whatever it finds. Nothing is read by itself while it is
-showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back. That, and a
-cancellation that reaches the relays in the moment between the last question and the code appearing, is the race
-that is left. A cancellation, or a newer payment request, that was still good when it was opened counts, even if it
-runs out before it is taken in; one that had already run out when it was first seen counts for nothing. Messages
-that have run out aren't shown in the conversation.
+showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back. A cancellation,
+or a newer payment request, that was still good when the phone had opened it counts, even if it runs out before it
+is taken in; one that had already run out by then counts for nothing. Messages that have run out leave the
+screen when they do. What the reveal reads about your other orders is noted down on them as well; only their
+invoices wait for the next check.
 Reading completely means a full answer from **every** relay on your list, with no message left unopened. An invoice
 is also only fetched after such a reading. A cancellation counts even when the rest couldn't be read. The screen
 says which relay didn't answer. Watching for the payment (asking the provider, entering a proof) goes on as
@@ -329,9 +330,15 @@ it: an older one that a relay still has, or none at all, changes nothing. Of two
 the lower id counts. A newer list is saved as soon as it is seen, also one naming a relay this TV can't read. If the
 TV can't save it, no code shows until it can.
 
-**Known issues:** a relay that returns exactly one message on the last page, when that page's second holds more,
-isn't noticed as cut short. And an older invoice that isn't done with yet holds up the newer one until it runs out
-and you say whether you paid it, even if its code was never shown.
+**Known issues:**
+- A cancellation the shop sends seconds before the code shows, or while it shows, can still reach your relays too
+  late for this TV to hear it before you scan.
+- If the TV can't save a newer inbox list and is then restarted, an older list from a relay that hasn't heard of the
+  newer one counts again.
+- A relay that returns exactly one message on the last page, when that page's second holds more, isn't noticed as
+  cut short.
+- An older invoice that isn't done with yet holds up the newer one until it runs out and you say whether you paid it,
+  even if its code was never shown.
 
 **Known limit:** anybody who knows your public key can put a message in your inbox that your phone can't open. It
 might be a cancellation, so no code shows for as long as it is there. The screen says that your phone wouldn't open

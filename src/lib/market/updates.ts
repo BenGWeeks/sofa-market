@@ -9,7 +9,7 @@
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { expiryOf, GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
-import { MAX_EVENTS, type Mailbox, type OwnInbox } from '../nostr/mailbox';
+import { MAX_EVENTS, type Ear, type Mailbox, type OwnInbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { fromShop, parseMessage, type OrderMessage } from './gamma';
 
@@ -71,22 +71,27 @@ export class ReplyReader {
   }
   private isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
 
-  /** `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed. */
-  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; now: number }): Promise<ReadResult> {
+  /**
+   * `shops`: the shops the buyer has orders with. `since`: when the oldest of those was placed.
+   * `clock`: now, asked as each message has been opened. `stop`: open nothing more.
+   */
+  async read(o: { relays: string[]; signer: RemoteSigner; shops: ReadonlySet<string>; since: number; clock: () => number; stop?: () => boolean }): Promise<ReadResult> {
     const answers = await this.wraps(o);
     // What was refused before goes last, so it can't keep the rest from being read.
     const waiting = answers.events.filter(this.isNew).sort((a, b) => Number(this.refused.has(a.id)) - Number(this.refused.has(b.id)) || b.created_at - a.created_at);
     let phoneSilent = false, phoneRefused = false, done = 0;
     for (const wrap of waiting.slice(0, MAX_OPENED)) {
+      if (o.stop?.()) break;
       try {
-        const seal = await openWrap(wrap, o.signer, o.now);
+        const seal = await openWrap(wrap, o.signer, o.clock());
         if (!o.shops.has(seal.pubkey)) this.skip.add(wrap.id);
         else {
           const message = parseMessage(await openSeal(seal, o.signer));
           // The envelope's own expiry counts for as long as we remember what was in it.
           const until = Math.min(expiryOf(wrap) ?? Infinity, message?.expiresAt ?? Infinity);
           this.opened.set(wrap.id, message?.to === this.buyer ? { ...message, expiresAt: Number.isFinite(until) ? until : null } : null);
-          this.seen.set(wrap.id, o.now);
+          // Whether it had run out is judged now that it is open, not when the reading began.
+          this.seen.set(wrap.id, o.clock());
         }
         this.refused.delete(wrap.id);
         done++;
@@ -103,14 +108,12 @@ export class ReplyReader {
     return { missing: o.relays.filter((u) => !answers.answered.includes(u)), phoneSilent, phoneRefused, left: waiting.length - done, cut: answers.cut };
   }
 
-  /**
-   * Is there anything in the inbox that hasn't been opened yet, or a relay that didn't answer to the end?
-   * Only the relays are asked: the phone opens nothing for this.
-   */
-  async unseen(o: { relays: string[]; signer: RemoteSigner; since: number }): Promise<boolean> {
-    const answers = await this.wraps(o);
-    return answers.cut || o.relays.some((u) => !answers.answered.includes(u)) || answers.events.some(this.isNew);
+  /** Listen for what comes in from now on. Only the relays are asked: the phone opens nothing for this. */
+  listen(o: { relays: string[]; signer: RemoteSigner }): Promise<Ear> {
+    return this.inbox.listen(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], limit: 0 }], (t) => o.signer.signEvent(t));
   }
+  /** Which of these wraps haven't been opened. */
+  unopened(ids: string[]): string[] { return ids.filter((id) => !this.opened.has(id) && !this.skip.has(id)); }
 
   /** Make room, once what was read has been noted down on the orders. Nothing about those in `unnoted` is dropped. */
   tidy(unnoted: ReadonlySet<string>): void {

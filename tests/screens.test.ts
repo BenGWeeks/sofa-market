@@ -12,7 +12,7 @@ import type { OrderRecord } from '../src/lib/market/history';
 import type { Screen } from '../src/lib/nav/router.svelte';
 import { fakeSigner, MERCHANT, MERCHANT_SK, signed, type FakeSigner } from './helpers/fakes';
 import { makeInvoice } from './helpers/invoice';
-import { FakeSocket, setRelays, type FakeRelay } from './helpers/relays';
+import { FakeSocket, liveSockets, setRelays, type FakeRelay } from './helpers/relays';
 import { paymentRequest, shopOpens, statusUpdate, wrapFrom } from './helpers/shop';
 
 vi.mock('../src/lib/ordering', async (original) => ({ ...(await original<object>()), ORDERING: true }));
@@ -162,6 +162,30 @@ describe('a code to pay, on screen', () => {
     expect(page()).toMatch(/The code hides in [78]\d seconds/);
     await pass(80_000);
     expect(code()).toBeNull();
+  });
+
+  it('leaving the page during the reveal stops it: the phone opens nothing more, and the connections close', async () => {
+    await ready();
+    for (let i = 0; i < 4; i++) await shopSays('my-inbox.example', statusUpdate({ order: ORDER_ID, to: phone.pubkey, at: at() + i, status: 'pending', content: `note ${i}` }));
+    const { nip44Decrypt } = phone;
+    let opened = 0;
+    phone.nip44Decrypt = async (peer, text) => { opened++; await new Promise((r) => setTimeout(r, 1500)); return nip44Decrypt(peer, text); };
+    await press('show');
+    await until(() => expect(opened).toBeGreaterThan(0));
+    app.router.back();
+    const then = opened;
+    await pass(30_000);
+    expect(opened).toBeLessThanOrEqual(then + 1); // the one under way, at most
+    expect([liveSockets.get('my-inbox.example'), liveSockets.get('my-second.example')]).toEqual([0, 0]);
+  });
+
+  it('a note from the shop that runs out goes from the screen by itself', async () => {
+    const note = paymentRequest({ order: ORDER_ID, to: phone.pubkey, at: at(), sats: TOTAL, content: 'Pay within the minute', expiration: at() + 60, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: at() })]] });
+    await shopSays('my-inbox.example', note);
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(order()));
+    await until(() => expect(page()).toMatch(/Shop says: “Pay within the minute”/));
+    await pass(61_000);
+    expect(page()).not.toMatch(/Pay within the minute/);
   });
 
   it('no code while one of the two inbox relays doesn’t answer, and it says which', async () => {
