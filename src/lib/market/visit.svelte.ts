@@ -206,14 +206,21 @@ export class Visit {
   /** Rates, names and the like came in. */
   changed(): void { this.#soon(); }
 
-  /** A row worked out elsewhere (suggestions): it goes in the next free place, once it has enough. */
+  /**
+   * A row worked out elsewhere (suggestions): it fills its own place, and nothing else changes. The
+   * other rows are brought up to date on their own schedule, so when that is can't tell whether
+   * suggestions were worked out, or when.
+   */
   offer(row: { id: string; label: string; products: readonly Product[] }): void {
     if (this.has(row.id) || !row.products.length) return;
     const is = new Map(row.products.map((p, i) => [p.address, i]));
     const spec: Spec = { id: row.id, label: row.label, order: 'given', personal: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
     this.#extra = [...this.#extra.filter((s) => s.id !== row.id), spec];
     this.#fill(spec);
-    this.#lay();
+    const at = this.rows.findIndex((r) => r.id === row.id);
+    if (at < 0) return; // its place isn't laid yet: it is filled when it is
+    const cards = this.#mine(spec, [], this.#good([], false));
+    if (cards.length) this.rows = this.rows.map((r, i) => (i === at ? { ...r, cards, done: cards.length >= ROW_LENGTH } : r));
   }
 
   /** Take such a row out of what is still to come. One with cards on screen stays until the rows start over. */
@@ -228,7 +235,7 @@ export class Visit {
   /** What a card stands for now: the newest version we have, else what we remembered. */
   saved(address: string): Product | undefined { return this.#saved.get(address); }
   /** Everything good enough for Home that we hold, for suggestions. Rows about the viewer may repeat what the others show. */
-  pool(): Product[] { return this.#good(); }
+  pool(): Product[] { return this.#good([], false); }
 
   // --- building -------------------------------------------------------------------------------
 
@@ -409,14 +416,16 @@ export class Visit {
   #soon(): void { this.#later ??= setTimeout(() => { this.#later = undefined; this.#lay(); }, 80); }
 
   /** Good enough for Home, and fitting the filters. This visit's, then what last time's adds. `more`: for one list only. */
-  #good(more: readonly Product[] = []): Product[] {
+  #good(more: readonly Product[] = [], keep = true): Product[] {
     const all = new Map<string, Product>();
     for (const [a, p] of this.#saved.entries()) if (!this.gone.has(a) && !this.#d.catalog.withdrawn(a)) all.set(a, this.#d.catalog.cached(a) ?? p);
     for (const a of [...this.#pool.entries().map(([x]) => x), ...more.map((p) => p.address)]) { const p = this.#d.catalog.cached(a); if (p) all.set(a, p); else all.delete(a); }
     const list = [...all.values()];
-    if (this.#bad.size !== list.length) this.#bad = { size: list.length, shops: unsuitableShops(list) };
+    // Kept only for the rows everybody gets: working out a row about the viewer changes nothing they use.
+    const bad = this.#bad.size === list.length ? this.#bad : { size: list.length, shops: unsuitableShops(list) };
+    if (keep) this.#bad = bad;
     const rates = this.#d.rates();
-    return this.#d.place.pick(list.filter((p) => !this.#bad.shops.has(p.pubkey) && homeworthy(p, rates))).shown;
+    return this.#d.place.pick(list.filter((p) => !bad.shops.has(p.pubkey) && homeworthy(p, rates))).shown;
   }
 
   #lay(pool: readonly Product[] = this.#good()): void {

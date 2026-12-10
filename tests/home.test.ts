@@ -451,16 +451,19 @@ describe('suggestions', () => {
     const looked = (list: { pubkey: string; id: string; tags: string[][] }[]) => list.map((e, i) => { const title = e.tags[0]![1]!; return { address: `30402:${e.pubkey}:${title}`, id: e.id, title, text: `${title}. a thing`, at: Date.now() - i * 1000, how: 2 }; });
     const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
 
-    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, filter = 'filter-to' } = {}) {
+    /** `extra`: more for the main relay to have; `held`: of those, what it doesn't have this time. */
+    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, held = [] as typeof events, filter = 'filter-to' } = {}) {
       // What each relay is asked, in the order it is asked.
       const by: Record<string, string[]> = {}, relay = (name: string, events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events });
-      vi.setSystemTime(NOW * 1000 + 2_000_000);
+      const clock = NOW * 1000 + 2_000_000;
+      vi.setSystemTime(clock);
       vi.spyOn(Math, 'random').mockReturnValue(0.4);
       localStorage.clear();
-      localStorage.setItem('sofa-market:last-visit', shelf);
+      // Every visit starts at the same time: last time's shelf was put away a minute before, or it would be from the future, and not read.
+      localStorage.setItem('sofa-market:last-visit', shelf && JSON.stringify({ ...JSON.parse(shelf), at: clock - 60_000 }));
       if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
       server();
-      await start({ [PLEB]: relay(PLEB, [...events, ...extra]), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
+      await start({ [PLEB]: relay(PLEB, [...events, ...extra.filter((e) => !held.includes(e))]), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
       await pass(2000);
       const scroll = async () => { for (let i = 0; i < 8; i++) { if (i < scrolls) app.visit().more(); await pass(300); } };
       await scroll(); await pass(30_000); await scroll();
@@ -508,6 +511,39 @@ describe('suggestions', () => {
       expect(kept).toEqual([...kept].sort());
     });
 
+    it('when suggestions are ready changes only their own row, not when the others change', { timeout: 60_000 }, async () => {
+      // Food from shops in Bristol, and art from six other shops whose option, saying they send from the UK, no relay has.
+      const food = Array.from({ length: 30 }, (_, i) => item(`food fixture ${i}`, i % 6, NOW - i, [['t', 'food'], ['location', 'Bristol']]));
+      const art = Array.from({ length: 18 }, (_, i) => signed(shops[6 + (i % 6)]!, 30402, [['d', `art late ${i}`], ['title', `art late ${i}`], ['price', '1100', 'SATS'], ['t', 'art'], ['image', `https://ordinary.example/art-${i}.jpg`], ['shipping_option', `30406:${pk(6 + (i % 6))}:late`]], '', NOW + 100 - i));
+      const options = Array.from({ length: 6 }, (_, i) => ({ coord: `30406:${pk(i + 6)}:late`, pubkey: pk(i + 6), d: 'late', title: 'Post', price: { amount: 2, currency: 'GBP' }, from: 'GB', countries: ['GB'], service: 'standard', duration: '' }));
+      async function run(history: boolean) {
+        localStorage.clear(); vi.setSystemTime((NOW + 2000) * 1000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
+        localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { from: true } }));
+        if (history) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: looked(food.slice(0, 5)), refused: [] }));
+        server(false);
+        await start({ [PLEB]: { after: 10, events: [...food, ...art] } });
+        await pass(20_000); for (let i = 0; i < 8; i++) app.visit().more(); await pass(500);
+        // The pictures each row everybody gets has on the page.
+        const pictures = () => JSON.stringify(rows().filter((r) => !/^(Recently viewed|Suggested for you)$/.test(r.label)).map((r) => [r.label, [...r.el.querySelectorAll('img')].map((i) => i.getAttribute('src'))]));
+        const times = [`0 ${pictures()}`];
+        // Two batches of what says where shops are, 40 ms apart; the model finishes between them, for somebody who looked at things.
+        app.place.learn(options.slice(0, 3));
+        for (let t = 10; t <= 600; t += 10) {
+          if (t === 20 && history) app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: app.visit().pool().slice(0, 6) });
+          if (t === 40) app.place.learn(options.slice(3));
+          await pass(10);
+          times.push(`${t} ${pictures()}`);
+        }
+        return { times, suggested: row('Suggested for you')!.cards.length, art: row('Art & Prints')?.cards.length };
+      }
+      const none = await run(false), some = await run(true);
+      expect([none.suggested, some.suggested >= 5]).toEqual([0, true]);
+      // The options matter: a row of the art comes once they say where those shops are.
+      expect(none.times[0]).not.toMatch(/ordinary\.example/);
+      expect(none.art).toBe(12);
+      expect(some.times).toEqual(none.times);
+    });
+
     it('with a shop whose one listing says Bristol, looked at or not, this visit and the next', { timeout: 120_000 }, async () => {
       // 85 listings from one shop, all with the same option, which doesn't say where they're sent from; only the oldest says where it is.
       // The shop is the one in the spotlight, whose listings are asked for, unless what was looked at changes that.
@@ -525,12 +561,17 @@ describe('suggestions', () => {
       const runs = { none: [] as object[], other: looked(from('art')), it: looked([bristol[84]!, ...from('art').slice(1)]) };
       const seen: Record<string, { by: Record<string, string[]>; next: Record<string, string[]>; viewed?: string[] }> = {};
       for (const [name, looks] of Object.entries(runs)) {
-        const now = await visit(looks, shelf, 8, opts), next = await visit([], now.after, 0, opts);
+        // The next visit's relay doesn't send the shop's listings first: so they are asked about, by address and by id, from the shelf.
+        const now = await visit(looks, shelf, 8, opts), next = await visit([], now.after, 0, { ...opts, held: bristol });
         seen[name] = { by: now.by, next: next.by, viewed: now.rows.find((r) => r.label === 'Recently viewed')?.cards };
       }
       // It is on screen, the listing that says Bristol, for the one who looked at it.
       expect(seen.it!.viewed).toContain('Bristol 84');
       expect(Object.values(seen.none!.by).flat().some((f) => f.startsWith(spotlight))).toBe(true);
+      const shelfAsks = (by: Record<string, string[]>, tag: string) => by[PLEB]!.filter((f) => f.includes(`"${tag}":[`)).map((f) => (JSON.parse(f) as Record<string, string[]>)[tag]!);
+      const addresses = shelfAsks(seen.none!.next, '#a').flat(), ids = shelfAsks(seen.none!.next, '#e').flat();
+      expect(addresses.filter((a) => a.includes(getPublicKey(key))).length).toBeGreaterThan(5);
+      expect(ids.filter((id) => bristol.some((e) => e.id === id)).length).toBeGreaterThan(5);
       for (const name of ['other', 'it']) for (const r of Object.keys(seen.none!.by)) {
         expect({ name, r, now: seen[name]!.by[r] }).toEqual({ name, r, now: seen.none!.by[r] });
         expect({ name, r, next: seen[name]!.next[r] }).toEqual({ name, r, next: seen.none!.next[r] });
