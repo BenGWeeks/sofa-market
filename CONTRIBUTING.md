@@ -96,8 +96,8 @@ It needs the network, so CI doesn't run it.
 
 - **Unit tests** use Vitest, in `tests/`. Add tests for every behaviour change, especially parsing, the
   filters on Home, and anything that decides what is sent or shown.
-- **Tests need no external services.** By default `tests/setup.ts` makes every `fetch` and `WebSocket` throw, so
-  tests don't reach a relay, a wallet server or a price API unless they deliberately replace those stubs. Keep it that way: use the helpers in
+- **Tests need no external services.** By default, `tests/setup.ts` makes global `fetch` and `WebSocket` throw
+  before each test, so tests don't use them to reach a relay, a wallet server or a price API. Keep it that way: use the helpers in
   `tests/helpers/`. The local server's tests use real loopback HTTP and Unix sockets.
 - **On a real TV**, drive the change with the remote. Note what you could and couldn't verify in the PR.
 
