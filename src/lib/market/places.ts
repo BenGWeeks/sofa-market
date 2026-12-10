@@ -39,7 +39,7 @@ const US_STATES = ('alabama alaska arizona arkansas california colorado connecti
   + 'montana nebraska nevada ohio oklahoma oregon pennsylvania tennessee texas utah vermont virginia washington wisconsin wyoming').split(' ').concat(['new hampshire', 'new jersey', 'new mexico', 'new york', 'new england', 'north carolina', 'south carolina', 'north dakota', 'south dakota', 'rhode island', 'west virginia']);
 const ELSEWHERE = ['ontario', 'quebec', 'british columbia', 'alberta', 'manitoba', 'saskatchewan', 'nova scotia', 'new brunswick', 'newfoundland', 'new south wales', 'south wales australia', 'queensland', 'tasmania', 'east london', 'new london', 'eu', 'eea', 'europe'];
 
-const plain = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const plain = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss');
 const words = (text: string): string => plain(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const has = (hay: string, name: string): boolean => ` ${hay} `.includes(` ${name} `);
 const without = (hay: string, name: string): string => ` ${hay} `.split(` ${name} `).join(' ').trim();
@@ -93,7 +93,7 @@ export function namesCountry(text: string, country: string): boolean {
 
   // A town on its own, or with its county or postcode. Any other company and it isn't clear.
   const towns = TOWNS[country] ?? [], regions = REGIONS[country] ?? [];
-  const parts = plain(text).split(/[,·|/()\n;–—]| - /).map((p) => words(p).replace(/^((city|town) of|greater|central|inner|north|south|west|near|in|ships from|from) /, '')).filter(Boolean);
+  const parts = plain(text).split(/[,·|/()\n;–—]| - /).map((p) => words(p).replace(/^((city|town) of|greater|central|inner|north|south|west|near|in|ships from|from|(?:workshop|studio|shop|store|warehouse|atelier|werkstatt|laden|taller|tienda|laboratorio|negozio|loja|oficina|boutique) (?:in|en|a|em|im|di|de))( |$)/, '')).filter(Boolean);
   const shared = SHARED[country] ?? [], narrower = (p: string) => regions.includes(p) || (country === 'GB' && /^[a-z]{1,2}\d[a-z\d]?( \d[a-z]{2})?$/.test(p));
   return (parts.some((p) => towns.includes(p)) || (parts.some((p) => shared.includes(p)) && parts.some(narrower)))
     && parts.every((p) => towns.includes(p) || shared.includes(p) || narrower(p));
@@ -141,6 +141,8 @@ export function reach(p: Pick<Product, 'format' | 'formatStated' | 'shipping' | 
       // All its options are known, and none comes here: that beats any "worldwide" in the text.
       : options.length && options.length === p.shipping.length && posted.every((o) => o.countries.length) ? 'no'
         // Some options aren't known, or say something else: the text can't settle it.
+        // An option whose name says it doesn't come here ("No UK delivery") beats the description.
+        : posted.some((o) => !o.countries.length && deliversTo(o.title, country, true) === 'no') ? 'no'
         : p.shipping.length > options.length || options.some((o) => o.countries.length) || collected.length ? 'unknown'
           : words();
 

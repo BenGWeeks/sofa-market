@@ -16,7 +16,7 @@ const SHIP = `(?:${EN}|${ROMANCE}|${GERMAN})`;
 const SHIPPING = '(?:shipping|shipments?|delivery|deliveries|postage|dispatch|despatch|envios?|entregas?|frete|spedizion[ei]|consegn[ae]|livraisons?|expeditions?|envois?|versand|lieferung)';
 const FAR = '(?:world ?wide|anywhere in the world|(?:all over|around|across|throughout) the (?:world|globe)|(?:every|any|all) countr(?:y|ies)|todo el mundo|mundo entero|cualquier (?:pais|parte del mundo)|todo o mundo|mundo todo|mundo inteiro|qualquer pais|(?:a nivel |nivel )?mundial(?:es|mente)?|(?:tutto|in tutto) il mondo|monde entier|partout dans le monde|tous (?:les )?pays|mondiale?|weltweit\\w*|alle lander|in die ganze welt)';
 /** Words that may stand between the two without changing what is said. */
-const FILL = '(?:is|are|we|dans|nel|and|y|e|et|und|to|a|in|en|au|aux|nach|per|por|para|pour|the|el|la|il|le|les|all|toda?|tutt[aeio]|orders?|items?|it|them|this|these|products?|goods|parcels?|available|possible|disponibles?|disponivel|disponibil[ei]|possibil[ei]|moglich|verfugbar|free|gratis|gratuit[aeos]*|kostenlos\\w*|fast|quick|rapid[aeo]s?|tracked|untracked|insured|signed for|certificados?|rastreados?|express|standard|economy|air ?mail|priority|secure|discreet|flat rate|cheap|low cost|internacional(?:es)?|internacionais|internazional[ei]|international|fur|alle)';
+const FILL = '(?:suivie?s?|tracciat[aeio]|con tracciamento|con seguimiento|versichert\\w*|is|are|we|dans|nel|and|y|e|et|und|to|a|in|en|au|aux|nach|per|por|para|pour|the|el|la|il|le|les|all|toda?|tutt[aeio]|orders?|items?|it|them|this|these|products?|goods|parcels?|available|possible|disponibles?|disponivel|disponibil[ei]|possibil[ei]|moglich|verfugbar|free|gratis|gratuit[aeos]*|kostenlos\\w*|fast|quick|rapid[aeo]s?|tracked|untracked|insured|signed for|certificados?|rastreados?|express|standard|economy|air ?mail|priority|secure|discreet|flat rate|cheap|low cost|internacional(?:es)?|internacionais|internazional[ei]|international|fur|alle)';
 const TO_EN = '(?:to|within|across|throughout|inside|into)', TO_ROMANCE = '(?:a|al|alla|all|ao|aos|para|hasta|per|en|nel|nella|no|na|vers|au|aux|dans)', TO_GERMAN = '(?:nach|in|innerhalb)';
 /** What it is sent from, or by. */
 const FROM = any('from|via|desde|da|dal|dalla|dall|de|del|depuis|von|aus|ab|based|located|near|made');
@@ -24,6 +24,14 @@ const FROM = any('from|via|desde|da|dal|dalla|dall|de|del|depuis|von|aus|ab|base
 const NOT = any(
   "no|not|non|never|none|neither|nor|cannot|can'?t|don'?t|doesn'?t|won'?t|isn'?t|aren'?t|wouldn'?t|didn'?t|without|except(?:ion|ions|ing)?|excl|exclud(?:e|es|ed|ing)|exclusions?|unavailable|unable|unfortunately|sorry|suspended|paused|stopped|halted|discontinued|no longer|refuse|bar",
   'ni|nunca|tampoco|sin|excepto|salvo|excluid[oa]s?|excluyendo|lamentablemente|nao|nem|sem|exceto|infelizmente|ne|senza|escluso|esclusa|esclusi|escluse|eccetto|tranne|mai|purtroppo|pas|sans|sauf|hors|jamais|excepte|malheureusement|aucune?|nicht|kein\\w*|nie|niemals|ohne|ausser|ausgenommen|leider',
+);
+/** It has stopped, for now or for good: that beats any promise in the same text. */
+const STOPPED = any(
+  'on hold|paused|pausing|suspended|suspending|ended|ending|ceased|stopped|halted|blocked|cancell?ed|discontinued|interrupted|no longer|not (?:currently|presently|right now)|temporarily',
+  'suspendid[oa]s?|pausad[oa]s?|en pausa|cancelad[oa]s?|interrumpid[oa]s?|bloquead[oa]s?|detenid[oa]s?|ya no|suspens[oa]s?|interrompid[oa]s?|encerrad[oa]s?|ja nao|nao mais',
+  'sospes[oaie]|in pausa|annullat[oaie]|cancellat[oaie]|interrott[oaie]|bloccat[oaie]|terminat[oaie]|non piu|al momento non|temporaneamente',
+  'suspendue?s?|en pause|annulee?s?|interrompue?s?|bloquee?s?|arretee?s?|terminee?s?|ne (?:\\w+ )?plus|temporairement',
+  'eingestellt|ausgesetzt|pausiert|gestoppt|storniert|unterbrochen|gesperrt|beendet|nicht mehr|vorubergehend|derzeit nicht|aktuell nicht',
 );
 /** "Shipping not included" and the like are about money or blame, not about where it goes. */
 const BESIDE = new RegExp([
@@ -100,8 +108,10 @@ export function tells(text: string, names: Names, about = false): 'yes' | 'no' |
   for (const given of all) {
     const s = given.replace(r.inThe, '$1 na ');
     const w = flat(s).replace(BESIDE, ' ').replace(/ +/g, ' '), here = r.name.test(w), delivers = about || SHIPS.test(w), world = ANYWHERE.test(w);
-    if (!delivers && !here && !world) continue;
+    // "Destinations outside the EU are blocked": a stop to where it goes, without a word for delivering.
+    if (!delivers && !here && !world && !(STOPPED.test(w) && (OUTSIDE.test(w) || REGION.test(w) || /\bdestinations?\b|\bdestin[oi]s?\b|\bziel\w*/.test(w)))) continue;
     const other = names.other(w) || REGION.test(w);
+    if (STOPPED.test(w)) { if (here && delivers) return 'no'; denied = true; continue; }
     if (NOT.test(w)) {
       if (here && delivers && !OUTSIDE.test(w)) return 'no';
       // "We don't ship to Russia" says nothing about here. "Not outside Spain" does.
@@ -129,7 +139,7 @@ export function placesIn(text: string): string[] {
   const parts = text.slice(0, 300).replace(/\bU\.\s?K\.?(?![a-z])/gi, 'UK').split(/[;.!|\n•]+| [-–—] |[–—]/).map((s) => s.split(/[,()/]/).filter((x) => {
     const w = flat(sentences(plain(x)).join(' '));
     if (/\b(?:ships?|shipped|shipping|sent|posted|dispatched|despatched|envios?|enviamos|spedi\w+|expedi\w+|versand\w*) (?:from|desde|da|dal|dalla|de|depuis|von|aus)\b/.test(w)) return true;
-    return !SHIPS.test(w) && !any('worldwide|customers?|buyers?|clients?|only|sizes?|sized|plugs?|versions?|editions?|styles?|welcome|serv(?:e|es|ing)|available|to|for|imports?|imported|made|designed|fans?|inspired|not|no|non|except|excluding|outside').test(w);
+    return !SHIPS.test(w) && !any('worldwide|customers?|buyers?|clients?|clientele|clientela|clienti|clientes|kunden|kundschaft|prices?|pricing|precios?|precos?|prezzi|prix|preise|tarif\\w*|para|pour|per|fur|only|sizes?|sized|plugs?|versions?|editions?|styles?|welcome|serv(?:e|es|ing)|available|to|for|imports?|imported|made|designed|fans?|inspired|not|no|non|except|excluding|outside').test(w);
   }).join(', ').trim()).filter(Boolean);
   // "Based in Paris" settles it, whatever else is named.
   const said = parts.filter((p) => /\b(based|located|situated|con sede|sede|sediado|bas[ée]e?s?|ans[äa]ssig|sitz)\b/i.test(p));

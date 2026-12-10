@@ -54,3 +54,40 @@ describe('a shop in the UK', () => {
     expect(says('', [option({ from: 'GB' })], 'Paris').from).toBe('yes');
   });
 });
+
+describe('a second reviewer’s twenty, with the answers they should have', () => {
+  // [delivery wording, delivers to UK, location wording, shop in UK]
+  it.each([
+    ['Ships to the UK on Tuesdays', 'yes', 'Workshop in Cardiff', 'yes'],
+    ['Free UK postage on all mugs', 'yes', 'Ely, Cambridgeshire, UK', 'yes'],
+    ['We used to ship to the UK.', 'unknown', 'Paris, France', 'no'],
+    ['Delivery to the UK has ended', 'no', 'Lyon, France', 'no'],
+    ['Shipping to the UK is on hold', 'no', 'Warehouse in Spain', 'no'],
+    ['Delivery to the UK is currently blocked', 'no', 'Berlin, Germany', 'no'],
+    ['We ship worldwide. Destinations outside the EU are blocked.', 'unknown', 'Dublin, Ireland', 'no'],
+    ['UK delivery? Please enquire.', 'unknown', 'London, Ontario, Canada', 'no'],
+    ['UK delivery is £4, no returns', 'yes', 'Ships from Glasgow, UK', 'yes'],
+    ['Postage to mainland UK only', 'yes', 'Leeds, West Yorkshire', 'yes'],
+    ['Livraison suivie au Royaume-Uni', 'yes', 'Atelier à Cardiff, Royaume-Uni', 'yes'],
+    ['Livraison au Royaume-Uni interrompue', 'no', 'Clientèle du Royaume-Uni', 'unknown'],
+    ['Nous expédions depuis le Royaume-Uni', 'unknown', 'Expédié de Bristol, Royaume-Uni', 'yes'],
+    ['Enviamos al Reino Unido cada lunes', 'yes', 'Taller en Gales, Reino Unido', 'yes'],
+    ['Envíos al Reino Unido cancelados', 'no', 'Precios para Reino Unido', 'unknown'],
+    ['Spediamo nel Regno Unito ogni lunedì', 'yes', 'Milano, Italia', 'no'],
+    ['Spedizione nel Regno Unito sospesa', 'no', 'Clienti del Regno Unito', 'unknown'],
+    ['Versand nach Großbritannien eingestellt', 'no', 'Kunden in Großbritannien', 'unknown'],
+    ['Versand nach Großbritannien per DHL', 'yes', 'Werkstatt in Glasgow, Großbritannien', 'yes'],
+    ['Entregamos no Reino Unido às sextas', 'yes', 'Lisboa, Portugal', 'no'],
+  ])('%s → %s; %s → %s', (text, to, where, from) => {
+    expect(says(text, [], where)).toMatchObject({ to, from });
+  });
+
+  it.each(['Le Royaume-Uni ne reçoit plus nos colis', 'Shipping to the UK is paused for now', 'Ab sofort kein Versand mehr nach Großbritannien', 'Spedizioni verso il Regno Unito al momento non disponibili', 'Envios ao Reino Unido suspensos', 'Ships worldwide. UK orders temporarily on hold.'])('a stop beats a promise: %s', (t) => {
+    expect(says(t).to).not.toBe('yes');
+  });
+
+  it('an option whose name says it doesn’t come here is a no', () => {
+    expect(says('Ships worldwide', [option({ title: 'No UK delivery' })]).to).toBe('no');
+    expect(says('Ships worldwide', [option({ title: 'Worldwide' })]).to).toBe('yes');
+  });
+});
