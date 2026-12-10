@@ -119,9 +119,9 @@ export class AppState {
 
   constructor() {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
-    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
     // A note store from a test build that was never given out: one open order at a time made it unneeded.
     try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
+    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
     if (!ORDERING) return;
     this.followSession();
   }
