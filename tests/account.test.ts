@@ -68,7 +68,8 @@ function fakePhone() {
     // Destroyed: every pool it opened (the QR's listening one, then the signer's own).
     const t = { kind, scan: gate<void>(), connect: gate<void>(), key: gate<string>(), close: vi.fn(async () => {}), pools: [vi.spyOn(pool, 'destroy')] } as unknown as Try;
     t.destroyed = () => t.pools.every((d) => d.mock.calls.length > 0);
-    t.signer = { connect: () => t.connect.p, getPublicKey: () => t.key.p, close: t.close, signEvent: vi.fn(), nip44Encrypt: vi.fn(), nip44Decrypt: vi.fn() };
+    // connect goes out as a raw NIP-46 request, with its permission list (see signer.ts).
+    t.signer = { connect: () => t.connect.p, sendRequest: vi.fn((method: string) => (method === 'connect' ? t.connect.p.then(() => 'ack') : Promise.reject(new Error(method)))), getPublicKey: () => t.key.p, close: t.close, signEvent: vi.fn(), nip44Encrypt: vi.fn(), nip44Decrypt: vi.fn() };
     tries.push(t);
     return t;
   };

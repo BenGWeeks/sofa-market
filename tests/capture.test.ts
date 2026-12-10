@@ -138,7 +138,9 @@ beforeAll(async () => {
   await buy(CANCELLED);
   expect(await orders.cancel(CANCELLED)).toBe('');
   for (const id of [PAID, CANCELLED]) { shopGot[id] = reads(SHOP_INBOX[0]!, MERCHANT_SK, id); buyerGot[id] = reads(MY_INBOX, buyerSk, id); }
-}, 30_000);
+  // The limit: two whole orders over real loopback sockets, the phone's answers and independent decryption. All of
+  // it is CPU, with no waits; with every other test file running beside it on a busy machine it can pass 30 s.
+}, 60_000);
 afterAll(() => { phone?.close(); net.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('what leaves the TV when you order', () => {

@@ -3,8 +3,10 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import { isPublicKey } from '../src/lib/nostr/keys';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
-import { BoundSigner, IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SignerInputError, cleanSession, connectBunker, isSavedSession, looksLikePrivateKey, needsCleaning, resumeSession, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
+import { BoundSigner, defaultSignerDeps, IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SWITCH_WAIT_MS, SignerInputError, cleanSession, connectBunker, isSavedSession, looksLikePrivateKey, needsCleaning, resumeSession, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
 import { discoverSigner } from '../src/lib/nostr/discover';
+import { signAs } from '../src/lib/nostr/giftwrap';
+import { BunkerSigner } from 'nostr-tools/nip46';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { fakeSigner } from './helpers/fakes';
@@ -36,12 +38,12 @@ describe('NIP-46 signer', () => {
     expect(JSON.stringify(saved)).not.toMatch(/nsec/);
   });
 
-  it('makes a nostrconnect:// pairing URI asking only for what orders and sharing need, never to sign an order in the open', async () => {
+  it('makes a nostrconnect:// pairing URI asking only for what orders need: never to sign an order in the open, nor a public note', async () => {
     const p = startPairing({ relays: ['wss://r.invalid'] }, deps());
     expect(p.uri.startsWith('nostrconnect://')).toBe(true);
     const perms = decodeURIComponent(new URL(p.uri).searchParams.get('perms') ?? '');
     expect(perms.split(',')).toEqual(PERMISSIONS);
-    expect(PERMISSIONS.filter((x) => x.startsWith('sign_event:'))).toEqual(['sign_event:13', 'sign_event:22242', 'sign_event:1']);
+    expect(PERMISSIONS.filter((x) => x.startsWith('sign_event:'))).toEqual(['sign_event:13', 'sign_event:22242']);
     expect(PERMISSIONS).toEqual(expect.arrayContaining(['nip44_encrypt', 'nip44_decrypt'])); // gift wraps and saved addresses
     const { saved } = await p.session;
     expect(isSavedSession(saved)).toBe(true);
@@ -234,5 +236,60 @@ describe('a kept signer is bound to its account', () => {
     expect(cleanSession(legacy)).toEqual(saved('c'.repeat(64)));
     expect(needsCleaning(cleanSession(legacy))).toBe(false);
     expect(needsCleaning({ ...saved('c'.repeat(64)), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null } as never })).toBe(false);
+  });
+});
+
+describe('what pairing asks for, and where the phone is found afterwards', () => {
+  const link = 'bunker://' + 'b'.repeat(64) + '?relay=wss://r.invalid';
+  const phoneWith = (over: object = {}) => Object.assign(fakeSigner(), { connect: vi.fn(async (_perms: string[]) => {}), ...over });
+
+  it('a pasted bunker link asks for exactly this build’s permissions: the key only, or what orders need', async () => {
+    for (const identityOnly of [true, false]) {
+      const phone = phoneWith(), a = PairingAttempt.bunker(link, identityOnly, deps({ fromBunker: () => phone }));
+      await a.result;
+      expect(phone.connect).toHaveBeenCalledExactlyOnceWith(identityOnly ? IDENTITY_PERMISSIONS : PERMISSIONS);
+    }
+  });
+
+  it('nostr-tools’ connect is replaced by one that sends the permission list as NIP-46 says', async () => {
+    const send = vi.spyOn(BunkerSigner.prototype, 'sendRequest').mockResolvedValue('ack');
+    try {
+      const pool = { subscribe: () => ({ close() {} }), destroy() {} }, remote = getPublicKey(generateSecretKey());
+      const s = defaultSignerDeps.fromBunker(generateSecretKey(), { pubkey: remote, relays: ['wss://r.invalid'], secret: 'pairing-secret' }, pool);
+      await s.connect(['get_public_key']);
+      expect(send).toHaveBeenCalledExactlyOnceWith('connect', [remote, 'pairing-secret', 'get_public_key']);
+    } finally { send.mockRestore(); }
+  });
+
+  it('ordering on: after the QR, the phone’s own relays are used and saved, if it names any; the key-only sign-in doesn’t ask', async () => {
+    for (const [identityOnly, named, saved] of [
+      [false, ['wss://phone.example', 'not a relay'], ['wss://phone.example']],
+      [false, null, ['wss://r.invalid']],
+      [true, ['wss://phone.example'], ['wss://r.invalid']],
+    ] as const) {
+      const bp = { relays: ['wss://r.invalid'] }, switchRelays = vi.fn(async () => { if (!named) return false; bp.relays = [...named]; return true; });
+      const phone = phoneWith({ bp, switchRelays });
+      const a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly }, deps({ fromBunker: () => phone }));
+      expect((await a.result).saved.bunker.relays, String(named)).toEqual(saved);
+      expect(switchRelays).toHaveBeenCalledTimes(identityOnly ? 0 : 1);
+    }
+  });
+
+  it('a phone that doesn’t answer switch_relays within a second keeps the QR’s relays', async () => {
+    vi.useFakeTimers();
+    try {
+      const phone = phoneWith({ bp: { relays: ['wss://r.invalid'] }, switchRelays: () => new Promise<boolean>(() => {}) });
+      const a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: false }, deps({ fromBunker: () => phone }));
+      await vi.advanceTimersByTimeAsync(SWITCH_WAIT_MS + 1);
+      expect((await a.result).saved.bunker.relays).toEqual(['wss://r.invalid']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a signed event goes on with only its seven NIP-01 fields, whatever else the signer put on it', async () => {
+    const mine = generateSecretKey(), user = getPublicKey(mine), note = { kind: 1, created_at: 1, content: 'A mug', tags: [] };
+    const chatty = { ...fakeSigner(mine), signEvent: async (t: EventTemplate) => ({ ...finalizeEvent(t, mine), client: 'phone app 1.2', relays: ['wss://x.example'] }) };
+    const seven = ['content', 'created_at', 'id', 'kind', 'pubkey', 'sig', 'tags'];
+    expect(Object.keys(await signAs(chatty, note, user)).sort()).toEqual(seven);
+    expect(Object.keys(await new BoundSigner(chatty, user, { destroy: () => {} }, false).signEvent(note)).sort()).toEqual(seven);
   });
 });

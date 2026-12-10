@@ -658,6 +658,21 @@ describe('a message the shop’s inbox kept, but whose answer was lost', () => {
     expect(page()).not.toMatch(/hasn’t reached/);
   });
 
+  it('“Send again now” on a finished order whose claim may be at the shop, with only the buyer’s copy left: names the copy, not the claim', async () => {
+    // The shop kept “I’ve paid” but its answer was lost; the buyer’s inbox refused the copy; then the shop completed the order.
+    const r = ranOut({ saidPaidAt: NOW - 7000, notice: 'tried' }), hash = r.attempts[0]!.hash;
+    const copy = await wrapFrom({ kind: 14, created_at: NOW - 7000, tags: [['p', phone.pubkey]], content: 'paid' }, phone.pubkey, buyerSk);
+    for (const u of ['my-inbox.example', 'my-second.example']) relays[u]!.writable = false; // the buyer's inbox still refuses
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add({ ...r, orderStatus: 'completed', completedAt: NOW - 100, answered: true, outbox: [{ what: 'paid', to: 'me', wrap: copy, hash, of: 'f'.repeat(64) }] }));
+    await until(() => expect(button('resend')).toBeTruthy());
+    await pass(1000);
+    const before = relays['shop-inbox.example']!.events.length, earlier = new Set(app.toasts), again: string[] = [];
+    await press('resend');
+    for (let k = 0; k < 60 && !again.length; k++) { await pass(500); for (const t of app.toasts) if (!earlier.has(t)) again.push(t.text); }
+    expect([again, relays['shop-inbox.example']!.events.length]).toEqual([['Your copy is being sent.'], before]);
+    expect(app.history.get(ORDER_ID)!.attempts[0]!.notice).toBe('tried'); // kept, for a correction
+  });
+
   it.each(SWEEP)('%s, kept with its answer lost: the page, every toast and “Send again now” say delivery isn’t confirmed', async (_name, make, act) => {
     const r = await make();
     relays['shop-inbox.example']!.ackLost = true;

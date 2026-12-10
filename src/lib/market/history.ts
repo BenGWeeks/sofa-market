@@ -326,8 +326,11 @@ export const UNCONFIRMED = 'Delivery hasn’t been confirmed. This TV keeps tryi
  * the phone hasn't signed is 'waiting'). `skip`: one the buyer must answer for first.
  */
 export function undelivered(r: OrderRecord, skip: (what: ToShop, hash: string) => boolean = () => false): ('unconfirmed' | 'waiting')[] {
-  const all = [r.stage === 'sending' && !finished(r) ? deliveryOf(r, 'order') : null, deliveryOf(r, 'cancel')];
-  for (const a of r.attempts) for (const what of ['payment-request', 'paid', 'receipt', 'unpaid'] as const) if (!skip(what, a.hash)) all.push(deliveryOf(r, what, a.hash));
+  // A finished order sends only what it still owes (see isOwedNotice): its order, announcements and claims are done
+  // with, whatever their last word was. A claim's 'tried' stays, as evidence for a correction, but isn't to come.
+  const over = finished(r), retired = (what: ToShop) => over && (what === 'payment-request' || what === 'paid');
+  const all = [r.stage === 'sending' && !over ? deliveryOf(r, 'order') : null, deliveryOf(r, 'cancel')];
+  for (const a of r.attempts) for (const what of ['payment-request', 'paid', 'receipt', 'unpaid'] as const) if (!retired(what) && !skip(what, a.hash)) all.push(deliveryOf(r, what, a.hash));
   for (const o of r.outbox) if (o.to === 'shop' && o.what === 'message') all.push(deliveryOf(r, 'message', o.wrap.id));
   return all.filter((d): d is 'unconfirmed' | 'waiting' => d === 'unconfirmed' || d === 'waiting');
 }

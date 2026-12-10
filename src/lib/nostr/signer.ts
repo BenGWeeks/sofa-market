@@ -15,7 +15,7 @@
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/core';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
 import { discoverSigner, type ListeningPool } from './discover';
-import { NOT_AS_ASKED, SafetyError, signedAsAsked } from './giftwrap';
+import { NOT_AS_ASKED, SafetyError, signedAsAsked, wireOnly } from './giftwrap';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
 import { isPublicKey } from './keys';
@@ -50,14 +50,18 @@ export const cleanSession = (s: SavedSession): SavedSession => ({ clientSecret: 
 
 /**
  * Asked for at pairing: gift-wrap seals (13), which every order message travels in; logging in to
- * the user's own inbox relays (22242, NIP-42); a shared note (1); and NIP-44 for the gift wraps
- * and saved addresses. Not order messages (16) or receipts (17): those are never signed, so they
- * can never be published as public events.
+ * the user's own inbox relays (22242, NIP-42); and NIP-44 for the gift wraps and saved addresses.
+ * Not order messages (16) or receipts (17): those are never signed, so they can never be published as
+ * public events. Not a public note (1) either: nothing on screen can make a share live, so it isn't asked for.
  */
-export const PERMISSIONS = ['get_public_key', 'sign_event:13', 'sign_event:22242', 'sign_event:1', 'nip44_encrypt', 'nip44_decrypt'];
+export const PERMISSIONS = ['get_public_key', 'sign_event:13', 'sign_event:22242', 'nip44_encrypt', 'nip44_decrypt'];
 /** With ordering off, signing in only says who you are: the public key, and nothing else is asked for. */
 export const IDENTITY_PERMISSIONS = ['get_public_key'];
 export const APP_NAME = 'Sofa Market';
+/** How long the phone has to name its preferred relays after pairing, as nostr-tools allowed. */
+export const SWITCH_WAIT_MS = 1000;
+/** A phone naming more relays than this is held to the first few. */
+const MAX_SIGNER_RELAYS = 8;
 
 /**
  * How long one request may wait for the phone. Nothing leaves the TV until the phone has
@@ -86,7 +90,11 @@ export interface SignerDeps {
   newPool(): SignerPool;
   /** The key of the first phone to answer the QR with its secret (see discover.ts), on the attempt's pool. */
   discover(sk: Uint8Array, secret: string, relays: string[], signal: AbortSignal, pool: SignerPool): Promise<string>;
-  fromBunker(sk: Uint8Array, bp: BunkerPointer, pool: SignerPool): RemoteSigner & { connect(): Promise<void> };
+  /**
+   * `connect(perms)`: NIP-46 connect, asking for exactly these permissions. `switchRelays()`: the phone's
+   * preferred relays, now used (`bp.relays`), or false if it named none.
+   */
+  fromBunker(sk: Uint8Array, bp: BunkerPointer, pool: SignerPool): RemoteSigner & { connect(perms: string[]): Promise<void>; switchRelays?(): Promise<boolean>; bp?: { relays: string[] } };
   parseBunkerInput(input: string): Promise<BunkerPointer | null>;
 }
 
@@ -94,7 +102,11 @@ export const defaultSignerDeps: SignerDeps = {
   generateSecretKey,
   newPool: () => new SimplePool(),
   discover: (sk, secret, relays, signal, pool) => discoverSigner(sk, secret, relays, signal, pool as unknown as ListeningPool),
-  fromBunker: (sk, bp, pool) => BunkerSigner.fromBunker(sk, bp, { pool: pool as SimplePool, timeout: SIGNER_TIMEOUT_MS }),
+  fromBunker: (sk, bp, pool) => {
+    const signer = BunkerSigner.fromBunker(sk, bp, { pool: pool as SimplePool, timeout: SIGNER_TIMEOUT_MS });
+    // nostr-tools' own connect() sends no permission list; this one says exactly what is asked for.
+    return Object.assign(signer, { connect: async (perms: string[]) => { await signer.sendRequest('connect', [bp.pubkey, bp.secret ?? '', perms.join(',')]); } });
+  },
   parseBunkerInput,
 };
 
@@ -168,9 +180,20 @@ export class PairingAttempt {
       const remote = await deps.discover(clientSecret, secret, options.relays, self.#abort.signal, self.#open());
       self.#closePool();
       self.#check();
-      const bunker = { pubkey: remote, relays: [...options.relays] };
-      const signer = deps.fromBunker(clientSecret, { ...bunker, secret: null }, self.#open());
-      return { signer, clientSecret, bunker };
+      const signer = deps.fromBunker(clientSecret, { pubkey: remote, relays: [...options.relays], secret: null }, self.#open());
+      self.#signer = signer;
+      // Ordering on: the phone may prefer other relays from now on (NIP-46 switch_relays). They are used, and
+      // saved, if it names any; a phone that doesn't answer within a second keeps the QR's.
+      let relays = [...options.relays];
+      if (!options.identityOnly && signer.switchRelays) {
+        let wait: ReturnType<typeof setTimeout> | undefined;
+        const moved = await Promise.race([signer.switchRelays().catch(() => false), new Promise<false>((r) => { wait = setTimeout(() => r(false), SWITCH_WAIT_MS); })]);
+        clearTimeout(wait);
+        self.#check();
+        const named = (signer.bp?.relays ?? []).filter((u) => typeof u === 'string' && /^wss?:\/\/\S+$/.test(u)).slice(0, MAX_SIGNER_RELAYS);
+        if (moved && named.length) relays = named;
+      }
+      return { signer, clientSecret, bunker: { pubkey: remote, relays } };
     }));
   }
 
@@ -185,7 +208,8 @@ export class PairingAttempt {
       const clientSecret = deps.generateSecretKey();
       const signer = deps.fromBunker(clientSecret, bp, self.#open());
       self.#signer = signer;
-      await signer.connect();
+      // Asked for exactly what this build needs: the key only, or the order permissions.
+      await signer.connect(identityOnly ? IDENTITY_PERMISSIONS : PERMISSIONS);
       self.#check();
       return { signer, clientSecret, bunker: { pubkey: bp.pubkey, relays: bp.relays } };
     }));
@@ -306,7 +330,7 @@ export class BoundSigner implements RemoteSigner {
     await this.#ready();
     const ev = await this.#inner.signEvent(template);
     if (!signedAsAsked(template, this.account, ev)) throw new SafetyError(NOT_AS_ASKED);
-    return ev;
+    return wireOnly(ev);
   }
   async nip44Encrypt(peer: string, plaintext: string): Promise<string> { await this.#ready(); return this.#inner.nip44Encrypt(peer, plaintext); }
   async nip44Decrypt(peer: string, ciphertext: string): Promise<string> { await this.#ready(); return this.#inner.nip44Decrypt(peer, ciphertext); }

@@ -64,11 +64,16 @@ export function signedAsAsked(template: EventTemplate, pubkey: string, ev: Nostr
   } catch { return false; }
 }
 export const NOT_AS_ASKED = 'Your signer returned something other than what it was asked to sign. Nothing was sent.';
+/** Only the seven NIP-01 fields, in a new object: nothing else a signer put on the event goes anywhere. */
+export const wireOnly = (ev: NostrEvent): VerifiedEvent => {
+  const { id, pubkey, created_at, kind, tags, content, sig } = ev;
+  return { id, pubkey, created_at, kind, tags, content, sig } as VerifiedEvent;
+};
 /** Signed on the phone, and checked to be that very event, as that account, before anything uses it. */
 export async function signAs(signer: RemoteSigner, template: EventTemplate, pubkey: string): Promise<VerifiedEvent> {
   const ev = await signer.signEvent(template);
   if (!signedAsAsked(template, pubkey, ev)) throw new SafetyError(NOT_AS_ASKED);
-  return ev;
+  return wireOnly(ev);
 }
 
 /** Seal `rumor` for `recipient` (phone encrypts + signs), then wrap it with a one-off key. */
