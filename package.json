@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "serve": "node scripts/serve.mjs",
     "brand": "scripts/brand-assets.sh",
     "typecheck": "svelte-check --tsconfig tsconfig.json --fail-on-warnings",
     "test": "vitest run",

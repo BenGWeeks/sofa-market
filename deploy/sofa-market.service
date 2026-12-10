@@ -1,12 +1,14 @@
 # systemd *user* unit: serves the built app (dist/) on http://127.0.0.1:8742 for Sofa.
 # Loopback only, so nothing else on the network can reach it. (8740 is sofa-tidal.)
+# scripts/serve.mjs has no dependencies (Node 18+). If node isn't on systemd's PATH (for
+# example it comes from fnm or nvm), put its full path here instead: see `command -v node`.
 # Install: see README "Run it on the TV".
 [Unit]
 Description=Sofa Market (static files on 127.0.0.1:8742)
 After=default.target
 
 [Service]
-ExecStart=/usr/bin/python3 -m http.server 8742 --bind 127.0.0.1 --directory %h/GitHub/sofa-market/dist
+ExecStart=/usr/bin/env node %h/GitHub/sofa-market/scripts/serve.mjs --port 8742
 Restart=on-failure
 
 [Install]
