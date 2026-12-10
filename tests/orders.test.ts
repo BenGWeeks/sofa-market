@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { canCancel, claimStands, hasWork, ownSay, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { canCancel, claimStands, deliveryOf, hasWork, ownSay, UNCONFIRMED, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -2517,7 +2517,7 @@ describe('one open order at a time', () => {
     if (correction === 'ackLost') expect((await shopGot(w)).filter((x) => x === 'unpaid')).toEqual(['unpaid']); // really stored
     const before = (await w.shopReads()).length;
     expect(await w.orders.sayPaid(ORDER_ID, hash)).toBe(sure ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
-      : 'This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
+      : 'This order is finished, so the TV won’t send more about this invoice. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.');
     for (let i = 0; i < 2; i++) { w.restart(); await w.orders.work(); }
     expect([(await w.shopReads()).length, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual([before, []]); // nothing more is sent
   });
@@ -2597,6 +2597,22 @@ describe('one open order at a time', () => {
     for (const u of SHOP_INBOX) w.relay(u).ackLost = true;
     await w.orders.sayPaid(ORDER_ID, hash);
     expect([(await shopGot(w)).some((x) => x.startsWith('I’ve paid')), w.current!.notice, ownSay(w.record, 'paid', hash)]).toEqual([true, 'tried', { text: 'Delivery hasn’t been confirmed. This TV keeps trying.', ok: false }]);
+  });
+
+  it.each([['claim', 'paid', 'I’ve paid'], ['receipt', 'receipt', 'receipt'], ['correction', 'unpaid', 'unpaid']] as const)('a %s stored with its answer lost: its status, its toast and the queue’s word all say delivery isn’t confirmed', async (_name, what, got) => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    if (what === 'unpaid') { await w.orders.sayPaid(ORDER_ID, hash); w.now = expiresAt; } // the claim taken, then taken back
+    for (const u of SHOP_INBOX) w.relay(u).ackLost = true;
+    const said = what === 'paid' ? await w.orders.sayPaid(ORDER_ID, hash)
+      : what === 'receipt' ? (await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage)).waiting : await w.orders.sayNotPaid(ORDER_ID, hash);
+    expect((await shopGot(w)).filter((x) => x.startsWith(got)).length).toBeGreaterThan(0); // really stored
+    expect([deliveryOf(w.record, what, hash), ownSay(w.record, what, hash)?.text]).toEqual(['unconfirmed', expect.stringMatching(/hasn’t been confirmed\. This TV keeps trying\.$/)]);
+    // The action's own word, from the queue, says the same.
+    expect(said).toBe(UNCONFIRMED);
+    // And so it stays after a restart and another run, from what was saved.
+    w.restart();
+    await w.orders.work();
+    expect([deliveryOf(w.record, what, hash), ownSay(w.record, what, hash)?.text]).toEqual(['unconfirmed', expect.stringMatching(/hasn’t been confirmed\. This TV keeps trying\.$/)]);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

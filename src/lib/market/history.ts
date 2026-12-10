@@ -295,15 +295,30 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 /** Something is still to be sent, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || !!r.copiesOwed?.length || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
 /**
+ * Where a notice to the shop is: a relay took it ('sent'); tried at a relay that never answered, so it may well be
+ * there ('unconfirmed'); or never tried, or clearly refused, so it isn't ('waiting'). Null: nothing to send.
+ */
+export function deliveryOf(r: OrderRecord, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): 'sent' | 'unconfirmed' | 'waiting' | null {
+  const a = r.attempts.find((x) => x.hash === hash);
+  const state = what === 'paid' ? a?.notice : what === 'receipt' ? a?.receipt : what === 'unpaid' ? a?.correction : r.cancelNotice;
+  if (!state) return null;
+  if (state === 'sent' || state === 'tried') return state === 'sent' ? 'sent' : 'unconfirmed';
+  return r.outbox.some((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || o.hash === hash) && o.tried) ? 'unconfirmed' : 'waiting';
+}
+export const UNCONFIRMED = 'Delivery hasn’t been confirmed. This TV keeps trying.';
+/** What "I've paid" says when it only withdraws a held correction here (see quietWithdrawal). */
+export const WITHDRAWN_SURE = 'The shop already has your message that you’ve paid, so nothing more is sent.';
+export const WITHDRAWN_UNSURE = 'This order is finished, so the TV won’t send more about this invoice. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
+
+/**
  * What to say after the buyer's action, from that message's own saved status, read when it is done: never
  * from the rest of the queue. `ok`: the shop's inbox relay took it. null: nothing of its own to say.
  */
 export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): { text: string; ok: boolean } | null {
   if (!r) return null;
   // Tried at a relay with no answer: it may well be there. Never tried, or clearly refused: it isn't.
-  const tried = what === 'paid' ? r.attempts.find((x) => x.hash === hash)?.notice === 'tried'
-    : r.outbox.some((o) => o.to === 'shop' && o.what === what && (what === 'cancel' || o.hash === hash) && o.tried);
-  const later = tried ? 'Delivery hasn’t been confirmed. This TV keeps trying.' : 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
+  const tried = deliveryOf(r, what, hash) === 'unconfirmed';
+  const later = tried ? UNCONFIRMED : 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
   // With the shop; the buyer's own copy may still be to be signed.
   const copyOwed = !!r.copiesOwed?.some((c) => c.what === (what === 'paid' || what === 'unpaid' || what === 'receipt' ? what : 'cancel') && (what === 'cancel' || c.hash === hash));
   const took = copyOwed ? 'Sent to the shop; your own copy will follow.' : 'The shop’s inbox relay accepted it.';
@@ -320,7 +335,7 @@ export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'u
   }
   const a = r.attempts.find((x) => x.hash === hash), state = what === 'paid' ? a?.notice : a?.correction;
   if (state === 'sent') return { text: took, ok: true };
-  return what === 'paid' && state ? { text: later, ok: false } : null;
+  return (what === 'paid' && state) || tried ? { text: later, ok: false } : null;
 }
 /**
  * "I've paid" again, about an invoice the provider reopened, changes nothing at the shop: it is only taken back

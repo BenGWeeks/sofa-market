@@ -33,7 +33,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, canClose, canReceive, finished, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canClose, canReceive, finished, UNCONFIRMED, WITHDRAWN_SURE, WITHDRAWN_UNSURE, hasWork, isOpen, isNewer, mayHaveTold, quietWithdrawal, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type CopyOwed, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -515,7 +515,8 @@ export class Orders {
           else this.update(orderId, { outbox });
         }
         stuck ??= item;
-        waiting ||= 'None of the shop’s inbox relays took the message yet. This TV keeps trying.';
+        // Tried with no answer, it may well be there: that isn't said to be "not taken".
+        waiting ||= this.own(orderId).outbox.find(same)?.tried ? UNCONFIRMED : 'None of the shop’s inbox relays took the message yet. This TV keeps trying.';
         continue;
       }
       // The proof stays while the buyer's copy of the receipt is still to be made from it.
@@ -826,8 +827,7 @@ export class Orders {
         // (sent if a relay took it; otherwise it may have arrived), so it can be taken back once more.
         this.patchAttempt(orderId, hash, { correction: undefined, reopened: undefined, notPaid: undefined, saidPaidAt: Math.floor(this.now()), notice: a.paidAccepted ? 'sent' : 'tried' }, { outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
         // Only said for sure when a relay took the claim and no correction has been tried since.
-        return a.paidAccepted ? 'The shop already has your message that you’ve paid, so nothing more is sent.'
-          : 'This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.';
+        return a.paidAccepted ? WITHDRAWN_SURE : WITHDRAWN_UNSURE;
       }
       // "I didn't pay it" is taken back in the same write: a correction still queued never goes.
       if (!a.provenAt && !a.saidPaidAt) this.patchAttempt(orderId, hash, { saidPaidAt: Math.floor(this.now()), notice: 'pending', notPaid: undefined, correction: undefined, reopened: undefined }, { outbox: retire(this.own(orderId).outbox, (o) => o.what === 'unpaid' && o.hash === hash) });

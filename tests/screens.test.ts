@@ -8,7 +8,7 @@ import { generateSecretKey } from 'nostr-tools/pure';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../src/lib/app.svelte';
-import type { OrderRecord } from '../src/lib/market/history';
+import type { OrderRecord, PaymentAttempt } from '../src/lib/market/history';
 import type { Screen } from '../src/lib/nav/router.svelte';
 import { fakeSigner, MERCHANT, MERCHANT_SK, signed, type FakeSigner } from './helpers/fakes';
 import { makeInvoice } from './helpers/invoice';
@@ -468,8 +468,8 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
     await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened(over, otherProven)));
     await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
     const before = relays['shop-inbox.example']!.events.length, body = await confirmBody();
-    expect(body).toContain('This withdraws your “I didn’t pay” here.');
-    expect(body).toContain(otherProven ? 'The shop already has your message that you’ve paid, so nothing new is sent.' : 'The TV won’t send the shop anything more on a finished order.');
+    expect(body).toContain('This withdraws your “I didn’t pay” for this invoice here.');
+    expect(body).toContain(otherProven ? 'The shop already has your message that you’ve paid, so nothing new is sent.' : 'The TV won’t send the shop anything more about it.');
     expect(body).not.toContain('The shop gets a message');
     await press('Yes, I’ve paid');
     await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
@@ -482,11 +482,23 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
     await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
     const before = relays['shop-inbox.example']!.events.length, body = await confirmBody();
     if (otherProven) expect(body).toContain('The shop gets a message from you');
-    else expect([body.includes('The TV won’t send the shop anything more on a finished order.'), body.includes('The shop gets a message')]).toEqual([true, false]);
+    else expect([body.includes('The TV won’t send the shop anything more about it.'), body.includes('The shop gets a message')]).toEqual([true, false]);
     await press('Yes, I’ve paid');
     await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
     if (otherProven) await until(() => expect(relays['shop-inbox.example']!.events.length).toBe(before + 1));
-    else expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['This order is finished, so the TV won’t send more. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.']]);
+    else expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)]).toEqual([before, ['This order is finished, so the TV won’t send more about this invoice. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.']]);
+  });
+  it('“I’ve paid” whose dialog opened on an open order, confirmed after the shop completed it: the toast is the finished order’s, from what the action did', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened({}, true, false)));
+    await until(() => expect(page()).toMatch(/Did you pay this invoice\?/));
+    const before = relays['shop-inbox.example']!.events.length, body = await confirmBody();
+    expect(body).toContain('The shop gets a message from you'); // open when it was asked
+    app.history.update(ORDER_ID, { orderStatus: 'completed', completedAt: NOW - 50 }); // the shop completes it meanwhile
+    await press('Yes, I’ve paid');
+    await until(() => expect(app.history.get(ORDER_ID)!.attempts[0]!.reopened).toBeUndefined());
+    await pass(2000);
+    expect([relays['shop-inbox.example']!.events.length, app.toasts.map((t) => t.text)])
+      .toEqual([before, ['This order is finished, so the TV won’t send more about this invoice. The shop may not have your latest answer: enter the proof, or tell them from your Nostr app.']]);
   });
   it('“Send again now” with only the held correction left says to answer the question first', async () => {
     await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(reopened({ closedAt: NOW - 100 })));
@@ -494,6 +506,62 @@ describe('an invoice the provider reopened, after “I didn’t pay it”', () =
     const { hash } = app.history.get(ORDER_ID)!.attempts[0]!;
     await press('resend');
     await until(() => expect(app.toasts.map((t) => t.text)).toContain(`Answer the question about invoice ${hash.slice(0, 6)}…${hash.slice(-6)} (${app.satsWithFiat(TOTAL)}) first.`));
+  });
+});
+
+describe('a message the shop’s inbox kept, but whose answer was lost', () => {
+  const PREIMAGE = '47'.repeat(32);
+  /** One invoice that has run out: claimed (or not), and proven (or not). */
+  const ranOut = (over: Partial<PaymentAttempt> = {}) => {
+    const inv = makeInvoice({ sats: TOTAL, at: NOW - 7200, preimage: PREIMAGE }), i = checkInvoice(inv, { sats: TOTAL, now: NOW - 7100 });
+    return order({ attempts: [{ hash: i.paymentHash, invoice: inv, amountSats: TOTAL, expiresAt: i.expiresAt, offeredAt: NOW - 7200, payee: i.payee, ...over }] });
+  };
+  const NOT_TAKEN = /isn’t in (its|the shop’s) inbox|None of the shop’s inbox relays/;
+  /** Until the shop's inbox has kept it and the action is done: what was said on the way. */
+  const stored = async (before: number) => {
+    const said = new Set<string>();
+    for (let i = 0; i < 50 && !(relays['shop-inbox.example']!.events.length > before && said.size); i++) { await pass(500); app.toasts.forEach((t) => said.add(t.text)); }
+    expect(relays['shop-inbox.example']!.events.length).toBe(before + 1);
+    return [...said];
+  };
+  const unconfirmed = () => {
+    expect(page()).toMatch(/hasn’t been confirmed\. This TV keeps trying\./);
+    expect([page(), ...app.toasts.map((t) => t.text)].join(' | ')).not.toMatch(NOT_TAKEN);
+  };
+
+  it('a claim: the page says delivery isn’t confirmed, never that it isn’t in the inbox', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(ranOut()));
+    relays['shop-inbox.example']!.ackLost = true;
+    await until(() => expect(button('paid')).toBeTruthy());
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('paid');
+    await press('Yes, I’ve paid');
+    expect(await stored(before)).toEqual(['Delivery hasn’t been confirmed. This TV keeps trying.']);
+    await until(() => expect(page()).toMatch(/You said you’ve paid/));
+    unconfirmed();
+  });
+  it('a receipt: the paid page says delivery isn’t confirmed, never that it isn’t in the inbox', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(ranOut()));
+    relays['shop-inbox.example']!.ackLost = true;
+    await until(() => expect(button('proof')).toBeTruthy());
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('proof');
+    const typed = dialog();
+    if (typed?.kind !== 'keyboard') throw new Error('no keyboard');
+    void typed.onSubmit(PREIMAGE);
+    expect(await stored(before)).toEqual(['That’s right. Delivery of the receipt hasn’t been confirmed. This TV keeps trying.']);
+    await until(() => expect(page()).toMatch(/Paid ✓/));
+    unconfirmed();
+  });
+  it('a correction: neither the page nor what is said claims it isn’t in the inbox', async () => {
+    await start({ name: 'order', orderId: ORDER_ID }, () => app.history.add(ranOut({ saidPaidAt: NOW - 7000, notice: 'sent', paidAccepted: true })));
+    relays['shop-inbox.example']!.ackLost = true;
+    await until(() => expect(button('not-paid')).toBeTruthy());
+    const before = relays['shop-inbox.example']!.events.length;
+    await press('not-paid');
+    await press('I haven’t paid');
+    expect(await stored(before)).toEqual(['Delivery hasn’t been confirmed. This TV keeps trying.']);
+    expect(page()).not.toMatch(NOT_TAKEN);
   });
 });
 
