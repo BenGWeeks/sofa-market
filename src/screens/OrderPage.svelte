@@ -39,15 +39,16 @@
     ? !!record.request.lightning && !looksLikeInvoice(record.request.lightning) && !(record.request.expiresAt !== null && record.request.expiresAt <= now)
     : record.pays === 'lightning-address'));
   const stuck = $derived(ranOut || (open && !payment && !telling && !changed && !doubts.length && !!record?.problem));
-  /** There is a new request, agreed to, that only waits for an answer about the last invoice. */
-  const askedAgain = $derived(doubts.length > 0 && !current && !changed && !!record?.request);
+  /** A next invoice, or a request for one, waits for the buyer's word about these earlier ones. */
+  const earlier = $derived(open && record && !payment && !telling && !changed && (current ? current.expiresAt > now && !reported.includes(current) : record.request) ? inDoubt(record, now, current?.hash) : []);
+  const askedAgain = $derived(earlier.length > 0);
   const shipping = $derived(messages.filter((m): m is MessageOf<'shipping'> => m.type === 'shipping').at(-1));
   const said = $derived(messages.filter((m) => m.note).at(-1)?.note ?? '');
   const minutesLeft = $derived(payment ? Math.max(1, Math.round((payment.expiresAt - now) / 60)) : 0);
   /** Paid for after all, although the order was cancelled. */
   const owed = $derived(!!record?.cancelled && (proven.length > 0 || reported.length > 0));
   /** The invoice "I've paid" and the proof are about: the one on screen, else the latest that might have been paid. */
-  const about = $derived(record && live && !proven.length && !telling ? payment ?? reported.at(-1) ?? (ranOut ? current : undefined) ?? doubts.at(-1) ?? (record.cancelled ? inDoubt(record, now).at(-1) : undefined) : undefined);
+  const about = $derived(record && live && !proven.length && !telling ? payment ?? reported.at(-1) ?? (ranOut ? current : undefined) ?? inDoubt(record, now).at(-1) : undefined);
   const sum = (list: PaymentAttempt[]) => list.reduce((n, a) => n + a.amountSats, 0);
 
   async function buyAgain() {
@@ -140,6 +141,9 @@
       confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), 'The shop has been told'),
     });
   }
+  /** Paid for a cancelled order, or twice: the shop is the only one who can give it back. */
+  const overpaid = $derived(owed && proven.length ? proven : proven.slice(1));
+  const askBack = () => act(() => app.orders.say(orderId, `${owed ? `Order ${orderId} was cancelled, but its payment went through` : `I paid twice for order ${orderId}`}. Please send ${sum(overpaid)} sats back to me. Payment hash: ${overpaid.map((a) => a.hash).join(', ')}`), 'The shop has been asked');
   const askAgain = () => act(() => app.orders.say(orderId, `The payment request for order ${orderId} can’t be paid any more. Please send a new Lightning invoice for ${record?.agreedSats ?? record?.totalSats} sats.`), 'The shop has been asked for a new one');
 </script>
 
@@ -162,11 +166,11 @@
         {:else if changed}
           <div class="placeholder"><strong>{record.quote && !record.agreedSats ? 'The shop has named its price' : 'The shop changed the amount'}</strong><span>You agreed to {record.quote && !record.agreedSats ? 'at least ' : ''}{app.satsWithFiat(record.agreedSats ?? record.totalSats)}.</span><span>It now asks for {app.satsWithFiat(changed.amountSats)}.</span>{#if doubts.length}<span class="warn">The earlier invoice may still have been paid. Only accept if you haven’t paid it.</span>{/if}</div>
         {:else if askedAgain}
-          <div class="placeholder"><strong>Did you pay the last one?</strong><span>The shop has sent another payment request. The earlier one, for {app.satsWithFiat(sum(doubts))}, may have been paid{doubts.some((a) => a.settledAt) ? ': the payment provider says so' : ''}.</span><span>Check your wallet, so you don’t pay twice.</span></div>
+          <div class="placeholder"><strong>Did you pay the last one?</strong><span>There is another invoice for this order. The earlier one, for {app.satsWithFiat(sum(earlier))}, may have been paid{earlier.some((a) => a.settledAt) ? ': the payment provider says so' : ''}.</span><span>Check your wallet, so you don’t pay twice.</span></div>
         {:else if reported.length}
           <div class="placeholder paid"><strong>{reported.some((a) => a.settledAt) ? 'The payment provider says it’s paid' : 'You said you’ve paid'}</strong><span>{app.satsWithFiat(sum(reported))}</span><span>There is no proof of it here, so the shop has no receipt. {reported.some((a) => a.notice === 'sent') ? 'It has your message.' : reported.some((a) => a.notice === 'pending') ? 'Your message isn’t with the shop yet. This TV keeps trying.' : 'You can tell it that you’ve paid.'}</span></div>
         {:else if payment}
-          <QrCode text={`lightning:${payment.invoice}`.toUpperCase()} size="30rem" />
+          <QrCode text={`lightning:${payment.invoice}`.toUpperCase()} size="28rem" />
           <p class="price big">{app.satsWithFiat(payment.amountSats)}</p>
           <p class="small">{payment.provider ? `Paid to ${payment.provider.host}, the provider the shop chose. It calls this payment “${payment.provider.description}”.` : `Invoice sent by the shop, made by the Lightning node ${payment.payee.slice(0, 8)}…${payment.payee.slice(-6)}.`} This TV can’t prove that the money reaches the shop.</p>
           <p class="muted">Scan with your phone’s Lightning wallet to pay. {payment.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'} About {minutesLeft} {minutesLeft === 1 ? 'minute' : 'minutes'} left.</p>
@@ -197,13 +201,14 @@
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(async () => { if (doubts.length) notPaidThenAccept(doubts, changed.id); else await app.orders.acceptAmount(orderId, changed.id); })}>Accept {changed.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.declineAmount(orderId, changed.id))}>Don’t accept</button>
           {/if}
-          {#if askedAgain || (ranOut && canRenew)}<button class="btn primary" data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(doubts.length ? doubts : [current!])}>I haven’t paid: show a new invoice</button>
+          {#if askedAgain || (ranOut && canRenew)}<button class="btn primary" data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(askedAgain ? earlier : doubts.length ? doubts : [current!])}>I haven’t paid: show a new invoice</button>
           {:else if stuck && canRenew}<button class="btn primary" data-focusable data-key="renew" disabled={busy} onclick={() => act(() => app.orders.renewInvoice(orderId))}>Try again</button>
           {:else if stuck}<button class="btn primary" data-focusable data-key="ask-again" disabled={busy} onclick={askAgain}>Ask the shop for a new one</button>{/if}
           {#if about}
             {#if !about.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(about)}>{about.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
             <button class="btn" data-focusable data-key="proof" disabled={busy} onclick={() => enterProof(about)}>Enter proof of payment</button>
           {/if}
+          {#if overpaid.length}<button class="btn" data-focusable data-key="ask-back" disabled={busy} onclick={askBack}>Ask for the money back</button>{/if}
           {#if live && hasWork(record)}<button class="btn" data-focusable data-key="resend" disabled={busy} onclick={resend}>{busy ? 'Sending…' : 'Send again now'}</button>{/if}
           <!-- Never disabled: the highlight starts here, and must not slide on to a button that does something. -->
           {#if live}<button class="btn" data-focusable data-autofocus data-key="check" aria-busy={checking} onclick={() => check()}>{checking ? 'Checking…' : 'Check for an answer'}</button>{/if}
@@ -219,7 +224,7 @@
 
 <style>
   .cols { display: grid; grid-template-columns: auto 1fr; gap: 4rem; align-items: start; }
-  .pay { display: grid; gap: 1.2rem; justify-items: center; max-width: 44rem; }
+  .pay { display: grid; gap: 1rem; justify-items: center; max-width: 44rem; }
   .placeholder { width: 36rem; height: 36rem; background: var(--surface); border-radius: calc(var(--radius) * 1.5); display: grid; place-content: center; gap: 1rem; padding: 3rem; text-align: center; color: var(--muted); }
   .placeholder strong { font-size: 2.6rem; color: var(--dry); }
   .placeholder.paid strong { color: var(--fg); }

@@ -667,6 +667,29 @@ describe('nobody pays twice without being asked', () => {
     expect(sent).toEqual([['payment', 'lightning', first.invoice, w.provider.invoices[0]!.preimage], ['payment', 'lightning', second.invoice, w.provider.invoices[1]!.preimage]]);
   });
 
+  it('the buyer says no, and then the provider says yes: the second goes away until the buyer is sure', async () => {
+    const w = await invoiced();
+    const first = w.due!;
+    w.now += 700;
+    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
+    const second = w.due!;
+    expect(second.hash).not.toBe(first.hash);
+    w.pay(0, ''); // "settled", with no proof
+    await w.orders.pollPayment(ORDER_ID);
+    expect(w.due).toBeNull();
+    expect(inDoubt(w.record, w.now, second.hash).map((a) => a.hash)).toEqual([first.hash]);
+    // Asked again with that in mind, the buyer's word stands, however often the provider repeats it.
+    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
+    for (let i = 0; i < 3; i++) await w.orders.pollPayment(ORDER_ID);
+    expect(w.due!.hash).toBe(second.hash);
+    expect(reportedOf(w.record)).toEqual([]);
+    // Proof is another matter.
+    w.pay(0);
+    await w.orders.pollPayment(ORDER_ID);
+    expect(w.due).toBeNull();
+    expect(provenOf(w.record).map((a) => a.hash)).toEqual([first.hash]);
+  });
+
   it('one that ran out needs the same word before another is fetched', async () => {
     const w = await invoiced();
     const first = w.due!;

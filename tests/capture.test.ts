@@ -88,7 +88,6 @@ beforeAll(async () => {
   const cart = new Cart(localCartStore());
   cart.add(parseProduct(listing)!);
   const dispatcher = new Dispatcher(true);
-  dispatcher.goLive(true);
   history = new OrderHistory(localHistoryStore());
   orders = new Orders({
     dispatcher, history, mailbox: makeMailbox({ ordering: true, webSocket: net.WebSocket, waitMs: 4000, graceMs: 100 }), relays: READ, directories: [DIRECTORY],
@@ -107,6 +106,13 @@ beforeAll(async () => {
     expect(c.blockers).toEqual([]);
     expect(await orders.place(form, orders.draft(form, c, { rates: {}, at: 0 }, BUYER), cart.lines)).toEqual({ state: 'placed', waiting: '' });
   };
+
+  // A practice order first, with the same details: it is searched along with the rest.
+  const practice: OrderForm = { orderId: 'practice-order-1', merchant: MERCHANT, shipping: SHIP, delivery, note: NOTE, posted: null };
+  const before = await orders.checkUp(MERCHANT, cart.lines);
+  expect((await orders.place(practice, orders.draft(practice, before, { rates: {}, at: 0 }, BUYER), cart.lines)).state).toBe('practice');
+  expect([...SHOP_INBOX, MY_INBOX, SIGNER].flatMap((r) => relays[r]!.published)).toEqual([]);
+  dispatcher.goLive(true);
 
   await buy(PAID);
   await shopSays(statusUpdate({ order: PAID, to: BUYER, at: now + 1, status: 'pending', content: SHOP_WROTE }));

@@ -387,10 +387,6 @@
         <p class="total">{d.quote ? 'At least' : 'Total'} <span class="price">{app.satsWithFiat(d.totalSats)}</span></p>
         {#if d.quote}<p>The shop has the last word on the delivery cost. You’ll be asked before you pay a different amount.</p>{/if}
         <p>{d.physical ? `Delivering to ${d.delivery.name}, ${d.delivery.city}, ${d.delivery.country}` : `Sent to ${d.delivery.email}`}</p>
-        <h3>Who can see what</h3>
-        <p class="small muted">This order and {d.physical ? 'your delivery details' : 'your email address'} are private between you and the shop. They go straight to the shop, and not through a marketplace. Only your own phone also sees them, to lock them.</p>
-        <p class="small muted">Relays still see some facts: that this shop got a message and that you did (it’s your copy), when and how big, and this TV’s internet address. They can also see which listings, shop and account this TV looks up.</p>
-        <p class="small muted">The payment provider sees the amount and when it’s paid{pays === 'lightning-address' ? ', and this TV’s internet address' : ''}. It isn’t told what you bought or where it goes.</p>
         <h3>Paying</h3>
         <p class="small muted">{pays === 'lightning-address'
           ? LUD16_PAYMENT === 'straight-away' ? 'An invoice appears as soon as the order is in the shop’s inbox.' : 'Once the shop answers, an invoice appears here for your phone wallet. Until then there is nothing to pay.'
@@ -401,6 +397,10 @@
         <button class="btn" data-focusable data-key="message" onclick={() => showMessage(d)}>Show the message</button>
         <button class="btn" data-focusable data-key="change" onclick={() => (step = 'details')}>Change details</button>
         {#if app.mode === 'live' && !app.userPubkey}<p class="warn">Sign in with your phone to place a live order.</p>{/if}
+        <h3>Who can see what</h3>
+        <p class="small muted">This order and {d.physical ? 'your delivery details' : 'your email address'} are private between you and the shop. They go straight to the shop, and not through a marketplace. Only your own phone also sees them, to lock them.</p>
+        <p class="small muted">Relays still see some facts: that this shop got a message and that you did (it’s your copy), when and how big, and this TV’s internet address. They can also see which listings, shop and account this TV looks up.</p>
+        <p class="small muted">The payment provider sees the amount and when it’s paid{pays === 'lightning-address' ? ', and this TV’s internet address' : ''}. It isn’t told what you bought or where it goes.</p>
       </aside>
     </div>
   {:else}

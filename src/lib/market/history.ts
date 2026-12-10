@@ -128,8 +128,8 @@ export const WATCH_S = 24 * 3600;
 
 export const currentOf = (r: OrderRecord): PaymentAttempt | undefined => r.attempts.find((a) => a.hash === r.current);
 export const provenOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => a.provenAt);
-/** Somebody says it has been paid, and nothing proves it. */
-export const reportedOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => !a.provenAt && (a.settledAt || a.saidPaidAt));
+/** Somebody says it has been paid, and nothing proves it. (Not if the buyer has heard that and says otherwise.) */
+export const reportedOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => !a.provenAt && !a.notPaid && (a.settledAt || a.saidPaidAt));
 export const mightSettle = (a: PaymentAttempt, now: number): boolean => !a.provenAt && now < a.expiresAt + WATCH_S;
 /** Invoices that may have been paid, as far as anybody here knows: no other is shown until the buyer says. */
 export const inDoubt = (r: OrderRecord, now: number, except = ''): PaymentAttempt[] =>

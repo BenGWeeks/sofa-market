@@ -498,7 +498,7 @@ export class Orders {
   /** "I haven't paid those": only then may another invoice be shown. They are still watched. */
   sayNotPaid(orderId: string, hashes: string[]): Promise<void> {
     return this.locked(orderId, async () => {
-      for (const a of this.own(orderId).attempts) if (hashes.includes(a.hash) && !a.provenAt) this.patchAttempt(orderId, a.hash, { notPaid: true, saidPaidAt: undefined, settledAt: undefined, notice: undefined });
+      for (const a of this.own(orderId).attempts) if (hashes.includes(a.hash) && !a.provenAt) this.patchAttempt(orderId, a.hash, { notPaid: true, saidPaidAt: undefined, notice: undefined });
       this.clearExpired(orderId);
       await this.offer(orderId);
     });
@@ -581,7 +581,8 @@ export class Orders {
       const answer = await checkSettled(verifyUrl!, this.net).catch(() => null);
       if (!answer?.settled) continue;
       if (!answer.preimage) {
-        if (!this.own(orderId).attempts.find((a) => a.hash === hash)?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()) });
+        // News, so it counts for more than an earlier "I haven't paid": the buyer is asked once more.
+        if (!this.own(orderId).attempts.find((a) => a.hash === hash)?.settledAt) this.patchAttempt(orderId, hash, { settledAt: Math.floor(this.now()), notPaid: undefined });
       } else if (await preimageMatches(answer.preimage, hash)) this.settle(orderId, hash, answer.preimage);
       // A proof that doesn't fit the invoice means the answer isn't about this payment.
     }
