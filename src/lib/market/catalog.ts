@@ -30,6 +30,8 @@ export const DELETIONS_WAIT_MS = 1300;
 export const CHECKED_FOR_MS = 60_000;
 /** How long a list that a marketplace is missing from is good enough for the next screen. */
 export const GAPS_FOR_MS = 30_000;
+/** How long the first screen waits for the main listings its sizes and colours belong to. */
+export const QUICK_LOOKUP_MS = 1000;
 
 /** `partial`: whether a marketplace's relay failed to answer, so there may be more. Known a little after the list. */
 export type Listings = Product[] & { partial?: Promise<boolean> };
@@ -139,11 +141,12 @@ export class Catalog {
   /**
    * One card per thing for sale: sizes and colours published as listings of their own are
    * replaced by the main listing they belong to (or, if that can't be found, by one of them).
+   * `quick`: a first screen is waiting, so don't look for long.
    */
-  private async collapse(products: Listings): Promise<Listings> {
+  private async collapse(products: Listings, quick = false): Promise<Listings> {
     const have = new Set(products.map((p) => p.address));
     const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].slice(0, 100);
-    const parents = new Map((missing.length ? await this.byAddresses(missing, undefined, []).catch(() => []) : []).map((p) => [p.address, p]));
+    const parents = new Map((missing.length ? await this.byAddresses(missing, undefined, { key: [], ...(quick ? { quick, maxWaitMs: QUICK_LOOKUP_MS } : {}) }).catch(() => []) : []).map((p) => [p.address, p]));
     const shown = new Set<string>(), out: Product[] = [];
     for (const p of products) {
       const main = (p.parent && parents.get(p.parent)) || p;
@@ -157,7 +160,7 @@ export class Catalog {
 
   /** The newest listings, as soon as one relay has sent its own; then, through `whole`, all of them. */
   async latest(limit = 120, whole?: (list: Product[], partial: boolean) => void): Promise<Listings> {
-    return this.collapse(real(await this.listings({ limit }, { quick: true }, whole)));
+    return this.collapse(real(await this.listings({ limit }, { quick: true }, whole)), true);
   }
 
   /** The same, shared: Home, Shops and Categories all start from the newest listings. */
@@ -192,14 +195,13 @@ export class Catalog {
     return this.collapse(wanted.map((a) => byAddr.get(a)).filter((p): p is Product => !!p));
   }
 
-  /** `key`: the relays worth waiting longer for, if not the marketplaces' own. */
-  async byAddresses(addresses: string[], onMissing?: () => void, key = this.opts.marketRelays ?? []): Promise<Product[]> {
+  async byAddresses(addresses: string[], onMissing?: () => void, options?: QueryOptions): Promise<Product[]> {
     const wanted = new Set(addresses.filter((a) => parseAddress(a)?.kind === KIND.PRODUCT));
     if (!wanted.size) return [];
     const parts = [...wanted].map((a) => parseAddress(a)!);
     // Count the listings asked for: old versions, and other shops' ids that happen to match, don't help.
     const waiting = new Set(wanted);
-    const events = await this.q({ kinds: [KIND.PRODUCT], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] }, { onEvent: (ev) => { waiting.delete(addressOf(ev)); }, enough: () => !waiting.size, key, onDone: (_all, missing) => { if (missing.length) onMissing?.(); } });
+    const events = await this.q({ kinds: [KIND.PRODUCT], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] }, { ...options, onEvent: (ev) => { waiting.delete(addressOf(ev)); }, enough: () => !waiting.size, onDone: (_all, missing) => { if (missing.length) onMissing?.(); } });
     return this.accept(events.filter((ev) => wanted.has(addressOf(ev))));
   }
 

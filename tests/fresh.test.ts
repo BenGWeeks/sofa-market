@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { GAPS_FOR_MS, Catalog } from '../src/lib/market/catalog';
+import { GAPS_FOR_MS, QUICK_LOOKUP_MS, Catalog } from '../src/lib/market/catalog';
 import { Faces, RETRY_MS, keyFragment, standInName, type AskProfiles } from '../src/lib/market/faces';
 import { inStock } from '../src/lib/market/model';
 import { isPublicHost, parseProduct, safeUrl } from '../src/lib/market/parse';
@@ -217,6 +217,14 @@ describe('sizes and colours', () => {
     const onlyOptions = (events: typeof all) => new Catalog({ relays: ['wss://r.example'], query: async (r, f, o) => (await fakeQuery(events)(r, f, o)).filter((e) => f['#d'] || e !== shoe) });
     expect((await onlyOptions(all).latest()).map((p) => p.title)).toEqual(['Item shoe']);
     expect(await onlyOptions(all.slice(1)).latest()).toHaveLength(1);
+  });
+
+  it('doesn’t keep the first screen waiting for a main listing nobody has', async () => {
+    const query = vi.fn<Query>(fakeQuery([size('s9', '9'), size('s10', '10')]));
+    const c = new Catalog({ relays: ['wss://r.example'], query });
+    const lookups = () => query.mock.calls.filter(([, f]) => f['#d']).map(([, , o]) => o?.maxWaitMs);
+    expect(await c.recent(100)).toHaveLength(1);
+    expect(lookups()).toContain(QUICK_LOOKUP_MS);
   });
 
   it('ignores a claim to belong to another shop’s listing', () => {
