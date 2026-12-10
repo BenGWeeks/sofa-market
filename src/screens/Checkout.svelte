@@ -273,7 +273,7 @@
           <h2>Shipping</h2>
           {#each checkup?.options ?? [] as o (o.coord)}
             <button class="opt" class:on={chosen?.coord === o.coord} data-focusable data-key="ship-{o.coord}" onclick={() => (shipping = o.coord)}>
-              <span>{o.title}{#if o.duration} · {o.duration}{/if}</span><span class="price">{formatListed(o.price)}</span>
+              <span>{[o.title, o.duration].filter(Boolean).join(' · ')}</span><span class="price">{formatListed(o.price)}</span>
             </button>
             {#each [coverNote(o), ...o.caveats].filter(Boolean) as c (c)}<p class="small muted">{c}</p>{/each}
           {/each}

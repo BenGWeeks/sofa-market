@@ -119,7 +119,7 @@
         {:else if changed}
           <div class="placeholder"><strong>The shop changed the amount</strong><span>You agreed to {app.satsWithFiat(record.totalSats)}.</span><span>It now asks for {app.satsWithFiat(changed.amountSats)}.</span><span>Nothing has been paid.</span></div>
         {:else if payment}
-          <QrCode text={`lightning:${payment.invoice}`.toUpperCase()} size="36rem" />
+          <QrCode text={`lightning:${payment.invoice}`.toUpperCase()} size="33rem" />
           <p class="price big">{app.satsWithFiat(payment.amountSats)}</p>
           <p class="muted">Scan with your phone’s Lightning wallet to pay. {payment.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'} About {minutesLeft} {minutesLeft === 1 ? 'minute' : 'minutes'} left.</p>
         {:else if stuck}
@@ -137,7 +137,7 @@
         <p><ShopName pubkey={record.merchant} /></p>
         {#each record.lines as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         <p>Total <span class="price">{app.satsWithFiat(record.request?.agreed ? record.request.amountSats : record.totalSats)}</span></p>
-        <p>Status: <strong>{progress(record)}</strong></p>
+        <p>Status: <strong>{progress(record, now)}</strong></p>
         {#if shipping?.tracking}<p>Tracking: {shipping.carrier ? `${shipping.carrier} ` : ''}{shipping.tracking}</p>{/if}
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
         {#if said}<p class="muted">Shop says: “{said}”</p>{/if}
@@ -152,7 +152,8 @@
           {/if}
           {#if payment || ranOut}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={sayPaid}>I’ve paid</button>{/if}
           {#if live && (record.stage === 'sending' || record.receipt === 'pending' || record.cancelNotice === 'pending')}<button class="btn" data-focusable data-key="resend" disabled={busy} onclick={resend}>{busy ? 'Sending…' : 'Send again now'}</button>{/if}
-          {#if live}<button class="btn" data-focusable data-autofocus data-key="check" disabled={checking} onclick={() => check()}>{checking ? 'Checking…' : 'Check for an answer'}</button>{/if}
+          <!-- Never disabled: the highlight starts here, and must not slide on to a button that does something. -->
+          {#if live}<button class="btn" data-focusable data-autofocus data-key="check" aria-busy={checking} onclick={() => check()}>{checking ? 'Checking…' : 'Check for an answer'}</button>{/if}
           {#if open}<button class="btn" data-focusable data-key="cancel" disabled={busy} onclick={cancel}>Cancel order</button>{/if}
           <button class="btn" data-focusable data-key="buy-again" disabled={reordering || !record.lines.length} onclick={buyAgain}>{reordering ? 'Checking the shop…' : 'Buy again'}</button>
           <button class="btn" data-focusable onclick={() => app.router.tabTo({ name: 'orders' })}>All orders</button>

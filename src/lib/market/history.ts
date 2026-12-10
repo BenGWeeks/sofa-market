@@ -114,12 +114,12 @@ function revive(v: unknown): OrderRecord | null {
 export const MAX_RECORDS = 200;
 
 /** Where an order is, in a few words for the list and the order's own page. */
-export function progress(r: OrderRecord): string {
+export function progress(r: OrderRecord, now = Date.now() / 1000): string {
   if (r.mode !== 'live') return 'Not sent';
   if (r.cancelled) return r.cancelled === 'shop' ? 'Cancelled by the shop' : 'Cancelled';
   if (r.stage === 'sending') return 'Not delivered yet';
   if (r.paidAt) return r.status && r.status !== 'pending' ? statusLabel(r.status) : 'Paid';
-  if (r.payment) return 'Ready to pay';
+  if (r.payment) return r.payment.expiresAt > now ? 'Ready to pay' : 'The invoice has run out';
   return r.answered ? 'The shop has answered' : 'Waiting for the shop';
 }
 

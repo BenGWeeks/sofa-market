@@ -18,8 +18,7 @@
       <div class="item">
         <button class="order" data-focusable data-key="o-{r.orderId}" onclick={() => app.router.push({ name: 'order', orderId: r.orderId })}>
           <span class="mode-label" class:live={r.mode === 'live'}>{r.mode === 'live' ? 'LIVE' : 'DRY RUN'}</span>
-          <span class="what">{r.lines.map((l) => `${l.quantity} × ${l.title}`).join(', ')}</span>
-          <span class="muted small">{when(r.createdAt)}</span>
+          <span class="what"><span class="items">{r.lines.map((l) => `${l.quantity} × ${l.title}`).join(', ')}</span><span class="muted small">{when(r.createdAt)}</span></span>
           <span class="price">{(r.payment?.amountSats ?? r.totalSats).toLocaleString('en')} sats</span>
           <span class="small">{progress(r)}</span>
         </button>
@@ -30,7 +29,8 @@
 </section>
 
 <style>
-  .item { display: grid; grid-template-columns: 1fr 16rem; gap: 1.2rem; align-items: stretch; }
-  .order { display: grid; grid-template-columns: 9rem 1fr 16rem 14rem 16rem; gap: 1.6rem; align-items: center; padding: 1.4rem 1.8rem; border-radius: var(--radius); background: var(--surface); }
-  .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr) 14rem; gap: 1.2rem; align-items: stretch; }
+  .order { display: grid; grid-template-columns: 8rem minmax(0, 1fr) auto 15rem; gap: 1.6rem; align-items: center; padding: 1.4rem 1.8rem; border-radius: var(--radius); background: var(--surface); }
+  .what { display: grid; gap: 0.3rem; min-width: 0; }
+  .items { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 </style>
