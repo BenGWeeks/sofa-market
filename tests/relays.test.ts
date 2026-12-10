@@ -197,7 +197,7 @@ describe('a budget, for strangers’ content', () => {
     },
   });
   const deliver = (id: string) => (on: RelayLikeSub[1]) => on.onevent(ev(id));
-  const ask = async (plan: Record<string, Step>, budget: { perRelay: number; total: number }) => {
+  const ask = async (plan: Record<string, Step>, budget: { perRelay: number; total: number; maxContent?: number }) => {
     const closes: string[] = [];
     let complete: boolean | undefined;
     const r = makeQuery(scripted(plan, closes))(Object.keys(plan), { kinds: [1] }, { budget, onDone: (_a, _m, all) => { complete = all; } });
@@ -223,11 +223,25 @@ describe('a budget, for strangers’ content', () => {
     expect(got.complete).toBe(false);
   });
 
-  it('has no shared size ceiling: the event counts are the limit', async () => {
-    const big = (i: number) => (on: RelayLikeSub[1]) => on.onevent({ ...ev(`big${i}`), content: 'x'.repeat(250_000) });
-    const got = await ask({ a: { at: 10, send: Array.from({ length: 110 }, (_, i) => big(i)) } }, { perRelay: 300, total: 1500 }); // 27.5 MB
-    expect(got.ids).toHaveLength(110);
-    expect(got.complete).toBe(true);
+  it('closes the last relay to be cut off once, even though that ends the question', async () => {
+    const flood = Array.from({ length: 5 }, (_, i) => deliver(`x${i}`));
+    const got = await ask({ a: { at: 10, send: flood, eose: false } }, { perRelay: 3, total: 100 });
+    expect(got.closes).toEqual(['a']);
+    expect(got.complete).toBe(false);
+  });
+
+  const big = (i: number, chars = 250_000) => (on: RelayLikeSub[1]) => on.onevent({ ...ev(`big${i}`), content: 'x'.repeat(chars) });
+
+  it('has no shared size ceiling, but drops what is too big to use, after counting it', async () => {
+    // 27.5 MB, every event over the limit: none kept, each one counted (so the relay is cut off).
+    const huge = await ask({ a: { at: 10, send: Array.from({ length: 110 }, (_, i) => big(i)) }, b: { at: 10, send: [deliver('b')] } }, { perRelay: 100, total: 1500, maxContent: 64_000 });
+    expect(huge.ids).toEqual(['b']);
+    expect(huge.complete).toBe(false);
+    // Within the limit, as many as the counts allow, past any size ceiling.
+    const fine = await ask({ a: { at: 10, send: Array.from({ length: 110 }, (_, i) => big(i)) } }, { perRelay: 300, total: 1500 });
+    expect(fine.ids).toHaveLength(110);
+    const small = await ask({ a: { at: 10, send: [big(1, 64_000), big(2, 64_001)] } }, { perRelay: 300, total: 1500, maxContent: 64_000 });
+    expect(small.ids).toEqual(['big1']);
   });
 
   it('with no relay to ask, is not a whole answer', async () => {
@@ -237,3 +251,16 @@ describe('a budget, for strangers’ content', () => {
   });
 });
 
+describe('an ordinary question (no budget)', () => {
+  it('says it was cut short when the size ceiling ended it', async () => {
+    const event = (i: number): NostrEvent => ({ ...ev(`e${i}`), content: 'x'.repeat(250_000) });
+    const connect: Connect = async (url) => ({
+      subscribe: (_f, on) => { setTimeout(() => { if (url === 'a') on.onevent(ev('a1')); else for (let i = 0; i < 110; i++) on.onevent(event(i)); if (url === 'a') on.oneose(); }, url === 'a' ? 5 : 10); return { close() {} }; },
+    });
+    let complete: boolean | undefined;
+    const r = makeQuery(connect)(['a', 'b'], { kinds: [1] }, { onDone: (_a, _m, all) => { complete = all; } });
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS + 1);
+    expect((await r).length).toBeLessThan(111);
+    expect(complete).toBe(false);
+  });
+});

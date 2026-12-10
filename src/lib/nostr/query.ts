@@ -32,12 +32,14 @@ export interface QueryOptions {
    * cut short: a relay was cut off, the total was reached, or no relay finished at all. A slow relay
    * left behind as usual (see GRACE_MS) is not that.
    */
-  budget?: { perRelay: number; total: number };
+  budget?: Budget;
   /** Wait for the `key` relays for as long as there is, not just a little longer than for the others. */
   patient?: boolean;
   /** Stop waiting for stragglers as soon as this says there is enough. `open`: key relays still to finish. */
   enough?: (open: number) => boolean;
 }
+/** `maxContent`: an event whose content is longer is counted, then dropped (never kept for later). */
+export interface Budget { perRelay: number; total: number; maxContent?: number }
 export type Query = (relays: string[], filter: Filter, options?: QueryOptions) => Promise<NostrEvent[]>;
 
 /** Too few relays answered to say that there is nothing to show. */
@@ -138,6 +140,8 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
         if (budget && ++received > budget.total) { cut = true; finish(); return false; }
         if (++sent <= perRelay) return true;
         if (!done) {
+          // Closed here, once, and first: finish() (which this may lead to) won't close it again.
+          if (sub) { subs.delete(sub); sub.close(); }
           if (budget) {
             // Cut off: not an answer (so no grace for the others), just one relay fewer to wait for.
             cut = true;
@@ -146,8 +150,6 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
             if (key.includes(url)) keysOpen--;
             if (ended === relays.length) finish();
           } else end(true);
-          // Closed here, once: finish() won't close it again.
-          if (sub) { subs.delete(sub); sub.close(); }
         }
         return false;
       };
@@ -159,11 +161,13 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
             // With a budget every delivery counts, once, duplicates too (the library doesn't always
             // spot one by its id first); without, as it always was.
             if (budget ? !within() || found.has(ev.id) : found.has(ev.id) || !within()) return;
+            // Charged, and then not kept if it is too big to be used at all.
+            if (budget?.maxContent !== undefined && (typeof ev.content !== 'string' || ev.content.length > budget.maxContent)) return;
             const size = sizeOf(ev);
             if (size === Infinity) return;
             chars += size;
             // (With a budget, its event counts are the limit instead.)
-            if (!budget && chars > MAX_TOTAL_CHARS) { finish(); return; }
+            if (!budget && chars > MAX_TOTAL_CHARS) { cut = true; finish(); return; }
             found.set(ev.id, ev);
             onEvent?.(ev);
             if (enough?.(keysOpen)) grace ??= setTimeout(finish, GRACE_MS);

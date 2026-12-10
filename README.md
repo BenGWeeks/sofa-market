@@ -231,6 +231,7 @@ Everything in a review comes from a stranger, so:
 - **Limits.** Text is plain and capped at 1,000 characters. At most 200 reviews and 50 comments are
   shown, none dated more than a minute ahead. Each relay may send at most 300 events for a page's
   reviews (100 for comments), rejected ones counting too: past that, that relay alone is cut off.
+  One over 64,000 characters is counted and then dropped, never kept.
   At most 1,500 (500) are read from all of them together. If the answer was cut short (a relay cut
   off, that total reached, or no relay finishing), for reviews or for comments, the section says
   "Some relays didn't answer: there may be more." A slow relay left behind as usual doesn't count. A shop's

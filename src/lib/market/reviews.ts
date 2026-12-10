@@ -20,6 +20,8 @@ export const COMMENT_KIND = 1111;
 /** The most reviews (after keeping one per author and listing) and comments kept for one page. */
 export const MAX_REVIEWS = 200;
 export const MAX_COMMENTS = 50;
+/** The longest review or comment content looked at (longer is not one: never kept, never read). */
+export const MAX_CONTENT = 64_000;
 /** Review and comment text, in characters. */
 export const MAX_TEXT = 1000;
 const MAX_CATEGORIES = 6;
@@ -29,8 +31,8 @@ export const AHEAD_S = 60;
  * How many events one page's reviews or comments may take from each relay (more, and that relay
  * alone is cut off) and from all of them together. Rejected events count too.
  */
-export const REVIEW_BUDGET = { perRelay: 300, total: 1500 };
-export const COMMENT_BUDGET = { perRelay: 100, total: 500 };
+export const REVIEW_BUDGET = { perRelay: 300, total: 1500, maxContent: MAX_CONTENT };
+export const COMMENT_BUDGET = { perRelay: 100, total: 500, maxContent: MAX_CONTENT };
 
 /** What was found, and whether it was cut short: a relay cut off, the total reached, or no relay finishing. */
 export interface Found<T> { items: T[]; partial: boolean }
@@ -49,7 +51,7 @@ const score = (v: unknown): number | null => {
 
 /** A review of one of `listings` (their addresses), or null. */
 export function parseReview(ev: NostrEvent, listings: ReadonlySet<string>, now = Date.now() / 1000): Review | null {
-  if (ev.kind !== REVIEW_KIND || ev.content.length > 64_000 || ev.created_at > now + AHEAD_S) return null;
+  if (ev.kind !== REVIEW_KIND || ev.content.length > MAX_CONTENT || ev.created_at > now + AHEAD_S) return null;
   const d = ev.tags.find((t) => t[0] === 'd')?.[1];
   if (typeof d !== 'string' || !d.startsWith('a:') || !listings.has(d.slice(2))) return null;
   let thumb: number | null = null;
@@ -119,7 +121,7 @@ export function summarise(reviews: readonly Review[]): Summary {
  * `K` tag, 30402. Two roots (or two root kinds) is no root at all. Plain text only, as NIP-22 says.
  */
 export function parseComment(ev: NostrEvent, address: string, now = Date.now() / 1000): Comment | null {
-  if (ev.kind !== COMMENT_KIND || ev.content.length > 64_000 || ev.created_at > now + AHEAD_S) return null;
+  if (ev.kind !== COMMENT_KIND || ev.content.length > MAX_CONTENT || ev.created_at > now + AHEAD_S) return null;
   const roots = ev.tags.filter((t) => t[0] === 'A'), kinds = ev.tags.filter((t) => t[0] === 'K');
   if (roots.length !== 1 || kinds.length !== 1 || roots[0]![1] !== address || kinds[0]![1] !== '30402') return null;
   const text = cleanBlock(ev.content, MAX_TEXT);
