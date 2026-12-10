@@ -53,7 +53,7 @@ const screens: [string, Screen, string][] = [
   ['Home', { name: 'home' }, '.card .title'],
   ['Shops', { name: 'shops' }, '.shop'],
   ['a category', { name: 'category', tag: 'kitchen' }, '.card .title'],
-  ['Categories', { name: 'categories' }, '.cat .name'],
+  ['Categories', { name: 'categories' }, '.words .cat .name'],
   ['Search', { name: 'search', query: 'mug' }, '.card .title'],
 ];
 
@@ -81,12 +81,12 @@ describe('listings that arrive late', () => {
       [PLEB]: { after: 2500, events: [item('New mug', 2, NOW + 100), item('Old mug', 0)] },
     }, screen);
     await pass(1800);
-    const before = [...document.querySelectorAll<HTMLElement>('.content [data-key^="p-"], .content .shop')];
+    const before = [...document.querySelectorAll<HTMLElement>('.content .card, .content .shop')];
     expect(before).toHaveLength(2);
     before[1]!.focus();
     const keys = before.map((e) => e.dataset.key), names = texts('.card .title');
     await pass(6000);
-    const after = [...document.querySelectorAll<HTMLElement>('.content [data-key^="p-"], .content .shop')];
+    const after = [...document.querySelectorAll<HTMLElement>('.content .card, .content .shop')];
     expect(after).toHaveLength(3);
     expect(after.slice(0, 2)).toEqual(before); // the very same elements, in the same places
     expect(after.slice(0, 2).map((e) => e.dataset.key)).toEqual(keys);
@@ -98,7 +98,7 @@ describe('listings that arrive late', () => {
     const pleb: FakeRelay = { after: 2500, events: [item('New mug', 2, NOW + 100)] };
     await start({ [GENERAL]: { after: 10, events: [item('Old mug', 0), item('Old mug two', 1, NOW - 5)] }, [PLEB]: pleb }, screen);
     await pass(8000);
-    const keys = () => [...document.querySelectorAll<HTMLElement>('.content [data-key^="p-"], .content .shop')].map((e) => e.dataset.key!);
+    const keys = () => [...document.querySelectorAll<HTMLElement>('.content .card, .content .shop')].map((e) => e.dataset.key!);
     const before = keys();
     expect(before).toHaveLength(3);
     document.querySelector<HTMLElement>(`[data-key="${before[2]}"]`)!.focus();
@@ -115,25 +115,18 @@ describe('listings that arrive late', () => {
     void app.catalog.check(addressOf('Old mug'));
     await pass(6000);
     await goBack();
-    expect(keys()).toEqual([before[1], before[2]]);
+    // Home's rows keep its place, marked; a plain list closes up.
+    if (screen.name === 'home') { expect(keys()).toEqual(before); expect(texts('.card.gone .title')).toEqual(['Old mug']); } else expect(keys()).toEqual([before[1], before[2]]);
   });
 
   it('Categories: new ones go after those on screen', async () => {
     await start({ [GENERAL]: { after: 10, events: [item('Old mug')] }, [PLEB]: { after: 2500, events: [1, 2, 3].map((n) => item(`Tee ${n}`, 1, NOW, [['t', 'clothing']])) } }, { name: 'categories' });
     await pass(1800);
-    expect(texts('.cat .name')).toEqual(['kitchen']);
+    expect(texts('.words .cat .name')).toEqual(['kitchen']);
     await pass(6000);
-    expect(texts('.cat .name')).toEqual(['kitchen', 'clothing']);
+    expect(texts('.words .cat .name')).toEqual(['kitchen', 'clothing']);
   });
 
-  it('Home: nothing below the listings shows until they have stopped growing, so nothing is pushed down', async () => {
-    await start({ [GENERAL]: { after: 10, events: [item('Old mug')] }, [PLEB]: { after: 2500, events: [item('New mug', 1)] } });
-    await pass(1800);
-    expect(texts('h2')).toEqual(['Just listed']);
-    expect(page()).toMatch(/Looking for more/);
-    await pass(6000);
-    expect(texts('h2')).toEqual(['Just listed', 'Busy shops', 'Browse by category']);
-  });
 });
 
 describe('what is on screen stays', () => {

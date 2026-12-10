@@ -21,6 +21,8 @@ export class Place {
   /** Shipping options still being looked up for what is on screen. */
   asking = $state(0);
   readonly on = $derived(filtering(this.filters));
+  /** What was asked for, in one word: a list made for another one has to be read again. */
+  readonly about = $derived(this.on ? `${this.country} ${this.filters.to} ${this.filters.from} ${this.filters.unsaid}` : '');
   #delivery: Delivery;
   /** Options asked for, found or not. */
   #asked = new Bounded<string, number>(4000);

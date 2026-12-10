@@ -53,6 +53,8 @@ export function countryName(code: string): string {
 export const shortCountry = (code: string): string => countryName(code).replace(/^the /, '');
 
 const ALL = [...new Set(ALPHA2.values())];
+/** To choose from, by name. */
+export const COUNTRIES: readonly { code: string; name: string }[] = ALL.map((code) => ({ code, name: code === 'GB' ? 'United Kingdom' : code === 'US' ? 'United States' : countryName(code) })).sort((a, b) => a.name.localeCompare(b.name));
 const NAMES = new Map<string, string[]>();
 const namesOf = (code: string): string[] => {
   let n = NAMES.get(code);

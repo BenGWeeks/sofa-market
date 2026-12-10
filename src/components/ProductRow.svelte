@@ -1,0 +1,56 @@
+<script lang="ts">
+  /**
+   * One shelf: cards side by side, the next ones peeping in, and "See all" at the end once no more
+   * can come. `waiting`: its place is kept while its first listings are on their way.
+   */
+  import { app } from '../lib/app.svelte';
+  import type { Row } from '../lib/market/visit.svelte';
+  import ProductCard from './ProductCard.svelte';
+  import ShopName from './ShopName.svelte';
+  import Incomplete from './Incomplete.svelte';
+  let { row, waiting = false, down = false, partial, onretry }: { row: Row; waiting?: boolean; down?: boolean; partial?: Promise<boolean>; onretry?: () => void } = $props();
+  const seeAll = () => app.router.push(row.shop ? { name: 'shop', pubkey: row.shop, market: row.cards[0]!.market } : { name: 'list', id: row.id });
+</script>
+
+<section class="shelf" aria-label={row.label}>
+  <div class="head">
+    <h2>{row.label}{#if row.shop}: <ShopName pubkey={row.shop} />{/if}</h2>
+    {#if onretry && row.cards.length}<Incomplete {partial} {onretry} />{/if}
+  </div>
+  {#if row.cards.length}
+    <div class="strip" data-strip={row.id}>
+      {#each row.cards as p (p.address)}<ProductCard product={p} name="{row.id}-" shops={!row.shop} />{/each}
+      {#if row.done}
+        <button class="all" data-focusable data-key="all-{row.id}" onclick={seeAll}><span>See all</span><span class="small muted">{row.shop ? 'Visit the shop' : row.label}</span></button>
+      {/if}
+    </div>
+  {:else}
+    <!-- The same height as a row of cards, so what is below never moves. -->
+    <div class="strip still" class:quiet={!waiting}>
+      {#each [0, 1, 2, 3, 4] as i (i)}<div class="ghost"><div class="art"></div><div class="meta"></div></div>{/each}
+      {#if !waiting}
+        <div class="over">
+          {#if down}
+            <p role="alert">Can’t reach the marketplaces, so there is nothing new to show.</p>
+            <button class="btn" data-focusable data-key="retry" onclick={onretry}>Try again</button>
+          {:else}<p class="muted">{app.place.on ? 'Nothing new that fits your filters.' : 'No listings found yet.'}</p>{/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
+</section>
+
+<style>
+  .shelf { display: grid; gap: 1rem; min-width: 0; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 3rem; min-height: 2.6rem; }
+  .head h2 { font-size: 1.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Five cards and a glimpse of the sixth. The padding leaves room for the focus ring, which a strip would clip. */
+  .strip { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 5 * 1.8rem) / 5.3); gap: 1.8rem; overflow-x: auto; scrollbar-width: none; padding: 1rem; margin: -1rem; }
+  .still { overflow: hidden; }
+  .all { display: grid; place-content: center; justify-items: center; gap: 0.5rem; padding: 1rem; border-radius: calc(var(--radius) * 1.3); background: var(--surface); font-weight: 700; font-size: 1.7rem; text-align: center; }
+  .ghost { border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; }
+  .ghost .art { aspect-ratio: 3 / 2; background: var(--surface-2); }
+  .ghost .meta { height: 11.6rem; }
+  .quiet .ghost { visibility: hidden; }
+  .over { position: absolute; inset: 1rem; display: grid; justify-items: start; align-content: center; gap: 1.4rem; font-size: 1.7rem; }
+</style>

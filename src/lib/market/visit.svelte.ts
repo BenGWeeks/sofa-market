@@ -28,6 +28,7 @@ export const ROWS_AT_FIRST = 4, ROWS_MORE = 3;
 /** How long the favourites' row may hold up the ones below it. */
 const FAVOURITES_FIRST_MS = 1200;
 const READS_AT_ONCE = 2;
+const REST_AFTER_MS = 1500;
 const SAVE_AFTER_MS = 2500;
 /** "See all" stops here. */
 export const MAX_ALL = 120;
@@ -213,6 +214,8 @@ export class Visit {
     } else if (spec.id === 'different') {
       const count = new Map<string, number>();
       for (const p of pool) count.set(categoryOf(p), (count.get(categoryOf(p)) ?? 0) + 1);
+      // With only a few kinds of thing there is nothing different to show.
+      if (count.size < 5) { spec.fits = () => false; return; }
       const rare = new Set([...count].filter(([id]) => id !== 'other').sort((a, b) => a[1] - b[1]).slice(0, Math.max(4, Math.floor(count.size / 2))).map(([id]) => id)).add('other');
       spec.fits = (p) => rare.has(categoryOf(p));
     } else if (spec.id === 'spotlight' && !spec.shop) {
@@ -242,9 +245,9 @@ export class Visit {
           for (; list; list = list.later ? await list.later : undefined) { if (run !== this.#run) return; this.#take(list); }
         } catch { failed++; }
       };
-      // The small read first, so something shows soon; the big one once that has begun to answer.
+      // The small read first, so something shows soon; the big one once that has begun to answer, or has had its chance.
       const newest = reads[0]!();
-      const rest = newest.then(() => follow(reads[1]!), () => follow(reads[1]!));
+      const rest = Promise.race([newest.catch(() => {}), new Promise((r) => setTimeout(r, REST_AFTER_MS))]).then(() => follow(reads[1]!));
       await Promise.all([follow(() => newest, true), rest, ...(d.place.on ? [follow(() => d.place.reaching())] : [])]);
       if (run !== this.#run) return;
       this.down = failed >= 2 && !this.rows[0]!.cards.length;

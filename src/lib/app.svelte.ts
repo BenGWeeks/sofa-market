@@ -8,13 +8,17 @@ import { AddressBook, localAddressStore } from './market/addresses';
 import { conduitAdapter } from './market/adapters';
 import type { PlannedEvent } from './market/adapters/types';
 import { Cart, localCartStore } from './market/cart';
-import { Catalog } from './market/catalog';
+import { Catalog, merged, type Listings } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
 import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
+import { localPlaceStore, type Filters } from './market/filters';
+import { Place } from './market/place.svelte';
+import { localShelfStore } from './market/saved';
+import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
@@ -36,6 +40,10 @@ export class AppState {
   config = readConfig(import.meta.env);
   router = new Router();
   catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
+
+  /** Where they are, and which delivery filters are on. */
+  place = new Place(this.catalog, localPlaceStore(), this.config.country);
+  #visit: Visit | null = null;
 
   cart = new Cart(localCartStore());
   /** Bumped on every cart change so screens re-read `cart`. */
@@ -97,7 +105,7 @@ export class AppState {
   }
 
   async refreshRates(): Promise<void> {
-    try { this.rates = await fetchRates(); } catch { /* fiat display just stays off */ }
+    try { this.rates = await fetchRates(); this.#visit?.changed(); } catch { /* fiat display just stays off */ }
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -147,7 +155,28 @@ export class AppState {
   /** A card on screen as it is now: its newest version, or gone. It keeps its place either way. */
   latest(p: Product): { product: Product; gone: boolean } {
     void this.newsTick;
-    return { product: this.catalog.cached(p.address) ?? p, gone: this.catalog.withdrawn(p.address) };
+    return { product: this.catalog.cached(p.address) ?? p, gone: this.catalog.withdrawn(p.address) || !!this.#visit?.gone.has(p.address) };
+  }
+
+  // --- Home, and the delivery filters -------------------------------------------------------
+  /** This visit's shelves: the same ones until Home has been left alone for half an hour. */
+  visit(now = Date.now()): Visit {
+    if (this.#visit && !(this.#visit.leftAt && now - this.#visit.leftAt > VISIT_MS)) return this.#visit;
+    this.#visit?.end();
+    return (this.#visit = new Visit({
+      catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
+      favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => [],
+    }, newSeed(), now));
+  }
+  /** On Home: the half hour only counts from leaving it. */
+  enterHome(): Visit { const v = this.visit(); v.leftAt = 0; return v; }
+  leaveHome(): void { if (this.#visit) this.#visit.leftAt = Date.now(); }
+  setFilters(change: Partial<Filters>): void { this.place.set(change); this.#visit?.refilter(); }
+  setCountry(code: string): void { this.place.move(code); this.#visit?.refilter(); }
+  /** With a filter on, also what the shops that fit it sell: the newest listings alone hold few. */
+  fitting(list: Promise<Listings>, is: (p: Product) => boolean): Promise<Listings> {
+    if (!this.place.on) return list;
+    return merged([list, this.place.reaching()], ([own, more]) => { const have = new Set(own!.map((p) => p.address)); return [...own!, ...more!.filter((p) => is(p) && !have.has(p.address))]; });
   }
 
   // --- shops' names and pictures ------------------------------------------------------------

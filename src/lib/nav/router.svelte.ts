@@ -14,6 +14,7 @@ export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void>; cancelLabel?: string; onCancel?: () => void | Promise<void> }
   | { kind: 'pair' }
+  | { kind: 'country' }
   | { kind: 'phone'; product: string; address: string; pubkey: string; unchecked: boolean; text: string; marketplace: string | null }
   | { kind: 'listening'; onText: (text: string) => void }
   | { kind: 'preview'; title: string; body: string; json: string };
@@ -30,6 +31,7 @@ export type Screen =
   | { name: 'product'; address: string }
   | { name: 'shop'; pubkey: string; market?: Market }
   | { name: 'category'; tag: string }
+  | { name: 'list'; id: string }
   | { name: 'checkout'; merchant: string }
   | { name: 'order'; orderId: string };
 
@@ -37,7 +39,10 @@ interface Entry {
   screen: Screen;
   /** data-key of the element focused when we left it, to restore on return. */
   focusKey?: string | null;
+  /** How far the page, and each sideways row on it, was scrolled. */
+  view?: View;
 }
+export interface View { top: number; strips: Record<string, number> }
 
 export const HOME_MARKER = '[sofa:home]';
 const GUARD = 'sofa-market:guard';
@@ -47,6 +52,7 @@ export class Router {
   dialogs = $state<OpenDialog[]>([]);
   current = $derived(this.stack[this.stack.length - 1]!);
   restoreKey: string | null = null;
+  restoreView: View | null = null;
   #baseTitle = 'Sofa Market';
   #titleTimer: ReturnType<typeof setTimeout> | null = null;
   #skipPops = 0;
@@ -65,7 +71,10 @@ export class Router {
 
   #remember(): void {
     const active = document.activeElement as HTMLElement | null;
-    this.stack[this.stack.length - 1]!.focusKey = active?.dataset?.key ?? null;
+    const entry = this.stack[this.stack.length - 1]!, strips: Record<string, number> = {};
+    entry.focusKey = active?.dataset?.key ?? null;
+    document.querySelectorAll<HTMLElement>('[data-focus-home] [data-strip]').forEach((s) => { if (s.scrollLeft) strips[s.dataset.strip!] = s.scrollLeft; });
+    entry.view = { top: document.querySelector('[data-focus-home]')?.scrollTop ?? 0, strips };
   }
 
   push(screen: Screen): void {
@@ -73,7 +82,7 @@ export class Router {
     this.dialogs = [];
     if (!fromDialog) this.#remember();
     this.stack.push({ screen });
-    this.restoreKey = null;
+    this.restoreKey = this.restoreView = null;
     const state = { depth: this.stack.length, dialogs: 0 };
     if (fromDialog) history.replaceState(state, ''); else history.pushState(state, '');
   }
@@ -97,7 +106,7 @@ export class Router {
     const extra = this.stack.length - 1 + this.dialogs.length;
     this.dialogs = [];
     this.stack = [{ screen }];
-    this.restoreKey = null;
+    this.restoreKey = this.restoreView = null;
     if (extra > 0) {
       this.#skipPops += 1;
       history.go(-extra);
@@ -141,6 +150,7 @@ export class Router {
   #popTo(depth: number): void {
     this.stack = this.stack.slice(0, Math.max(1, depth));
     this.restoreKey = this.current.focusKey ?? null;
+    this.restoreView = this.current.view ?? null;
   }
 
   askSofaForHome(): void {

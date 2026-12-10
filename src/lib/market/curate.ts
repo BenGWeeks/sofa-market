@@ -17,14 +17,14 @@ const SHELVES: (Shelf & { tags: string; words: RegExp | null })[] = [
     words: /\b(bicycle|bicicletta|mountain ?bike|e-?bike|scooter|motorcycle|motorbike|rennrad|fahrrad|vespa|car seat|winter tyres|tyres|tires)\b/ },
   { id: 'clothing', label: 'Clothing & Accessories', tags: 'clothing|clothes|hoodie|hoodies|t-shirt|t-shirts|tshirt|t shirt|shirt|hat|hats|baseball hat|cap|caps|shoes|apparel|apparel-fashion|fashion|accessories|jewelry|jewellery|bags|orologi|watch|watches|merch|bitcoin merch|socks|scarf|abbigliamento|moda|ropa|scarpe|sunglasses|occhiali|leather',
     words: /\b(t-?shirts?|tee|hoodies?|sweatshirt|sweater|jumper|jacket|coat|shoes|sneakers|boots|trainers|hat|beanie|snapback|caps?|socks|scarf|gloves|belt|wallet|backpack|handbag|tote|necklace|earrings?|bracelet|ring|pendant|cloak|dress|trousers|jeans|shorts|leggings|jersey|sunglasses|occhiali|borsa|zaino|giacca|maglia|maglione|felpa|scarpe|stivali|camicia|orologio|watch|collana|bracciale)\b/ },
+  { id: 'beauty', label: 'Soap & Beauty', tags: 'health & beauty|beauty|soap|skincare|cosmetics|perfume|profumi|cosmetica|personal-care',
+    words: /\b(soap|sapone|shampoo|lip balm|balm|lotion|skincare|perfume|profumo|cologne|eau de|shaving|razor|rasoio|beard oil|deodorant|toothpaste|bath bomb)\b/ },
   { id: 'food', label: 'Food & Drink', tags: 'food|food & drink|food-drink|drink|drinks|coffee|tea|honey|milk|freemilk|milkmarket|spicy|alimenti|alimentacio|alimentos|comida|wine|vino|beer|chocolate|meat|beef|cheese|olive oil|spices|snacks|grocery|kmetijski pridelki in hrana|hrana|ingredients',
     words: /\b(coffee|espresso beans|loose tea|green tea|honey|miel|miele|med|chocolate|cacao|cocoa|olive oil|olio|vino|wine|beer|mead|whisky|beef|jerky|steak|tallow|raw milk|cheese|formaggio|sauce|salsa|jam|marmellata|spices?|dates|nuts|almonds|pasta|biscuits|cookies|candy|maple syrup|sourdough)\b/ },
   { id: 'electronics', label: 'Electronics & Bitcoin Gear', tags: 'electronics|elettronica|elektronik|electronica|електроніка|informatica|telefonia|computer|computers|laptop|hardware|hardware wallet|hardware wallets|node|nodes|console|phones|phone|lightningpiggy|seedsigner|mining|miner|audio|video|home & technology|tech|smart home|iot|meshtastic|lora|radio|3d printer',
     words: /\b(seedsigner|lightning ?piggy|hardware wallet|jade|coldcard|trezor|ledger|bitaxe|nerdminer|asic|antminer|miner|node box|raspberry|laptop|notebook computer|thinkpad|macbook|iphone|ipad|smartphone|pixel \d|samsung|monitor|keyboard|mouse|usb|ssd|hdd|ram|gpu|cpu|router|charger|cable|caricatore|cavo|headphones|cuffie|speaker|amplifier|camera|fotocamera|obiettivo|lens|printer|stampante|televisore|tv|led|arduino|esp32|steel plate|seed plate|nfc|playstation|xbox|nintendo|drone)\b/ },
   { id: 'books', label: 'Books & Music', tags: 'books|book|libri|libros|llibres|music|musica|vinyl|cd|dvd|magazine|comics|fumetti',
     words: /\b(books?|paperback|hardcover|hardback|novel|libro|libri|libros|manuale|romanzo|comic|fumetto|magazine|vinyl|lp|cds?|dvd|album|vinile|zine|anthology)\b/ },
-  { id: 'beauty', label: 'Soap & Beauty', tags: 'health & beauty|beauty|soap|skincare|cosmetics|perfume|profumi|cosmetica|personal-care',
-    words: /\b(soap|sapone|shampoo|lip balm|balm|lotion|skincare|perfume|profumo|cologne|eau de|shaving|razor|rasoio|beard oil|deodorant|toothpaste|bath bomb)\b/ },
   { id: 'collectibles', label: 'Games & Collectibles', tags: 'collectibles|collectible|collezionismo|games|game|gaming|toys|toy|giochi|juguetes|trading cards|card|cards|pokemon|stickers|sticker|keychain|coins|monete|antiques|memorabilia|lego|puzzle|autographed|figurine',
     words: /\b(stickers?|adesivi|pokemon|pokémon|trading cards?|yu-gi-oh|booster box|lego|puzzle|board game|playing cards|chess|dungeons|miniatures?|figurine|action figure|statuina|coin|moneta|monete|medal|stamps?|francobolli|collectors?|collectible|keychain|portachiavi|magnet|patch|pin badge|autographed|vintage toy|plush|peluche|toys?|giocattolo|presepe)\b/ },
   { id: 'outdoors', label: 'Sport & Outdoors', tags: 'sports|sport|outdoors|outdoor|fitness|sports & outside|camping|fishing|hiking|golf|sporting goods|deportes',
@@ -62,6 +62,8 @@ function classify(p: Product): CategoryId {
   const titled = (among: typeof SHELVES) => among.find((s) => s.words?.test(title))?.id;
   if (tagged.length > 1) return titled(SHELVES.filter((s) => tagged.includes(s.id))) ?? tagged.find((c) => !VAGUE.has(c)) ?? tagged[0]!;
   // "Home & Technology" and the like cover several shelves: the title knows better.
+  // "Casa" is also what people selling or letting a house write.
+  if (tagged[0] === 'home' && titled(SHELVES.filter((x) => x.id === 'property'))) return 'property';
   if (tagged.length && !p.tags.includes('home & technology')) return tagged[0]!;
   return titled(SHELVES) ?? tagged[0] ?? 'other';
 }

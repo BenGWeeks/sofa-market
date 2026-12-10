@@ -2,16 +2,19 @@
   import { app } from '../lib/app.svelte';
   import { inStock, type Product } from '../lib/market/model';
   import ShopName from './ShopName.svelte';
-  let { product: given, shops = true, autofocus = false }: { product: Product; shops?: boolean; autofocus?: boolean } = $props();
+  let { product: given, shops = true, autofocus = false, name = '' }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string } = $props();
   const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone);
   const open = () => (gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
+  const delivery = $derived(app.place.label(product));
   const image = $derived(product.images[0]?.url ?? '');
 </script>
 
-<button class="card" class:gone data-focusable data-autofocus={autofocus ? '' : undefined} data-key="p-{product.address}" onclick={open}>
+<button class="card" class:gone data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{name}p-{product.address}" onclick={open}>
   <div class="art">
     {#if image}<img src={image} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="ph">{product.title.slice(0, 1)}</span>{/if}
     {#if gone}<span class="badge">No longer listed</span>{:else if !inStock(product)}<span class="badge">Sold out</span>{:else if product.visibility === 'pre-order'}<span class="badge">Pre-order</span>{/if}
+    <!-- Over the picture, as it is often known only later: nothing moves when it comes. -->
+    {#if delivery && !gone}<span class="badge where">{delivery}</span>{/if}
   </div>
   <div class="meta">
     <p class="title">{product.title}</p>
@@ -32,6 +35,7 @@
   img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
   .ph { font-size: 5rem; font-weight: 900; color: var(--raised); text-transform: uppercase; }
   .badge { position: absolute; top: 1rem; left: 1rem; padding: 0.3rem 1rem; border-radius: 999rem; background: rgba(13, 16, 19, 0.82); font-size: var(--text-min); font-weight: 700; }
+  .where { top: auto; bottom: 0.8rem; left: 0.8rem; }
   .meta { display: grid; gap: 0.25rem; padding: 0.9rem 1.3rem 1.1rem; align-content: start; min-width: 0; }
   .title {
     font-weight: 700; font-size: 1.5rem; line-height: 1.25; height: calc(1.5rem * 1.25 * 2); margin-bottom: 0.2rem;

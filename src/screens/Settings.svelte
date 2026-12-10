@@ -3,6 +3,7 @@
   import { app, shortKey } from '../lib/app.svelte';
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
+  import { countryName, shortCountry } from '../lib/market/places';
   import { ORDERING } from '../lib/ordering';
   import logoUrl from '../../assets/brand/logo.svg';
   import knowallUrl from '../../assets/brand/knowall-ai-light.png';
@@ -106,6 +107,12 @@
     <h2>Prices</h2>
     <p>Fiat beside sats: <strong>{app.fiat || 'off'}</strong> {#if app.fiat && !app.rates[app.fiat]}<span class="muted small">(no rate yet)</span>{/if}</p>
     <div class="row"><button class="btn" data-focusable onclick={toggleFiat}>{app.fiat ? 'Hide fiat' : 'Show fiat'}</button><button class="btn" data-focusable onclick={() => app.refreshRates()}>Refresh rates</button></div>
+  </div>
+
+  <div class="panel stack">
+    <h2>Delivery</h2>
+    <p>You are in <strong>{countryName(app.place.country)}</strong>. <span class="muted">“Delivers to {shortCountry(app.place.country)}” and delivery prices go by this.</span></p>
+    <div class="row"><button class="btn" data-focusable data-key="country" onclick={() => app.router.openDialog({ kind: 'country' })}>Change country</button></div>
   </div>
 
   <div class="panel about">

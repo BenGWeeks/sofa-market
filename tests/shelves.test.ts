@@ -1,0 +1,232 @@
+/** Home's rules without a page: the shuffle and its limits, categories, places and filters, and what is kept for next time. */
+import { describe, expect, it, vi } from 'vitest';
+import { categoryOf, homeworthy, meansSomething, sensitive, tagsFor, unsuitable, unsuitableShops } from '../src/lib/market/curate';
+import { Delivery, fits, label, readPlace, type Filters } from '../src/lib/market/filters';
+import type { Product, ShippingOption } from '../src/lib/market/model';
+import { Place } from '../src/lib/market/place.svelte';
+import { COUNTRIES, countryCode, namesCountry, reach, saysWorldwide, shipsWorldwide } from '../src/lib/market/places';
+import { Arranger, FIRST_ROWS, MAX_ROWS_EACH, MIN_ROW, PER_SHOP, PER_SHOP_FIRST, plan, ROW_LENGTH } from '../src/lib/market/rows';
+import { MAX_SAVED, pack, unpack } from '../src/lib/market/saved';
+import { underTen } from '../src/lib/market/visit.svelte';
+import { listed } from '../src/lib/market/catalog';
+import { MERCHANT, sampleProduct } from './helpers/fakes';
+
+const shop = (n: number) => String(n).padStart(64, '0');
+const item = (n: number, who = n, over: Partial<Product> = {}): Product => sampleProduct({ address: `30402:${shop(who)}:${n}`, d: String(n), pubkey: shop(who), id: String(n).padStart(64, 'e'), title: `Thing number ${n}`, createdAt: 1_765_000_000 + n, images: [{ url: 'https://a.example/1', order: 0 }], ...over });
+const many = (n: number, shops = n) => Array.from({ length: n }, (_, i) => item(i, i % shops));
+const names = (l: readonly Product[]) => l.map((p) => p.d);
+
+describe('the shuffle', () => {
+  it('is the same for the same seed and different for another, whatever order things came in', () => {
+    const pool = many(60), row = (seed: string, from: Product[]) => names(new Arranger(seed).add([], from, { id: 'art' }));
+    expect(row('a', pool)).toEqual(row('a', [...pool].reverse()));
+    expect(row('a', pool)).not.toEqual(row('b', pool));
+    expect(names(new Arranger('a').add([], pool, { id: 'art' }))).not.toEqual(names(new Arranger('a').add([], pool, { id: 'food' })));
+  });
+
+  it('puts late arrivals after what is there, and stops when the row is full', () => {
+    const a = new Arranger('s'), first = a.add([], many(7), { id: 'art' });
+    expect(first).toHaveLength(7);
+    const late = a.add(first, many(40), { id: 'art' });
+    expect(late).toHaveLength(ROW_LENGTH - 7);
+    expect(late.some((p) => first.includes(p))).toBe(false);
+    expect(a.add([...first, ...late], many(90), { id: 'art' })).toEqual([]);
+  });
+
+  it('keeps one shop from filling a row, or the first screen', () => {
+    const a = new Arranger('s'), pool = [...many(30, 2), ...many(60, 30).slice(30)];
+    const rows = ['one', 'two', 'three'].map((id, i) => a.add([], pool, { id }, i < FIRST_ROWS));
+    const most = (l: Product[]) => Math.max(...[...new Set(l.map((p) => p.pubkey))].map((k) => l.filter((p) => p.pubkey === k).length));
+    for (const r of rows) expect(most(r)).toBeLessThanOrEqual(PER_SHOP);
+    expect(most(rows.slice(0, FIRST_ROWS).flat())).toBeLessThanOrEqual(PER_SHOP_FIRST);
+    // "Just listed" obeys it too.
+    expect(most(new Arranger('s').add([], pool, { id: 'just', order: 'newest' }))).toBeLessThanOrEqual(PER_SHOP);
+  });
+
+  it('shows a product in at most two rows, and no near-copies in one', () => {
+    const a = new Arranger('s'), pool = many(20), seen = new Map<string, number>();
+    for (const id of ['1', '2', '3', '4', '5']) for (const p of a.add([], pool, { id })) seen.set(p.d, (seen.get(p.d) ?? 0) + 1);
+    expect(Math.max(...seen.values())).toBe(MAX_ROWS_EACH);
+    const copies = Array.from({ length: 10 }, (_, i) => item(i, 1, { title: i % 2 ? 'Blue  Mug!' : 'blue mug' }));
+    expect(new Arranger('s').add([], copies, { id: 'x', perShop: 12, min: 1 })).toHaveLength(1);
+  });
+
+  it('hides a row with too few, without using any of them up', () => {
+    const a = new Arranger('s'), few = many(MIN_ROW - 1);
+    for (let i = 0; i < 5; i++) expect(a.add([], few, { id: `r${i}` })).toEqual([]);
+    expect(a.add([], many(MIN_ROW), { id: 'now' })).toHaveLength(MIN_ROW);
+  });
+
+  it('orders "Just listed" by date, and leans a little towards fresh, well-pictured things', () => {
+    expect(names(new Arranger('s').add([], many(30), { id: 'just', order: 'newest' }))).toEqual(Array.from({ length: ROW_LENGTH }, (_, i) => String(29 - i)));
+    const now = 1_765_000_000, pictures = [{ url: 'https://a.example/1', order: 0 }, { url: 'https://a.example/2', order: 1 }];
+    const pool = Array.from({ length: 400 }, (_, i) => item(i, i, i % 2 ? { createdAt: now - 86_400, images: pictures } : { createdAt: now - 400 * 86_400 }));
+    let good = 0; for (let s = 0; s < 40; s++) good += new Arranger(`s${s}`, now).add([], pool, { id: 'x' }).filter((p) => Number(p.d) % 2).length;
+    const share = good / (40 * ROW_LENGTH);
+    expect(share).toBeGreaterThan(0.55);
+    expect(share).toBeLessThan(0.85); // a lean, not a rule
+  });
+
+  it('varies the order of the category rows, losing none', () => {
+    const cats = ['a', 'b', 'c', 'd', 'e'], extra = ['x', 'y'];
+    const orders = ['1', '2', '3', '4'].map((s) => plan(s, cats, extra).join());
+    expect(new Set(orders).size).toBeGreaterThan(1);
+    for (const o of orders) expect(o.split(',').sort()).toEqual([...cats, ...extra]);
+    expect(plan('1', cats, extra)).toEqual(plan('1', cats, extra));
+  });
+});
+
+describe('which shelf', () => {
+  const on = (title: string, tags: string[] = []) => categoryOf(item(1, 1, { title, tags }));
+  it.each([
+    ['Merino socks', [], 'clothing'], ['Bitcoin hoodie', ['shopstr', 'bitcoin'], 'clothing'], ['Raw wildflower honey', ['food'], 'food'], ['Vino rosso 2019', ['vino'], 'food'],
+    ['SeedSigner kit', [], 'electronics'], ['ThinkPad X230', ['bitcoin', 'computer'], 'electronics'], ['Oak table lamp', [], 'home'], ['Tallow soap', [], 'beauty'],
+    ['Sunset over Skye', ['photography', 'food'], 'art'], ['The Bitcoin Standard (paperback)', [], 'books'], ['Spreadsheet template', ['digital'], 'digital'],
+    ['Appartamento bilocale', ['casa'], 'property'], ['Mystery', ['shopstr', 'italia', 'bitcoin'], 'other'],
+  ] as [string, string[], string][])('%s %j is %s', (title, tags, want) => { expect(on(title, tags)).toBe(want); });
+
+  it('ignores tags that don’t say what a thing is, and asks relays for both spellings', () => {
+    for (const t of ['shopstr', 'bitcoin', 'italia', 'product', 'test', '42', 'a']) expect(meansSomething(t), t).toBe(false);
+    for (const t of ['coffee', 'pottery', 'lightning cable']) expect(meansSomething(t), t).toBe(true);
+    expect(tagsFor('food')).toEqual(expect.arrayContaining(['food', 'Food', 'olive oil', 'Olive oil', 'Olive Oil']));
+    for (const id of ['clothing', 'food', 'electronics', 'services', 'digital'] as const) expect(tagsFor(id).length, id).toBeLessThanOrEqual(100);
+  });
+
+  it('keeps adult, drug and weapon listings off Home, and health out of suggestions, but not innocent words', () => {
+    for (const t of ['Psilocybin capsules', 'Glock 19 holster, gun holster', 'NSFW photo set', 'Testosterone Enanthate 250']) expect(unsuitable(item(1, 1, { title: t })), t).toBe(true);
+    for (const t of ['Vitamin D supplements', 'Blood pressure medicine']) { expect(unsuitable(item(1, 1, { title: t })), t).toBe(false); expect(sensitive(item(1, 1, { title: t })), t).toBe(true); }
+    for (const t of ['Orange pill t-shirt', 'Zapatos nude', 'Pistachio nuts', 'Glass mushroom lamp', 'Weeding fork']) expect(sensitive(item(1, 1, { title: t })), t).toBe(false);
+    const bad = [1, 2, 3].map((n) => item(n, 9, { title: 'Oxycodone 30mg' }));
+    expect(unsuitableShops([...bad, item(4, 9, { title: 'E-250' }), item(5, 5)])).toEqual(new Set([shop(9)]));
+  });
+
+  it('wants a picture, stock and a price somebody meant', () => {
+    expect(homeworthy(item(1), {})).toBe(true);
+    for (const over of [{ images: [] }, { stock: 0 }, { sold: true }, { test: true }, { price: { amount: 0, currency: 'SATS' } }, { price: { amount: 12345, currency: 'USD' } }, { price: { amount: 999999, currency: 'EUR' } }, { price: { amount: 21, currency: 'BTC' } }] as Partial<Product>[]) expect(homeworthy(item(1, 1, over), {}), JSON.stringify(over)).toBe(false);
+  });
+
+  it('"Under £10" is a round amount in the viewer’s own money, and needs a rate', () => {
+    const rates = { GBP: 50_000, EUR: 58_000, USD: 66_000, JPY: 10_000_000 };
+    expect(underTen('GBP', rates)).toEqual({ amount: 10, sats: 20_000 });
+    expect([underTen('EUR', rates)!.amount, underTen('USD', rates)!.amount, underTen('JPY', rates)!.amount]).toEqual([10, 10, 2000]);
+    expect([underTen('GBP', {}), underTen('', rates)]).toEqual([null, null]);
+  });
+});
+
+const option = (over: Partial<ShippingOption> = {}): ShippingOption => ({ coord: `30406:${MERCHANT}:s`, pubkey: MERCHANT, d: 's', title: 'Post', price: { amount: 5, currency: 'GBP' }, countries: ['GBR'], service: 'standard', duration: '', ...over });
+const uses = (...o: ShippingOption[]) => ({ shipping: o.map((x) => ({ coord: x.coord, extraCost: 0 })) });
+
+describe('is it the UK?', () => {
+  it.each(['United Kingdom', 'UK', 'U.K.', 'GB', 'London', 'London, UK', 'Manchester, England', 'Edinburgh', 'Cardiff, Wales', 'Belfast', 'Bristol', 'Regno Unito', 'Scotland'])('yes: %s', (t) => { expect(namesCountry(t, 'GB')).toBe(true); });
+  it.each(['', 'New England', 'London, Ontario', 'London, ON, Canada', 'Online (non-UK)', 'Cambridge, MA', 'Birmingham, Alabama', 'New London, CT', 'Manchester, NH', 'Ukraine', 'Italia', 'Worldwide', 'New South Wales', 'Perth, Australia', 'York, PA', 'Boston', 'Duke street'])('no: %s', (t) => { expect(namesCountry(t, 'GB')).toBe(false); });
+
+  it('reads every way a country is written, and offers each once', () => {
+    for (const c of ['GB', 'GBR', 'uk', 'United Kingdom']) expect(countryCode(c), c).toBe('GB');
+    expect(new Set(COUNTRIES.map((c) => c.code)).size).toBe(COUNTRIES.length);
+    expect(COUNTRIES.find((c) => c.code === 'GB')!.name).toBe('United Kingdom');
+  });
+
+  it('believes "worldwide" only when it is about delivery, and not denied', () => {
+    for (const t of ['Worldwide', 'Ships worldwide', 'Free tracked shipping worldwide']) expect(saysWorldwide(t), t).toBe(true);
+    for (const t of ['No worldwide shipping', 'We do not ship worldwide yet', 'worldwide except UK']) expect(saysWorldwide(t), t).toBe(false);
+    expect(shipsWorldwide('Made in Kent. We ship worldwide.')).toBe(true);
+    expect(shipsWorldwide('Loved by fans worldwide.')).toBe(false);
+  });
+});
+
+describe('who delivers here', () => {
+  const at = (p: Product, o: ShippingOption[] = []) => reach(p, o, 'GB');
+  it('counts an option that covers it, "worldwide", or nothing to deliver, and never silence', () => {
+    const uk = option(), eu = option({ countries: ['DE', 'FR'] }), world = option({ title: 'Worldwide', countries: [] });
+    expect(at(item(1, 1, uses(uk)), [uk])).toMatchObject({ to: 'yes', by: [uk] });
+    expect(at(item(1, 1, uses(world)), [world]).to).toBe('yes');
+    expect(at(item(1, 1, { format: 'digital', formatStated: true })).to).toBe('digital');
+    expect(at(item(1, 1, uses(eu)), [eu]).to).toBe('no');
+    // One of its two options isn't known: it might cover the UK.
+    expect(at(item(1, 1, { shipping: [...uses(eu).shipping, { coord: 'other', extraCost: 0 }] }), [eu]).to).toBe('unknown');
+    expect(at(item(1)).to).toBe('unknown');
+    expect(at(item(1, 1, uses(option({ title: 'Post', countries: [] }))), [option({ title: 'Post', countries: [] })]).to).toBe('unknown');
+  });
+
+  it('a pickup place isn’t delivery, but says where the shop is', () => {
+    const pickup = option({ title: 'Pickup', service: 'pickup', countries: [], place: 'Hitchin, UK' });
+    expect(at(item(1, 1, uses(pickup)), [pickup])).toMatchObject({ to: 'unknown', from: 'yes', collect: ['Hitchin, UK'] });
+    expect(at(item(1, 1, { where: 'London, Ontario' })).from).toBe('no');
+    expect(at(item(1, 1, { where: 'Bristol' })).from).toBe('yes');
+    expect(at(item(1, 1, { where: 'my shed' })).from).toBe('unknown');
+  });
+
+  const f = (to: boolean, from: boolean, unsaid = false): Filters => ({ to, from, unsaid });
+  it('needs both when both are asked for', () => {
+    const r = (to: 'yes' | 'digital' | 'no' | 'unknown', from: 'yes' | 'no' | 'unknown') => ({ to, from, by: [], collect: [] });
+    expect([fits(r('yes', 'no'), f(true, false)), fits(r('yes', 'no'), f(true, true)), fits(r('yes', 'yes'), f(true, true)), fits(r('digital', 'unknown'), f(true, true)), fits(r('no', 'yes'), f(false, true))]).toEqual(['yes', 'no', 'yes', 'unsaid', 'yes']);
+  });
+
+  it('leaves out, counts, and on request includes and labels those that don’t say', () => {
+    const d = new Delivery('GB'), uk = option(); d.learn([uk]);
+    const list = [item(1, 1, uses(uk)), item(2, 2), item(3, 3, { format: 'digital', formatStated: true }), item(4, 4, { where: 'Leeds' }), item(5, 4)];
+    expect(d.pick(list, f(false, false)).shown).toHaveLength(5);
+    expect(d.pick(list, f(true, false))).toMatchObject({ shown: [list[0], list[2]], unsaid: 3 });
+    expect(d.pick(list, f(true, false, true)).shown).toHaveLength(5);
+    // One listing that says Leeds speaks for the shop's others.
+    expect(names(d.pick(list, f(false, true)).shown)).toEqual(['4', '5']);
+    expect(list.map((p) => label(d.of(p), f(true, false, true), 'GB'))).toEqual(['Delivers to UK', 'Delivery not stated', 'Digital', 'Delivery not stated', 'Delivery not stated']);
+    expect(label(d.of(list[1]!), f(false, false), 'GB')).toBe('');
+    d.move('DE');
+    expect(d.of(list[0]!).to).toBe('no');
+  });
+
+  it('remembers the choice, and reads it back warily', () => {
+    expect(readPlace({ country: 'FRA', filters: { to: true, from: 'yes' } }, 'GB')).toEqual({ country: 'FR', filters: { to: true, from: false, unsaid: false } });
+    for (const junk of [null, 'x', { country: 7 }, { country: 'nowhere', filters: [] }]) expect(readPlace(junk, 'GB').country).toBe('GB');
+  });
+
+  it('looks each option up once, in one go, and again after a failure', async () => {
+    vi.useFakeTimers();
+    let fail = true;
+    const ask = vi.fn(async (c: string[], missing?: () => void) => { if (fail) { missing?.(); return []; } return c.map((coord) => option({ coord })); });
+    const saved: unknown[] = [];
+    const place = new Place({ shippingOptions: ask, allShipping: async () => [option()], byShops: async () => listed([item(7)]) }, { load: () => null, save: (p) => { saved.push(p); } }, 'GB');
+    const a = item(1, 1, uses(option({ coord: 'x' }))), b = item(2, 2, uses(option({ coord: 'y' })));
+    place.want([a]); place.want([a, b]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ask.mock.calls.map(([c]) => c)).toEqual([['x', 'y']]);
+    expect(place.label(a)).toBe('');
+    fail = false;
+    place.want([a, b]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ask).toHaveBeenCalledTimes(2);
+    place.want([a, b]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(place.label(a)).toBe('Delivers to UK');
+    place.set({ to: true });
+    expect(place.fits(a)).toBe(true);
+    expect(saved.at(-1)).toEqual({ country: 'GB', filters: { to: true, from: false, unsaid: false } });
+    expect(await place.reaching()).toHaveLength(1);
+    vi.useRealTimers();
+  });
+});
+
+describe('what is kept for the next visit', () => {
+  const now = 1_765_000_000_000;
+  it('comes back the same, trimmed and within its limits', () => {
+    const o = option(), list = [item(1, 1, { ...uses(o), description: 'x'.repeat(5000), summary: 'y'.repeat(900), images: [{ url: 'https://a.example/1', order: 0 }, { url: 'https://a.example/2', order: 1 }] }), ...many(MAX_SAVED + 50).map((p) => ({ ...p, address: `${p.address}b`, d: `${p.d}b` }))];
+    const back = unpack(JSON.parse(pack(list, [o, option({ coord: `30406:${MERCHANT}:unused` })], now)), now + 1000);
+    expect(back.products).toHaveLength(MAX_SAVED);
+    expect(back.options).toEqual([expect.objectContaining({ coord: o.coord })]);
+    expect(back.products[0]).toMatchObject({ address: list[0]!.address, title: list[0]!.title, price: list[0]!.price, description: '', images: [{ url: 'https://a.example/1', order: 0 }] });
+    expect(back.products[0]!.summary).toHaveLength(160);
+  });
+
+  it('is forgotten after a fortnight, and anything odd in storage is ignored', () => {
+    const good = JSON.parse(pack([item(1)], [], now)) as { products: unknown[] };
+    expect(unpack(good, now + 13 * 86_400_000).products).toHaveLength(1);
+    expect(unpack(good, now + 15 * 86_400_000).products).toEqual([]);
+    expect(unpack(good, now - 1000).products).toEqual([]);
+    const p = good.products[0] as Record<string, unknown>;
+    for (const bad of [null, 5, {}, { ...p, address: 'x' }, { ...p, price: { amount: -1, currency: 'GBP' } }, { ...p, id: 'nope' }, { ...p, expires: 5 }, { ...p, contentWarning: true }]) expect(unpack({ ...good, products: [bad] }, now).products, JSON.stringify(bad)).toEqual([]);
+    expect(unpack({ ...good, products: [{ ...p, images: [{ url: 'javascript:alert(1)' }] }] }, now).products[0]!.images).toEqual([]);
+    for (const junk of [null, 'x', [], { v: 2 }, { v: 1, at: 'now' }]) expect(unpack(junk, now)).toEqual({ products: [], options: [] });
+  });
+});

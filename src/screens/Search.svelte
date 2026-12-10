@@ -4,11 +4,11 @@
   import { app } from '../lib/app.svelte';
   import { listOf } from '../lib/market/live.svelte';
   import Keyboard from '../components/Keyboard.svelte';
-  import Loading from '../components/Loading.svelte';
   import Mic from '../components/Mic.svelte';
+  import FilterBar from '../components/FilterBar.svelte';
+  import Results from '../components/Results.svelte';
+  import { matchesQuery } from '../lib/market/parse';
   import Incomplete from '../components/Incomplete.svelte';
-  import Unreachable from '../components/Unreachable.svelte';
-  import ProductGrid from '../components/ProductGrid.svelte';
 
   let { initial = '' }: { initial?: string } = $props();
   let value = $state('');
@@ -27,8 +27,8 @@
     typing = false;
     // Let go of the button that started this, so the first result can take focus.
     (document.activeElement as HTMLElement | null)?.blur();
-    const ask = () => app.catalog.search(query);
-    await (again ? live.open(ask, (l) => app.catalog.standing(l), query) : live.read(ask, query));
+    const ask = () => app.fitting(app.catalog.search(query), (p) => matchesQuery(p, query)), about = `${query}\n${app.place.about}`;
+    await (again ? live.open(ask, (l) => app.catalog.standing(l), about) : live.read(ask, about));
   }
 
   const speak = () => app.router.openDialog({ kind: 'listening', onText: (text) => void run(text) });
@@ -57,13 +57,10 @@
   {#if typing}
     <div class="kb"><Keyboard bind:value submitLabel="Search" onsubmit={run} keyPrefix="search" beside={mic} /></div>
   {/if}
-  {#if searched && live.loading}<Loading text="Searching listings…" />
-  {:else if live.down && !typing}<Unreachable onretry={() => run(searched)} />
-  {:else if searched && !typing}
-    {#if live.products.length}
-      <div class="headline"><p class="muted">{live.products.length} result{live.products.length === 1 ? '' : 's'}</p>{#if live.ended}<Incomplete partial={live.partial} onretry={() => run(searched)} />{/if}</div>
-      <ProductGrid products={live.products} autofocus />
-    {:else}<p class="empty">Nothing matched “{searched}”.</p>{#if live.ended}<Incomplete partial={live.partial} onretry={() => run(searched)} />{/if}{/if}
+  {#if searched && !typing}
+    <FilterBar onchange={() => void run(searched)} />
+    <div class="headline"><p class="muted">{live.shown.length ? `${live.shown.length} result${live.shown.length === 1 ? '' : 's'}` : ''}</p>{#if live.ended}<Incomplete partial={live.partial} onretry={() => run(searched)} />{/if}</div>
+    <Results {live} onretry={() => run(searched)} empty="Nothing matched “{searched}”." autofocus />
   {/if}
 </section>
 

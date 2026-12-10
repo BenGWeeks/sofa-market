@@ -4,8 +4,10 @@
  * time; until then it is loading. It stays with its page, so Back shows the same cards in the same
  * places, without any that have been withdrawn since.
  */
+import { untrack } from 'svelte';
 import { extend, type Listings } from './catalog';
 import type { Product } from './model';
+import type { Place } from './place.svelte';
 
 /** Come back later than this and the page starts afresh. */
 export const KEEP_MS = 30 * 60_000;
@@ -19,6 +21,11 @@ export class LiveList {
   ended = $state(false);
   down = $state(false);
   partial = $state.raw<Promise<boolean>>();
+  /** Those that fit the delivery filters. The same rule: what is on screen stays, new ones go after. */
+  shown = $state.raw<Product[]>([]);
+  /** How many were left out only because they don't say. */
+  unsaid = $state(0);
+  #fitted = '';
   /** Anything else the screen shows from the same read, such as Featured. */
   featured = $state.raw<Product[]>([]);
   /** What `inOrder` has put on screen, for as long as this read lasts. */
@@ -26,6 +33,18 @@ export class LiveList {
   #run = 0;
   #at = 0;
   #about = '';
+
+  /** Call from an effect: it looks again whenever there are more listings, or more is known about them. */
+  fit(place: Place): void {
+    const { shown, unsaid } = place.pick(this.products), about = `${this.#run}\n${place.about}`, products = this.products;
+    untrack(() => {
+      const here = new Set(products.map((p) => p.address));
+      const next = about === this.#fitted ? extend(this.shown.filter((p) => here.has(p.address)), shown) : shown;
+      this.#fitted = about;
+      if (next.length !== this.shown.length || next.some((p, i) => p !== this.shown[i])) this.shown = next;
+      this.unsaid = Math.max(0, unsaid);
+    });
+  }
 
   /** For a screen as it opens: the list it had, if it had one about the same thing, or a new read. */
   async open(ask: () => Promise<Listings>, still: (shown: Product[]) => Product[], about = '', now = Date.now()): Promise<void> {
@@ -77,7 +96,7 @@ export function listOf(page: object): LiveList {
  * The same for things worked out from the listings (shops, categories): whatever has been on screen
  * stays, in its order, and new ones go after it. `max` to begin with, and as many again for late ones.
  */
-export function inOrder<T>(live: LiveList, name: string, work: (products: Product[]) => T[], key: (item: T) => string, max: number): T[] {
+export function inOrder<T>(live: Pick<LiveList, 'products' | 'placed'>, name: string, work: (products: Product[]) => T[], key: (item: T) => string, max: number): T[] {
   const now = work(live.products), by = new Map(now.map((x) => [key(x), x]));
   const had = (live.placed.get(name) ?? []).filter((k) => by.has(k)), have = new Set(had);
   const keys = [...had, ...now.map(key).filter((k) => !have.has(k)).slice(0, had.length ? Math.max(0, 2 * max - had.length) : max)];
