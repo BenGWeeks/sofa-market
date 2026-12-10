@@ -712,6 +712,11 @@ Typing an address with a remote is slow, so you can save it. This is how it stay
 - **No keys on the TV.** Signing, seal encryption and decryption all happen on your phone
   (NIP-46). The only keys here are a throwaway NIP-46 client key and a single-use gift-wrap
   key per message. Neither can act as you.
+- **One phone per QR code.** The first phone to answer the code with its secret is the one paired, and
+  from then on the TV talks only to that phone's key; a second answer counts for nothing. A saved
+  sign-in keeps only the client key, the phone's key and relays, and your public key: never the
+  pairing secret. After a restart the phone is asked which account it signs for before anything is
+  signed, and everything it signs is checked to be exactly what was asked, as your account.
 - **No wallet on the TV.** It shows an invoice as a QR code and never pays. When it asks a Lightning
   address for one (a `lud16` shop's, or one that a shop names in its payment request), it sends the amount and
   nothing about the order. **Known limits:** the screen shows the first 120 characters of the provider's

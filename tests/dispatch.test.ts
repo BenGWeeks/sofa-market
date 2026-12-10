@@ -1,13 +1,14 @@
 /** The gate everything leaves through, in a build that can order. */
 import { describe, expect, it, vi } from 'vitest';
 import { decrypt, getConversationKey } from 'nostr-tools/nip44';
-import { generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
+import type { EventTemplate } from 'nostr-tools/core';
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { Dispatcher, SafetyError } from '../src/lib/market/dispatch';
 import { createRumor, giftWrap, unwrap } from '../src/lib/nostr/giftwrap';
 import type { Mailbox } from '../src/lib/nostr/mailbox';
 import { MERCHANT, MERCHANT_SK, fakeSigner, signed } from './helpers/fakes';
 
-const buyer = fakeSigner();
+const buyerSk = generateSecretKey(), buyer = fakeSigner(buyerSk);
 const order = { kind: 16, created_at: 5, content: 'hi', tags: [['p', MERCHANT], ['type', '1'], ['address', '1 Test Street']] };
 const parties = { buyer: buyer.pubkey, shop: MERCHANT };
 const to = { recipient: MERCHANT, buyer: buyer.pubkey, relays: ['wss://r.example'] };
@@ -82,8 +83,20 @@ describe('Dispatcher', () => {
     expect(publish).not.toHaveBeenCalled();
     await expect(live().shareNote(order, buyer, publish, [])).rejects.toThrow(/Only a kind 1/);
     await expect(live().shareNote(note, null, publish, [])).rejects.toThrow(/Sign in/);
-    expect(await live().shareNote(note, buyer, publish, ['wss://n.example'])).toEqual({ mode: 'live', ok: 2 });
+    await expect(live().shareNote(note, buyer, publish, [])).rejects.toThrow(/Sign in/); // no account to sign as
+    expect(await live().shareNote(note, buyer, publish, ['wss://n.example'], buyer.pubkey)).toEqual({ mode: 'live', ok: 2 });
     expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it('publishes a note only if it is exactly the one asked for, signed by the signed-in account', async () => {
+    const publish = vi.fn(async () => ({ ok: 2, failed: 0 })), note = { kind: 1, created_at: 1, content: 'A mug', tags: [] };
+    // The phone has moved to another account: a good signature, by the wrong author.
+    const other = fakeSigner();
+    await expect(live().shareNote(note, other, publish, ['wss://n.example'], buyer.pubkey)).rejects.toThrow(SafetyError);
+    // The phone signs something else, correctly: changed content.
+    const changed = { ...fakeSigner(buyerSk), signEvent: async (t: EventTemplate) => finalizeEvent({ ...t, content: 'Buy this instead' }, buyerSk) };
+    await expect(live().shareNote(note, changed, publish, ['wss://n.example'], buyer.pubkey)).rejects.toThrow(SafetyError);
+    expect(publish).not.toHaveBeenCalled();
   });
 });
 
@@ -95,6 +108,15 @@ describe('gift wrap round trip through a remote-style signer', () => {
     expect((await unwrap(wrap, buyer)).tags).toContainEqual(['status', 'confirmed']);
     const forged = createRumor({ kind: 16, created_at: 5, content: '', tags: [] }, getPublicKey(generateSecretKey()));
     await expect(giftWrap(forged, buyer.pubkey, shop)).rejects.toThrow(SafetyError);
+  });
+  it('wraps only a seal that is exactly the one asked for, signed by the buyer', async () => {
+    const rumor = createRumor({ kind: 16, created_at: 5, content: '', tags: [['order', 'o1']] }, buyer.pubkey);
+    // Signed by another account, as if the phone had switched; then the right key, but a changed seal.
+    const wrongAuthor = { ...buyer, signEvent: (t: EventTemplate) => fakeSigner().signEvent(t) };
+    const changed = { ...buyer, signEvent: async (t: EventTemplate) => finalizeEvent({ ...t, content: t.content.slice(0, -4) + 'AAA=' }, buyerSk) };
+    const later = { ...buyer, signEvent: async (t: EventTemplate) => finalizeEvent({ ...t, created_at: t.created_at + 1 }, buyerSk) };
+    for (const bad of [wrongAuthor, changed, later]) await expect(giftWrap(rumor, MERCHANT, bad)).rejects.toThrow(/other than what it was asked to sign/);
+    expect((await giftWrap(rumor, MERCHANT, buyer)).kind).toBe(1059);
   });
   it('hides the time: seal and wrap are dated up to two days back, separately', async () => {
     const now = Math.floor(Date.now() / 1000);

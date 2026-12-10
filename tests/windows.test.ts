@@ -147,6 +147,17 @@ describe('two windows on one TV', () => {
     }
   });
 
+  it('an older saved sign-in with its pairing secret is kept without it: only what resuming needs', async () => {
+    disk.set(SESSION, JSON.stringify({ clientSecret: 'ab'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: 'a1b2c3d4e5f60718' }, userPubkey: BUYER }));
+    const a = await open();
+    expect([a.app.userPubkey, JSON.parse(disk.get(SESSION)!)]).toEqual([BUYER, { clientSecret: 'ab'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'] }, userPubkey: BUYER }]);
+    expect(disk.get(SESSION)).not.toContain('a1b2c3d4e5f60718');
+    // And whatever a sign-in hands over, only those fields are written.
+    const signer = { getPublicKey: async () => OTHER, signEvent: vi.fn(), nip44Encrypt: vi.fn(), nip44Decrypt: vi.fn(), close: vi.fn(async () => {}) };
+    a.act(() => a.app.adopt(signer, { clientSecret: 'cd'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: 'f0e1d2c3b4a59687' } as never, userPubkey: OTHER }));
+    expect(JSON.parse(disk.get(SESSION)!)).toEqual({ clientSecret: 'cd'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'] }, userPubkey: OTHER });
+  });
+
   it('signing out keeps a sign-in that another window saved before this one heard of it', async () => {
     const a = await open();
     expect(a.app.userPubkey).toBe(BUYER);
@@ -158,10 +169,11 @@ describe('two windows on one TV', () => {
 
   it('the same buyer paired again in another window is taken up here too, so signing out here forgets it', async () => {
     const a = await open(), b = await open();
-    const old = a.app.signer;
+    const old = a.app.signer!, closed = vi.spyOn(old, 'close');
     const again = JSON.stringify({ clientSecret: 'cd'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: null }, userPubkey: BUYER });
     b.act(() => localStorage.setItem(SESSION, again));
     expect([a.app.userPubkey, a.app.signer !== old, a.app.signer !== null]).toEqual([BUYER, true, true]);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce()); // the old link is let go: one signer at a time
     await a.act(() => a.app.signOut());
     expect(disk.get(SESSION)).toBeUndefined();
   });

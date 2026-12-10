@@ -59,26 +59,36 @@ describe('the profile of whoever is signed in', () => {
  */
 function fakePhone() {
   const gate = <T>() => { let ok!: (v: T) => void, no!: (e: Error) => void; const p = new Promise<T>((a, b) => { ok = a; no = b; }); p.catch(() => {}); return { p, ok, no }; };
-  type Try = { kind: 'qr' | 'bunker'; signal?: AbortSignal; scan: ReturnType<typeof gate<void>>; connect: ReturnType<typeof gate<void>>; key: ReturnType<typeof gate<string>>; close: ReturnType<typeof vi.fn>; destroyed: () => boolean; signer: object };
+  type Try = { kind: 'qr' | 'bunker'; signal?: AbortSignal; scan: ReturnType<typeof gate<void>>; connect: ReturnType<typeof gate<void>>; key: ReturnType<typeof gate<string>>; close: ReturnType<typeof vi.fn>; destroyed: () => boolean; signer: object; pools: ReturnType<typeof vi.spyOn>[] };
   const tries: Try[] = [];
+  /** The phone that answered a QR: its signer joins that same try, on the try's next pool. */
+  const QR_PHONE = 'c'.repeat(64);
+  let answered: Try | null = null;
   const make = (kind: Try['kind'], pool: { destroy(): void }): Try => {
-    const destroy = vi.spyOn(pool, 'destroy');
-    const t = { kind, scan: gate<void>(), connect: gate<void>(), key: gate<string>(), close: vi.fn(async () => {}), destroyed: () => destroy.mock.calls.length > 0 } as Try;
-    t.signer = { bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, connect: () => t.connect.p, getPublicKey: () => t.key.p, close: t.close, signEvent: vi.fn(), nip44Encrypt: vi.fn(), nip44Decrypt: vi.fn() };
+    // Destroyed: every pool it opened (the QR's listening one, then the signer's own).
+    const t = { kind, scan: gate<void>(), connect: gate<void>(), key: gate<string>(), close: vi.fn(async () => {}), pools: [vi.spyOn(pool, 'destroy')] } as unknown as Try;
+    t.destroyed = () => t.pools.every((d) => d.mock.calls.length > 0);
+    t.signer = { connect: () => t.connect.p, getPublicKey: () => t.key.p, close: t.close, signEvent: vi.fn(), nip44Encrypt: vi.fn(), nip44Decrypt: vi.fn() };
     tries.push(t);
     return t;
   };
-  const BunkerSigner = {
-    fromURI: async (_sk: Uint8Array, _uri: string, params: { pool: { destroy(): void } }, signal: AbortSignal) => {
-      const t = make('qr', params.pool);
+  const discover = {
+    discoverSigner: async (_sk: Uint8Array, _secret: string, _relays: string[], signal: AbortSignal, pool: { destroy(): void }) => {
+      const t = make('qr', pool);
       t.signal = signal;
       signal.addEventListener('abort', () => t.scan.no(new Error('subscription closed before connection was established.')));
       await t.scan.p;
-      return t.signer;
+      answered = t;
+      return QR_PHONE;
     },
-    fromBunker: (_sk: Uint8Array, _bp: unknown, params: { pool: { destroy(): void } }) => make('bunker', params.pool).signer,
   };
-  return { tries, BunkerSigner };
+  const BunkerSigner = {
+    fromBunker: (_sk: Uint8Array, bp: { pubkey: string }, params: { pool: { destroy(): void } }) => {
+      if (bp.pubkey === QR_PHONE && answered) { const t = answered; answered = null; t.pools.push(vi.spyOn(params.pool, 'destroy')); return t.signer; }
+      return make('bunker', params.pool).signer;
+    },
+  };
+  return { tries, BunkerSigner, discover };
 }
 
 describe('the menu’s account item and the Account page', () => {
@@ -86,8 +96,11 @@ describe('the menu’s account item and the Account page', () => {
   async function start(relays: Record<string, FakeRelay>, mocks: { phone?: ReturnType<typeof fakePhone>; ordering?: boolean } = {}) {
     stop?.();
     vi.resetModules();
-    vi.doUnmock('nostr-tools/nip46'); vi.doUnmock('../src/lib/ordering');
-    if (mocks.phone) vi.doMock('nostr-tools/nip46', async (real) => ({ ...(await real<object>()), BunkerSigner: mocks.phone!.BunkerSigner }));
+    vi.doUnmock('nostr-tools/nip46'); vi.doUnmock('../src/lib/nostr/discover'); vi.doUnmock('../src/lib/ordering');
+    if (mocks.phone) {
+      vi.doMock('nostr-tools/nip46', async (real) => ({ ...(await real<object>()), BunkerSigner: mocks.phone!.BunkerSigner }));
+      vi.doMock('../src/lib/nostr/discover', async (real) => ({ ...(await real<object>()), ...mocks.phone!.discover }));
+    }
     if (mocks.ordering !== undefined) vi.doMock('../src/lib/ordering', async (real) => ({ ...(await real<object>()), ORDERING: mocks.ordering }));
     globalThis.WebSocket = FakeSocket;
     setRelays(relays);
@@ -119,7 +132,7 @@ describe('the menu’s account item and the Account page', () => {
     globalThis.IntersectionObserver = class { observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
     Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
   });
-  afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.doUnmock('nostr-tools/nip46'); vi.doUnmock('../src/lib/ordering'); });
+  afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.doUnmock('nostr-tools/nip46'); vi.doUnmock('../src/lib/nostr/discover'); vi.doUnmock('../src/lib/ordering'); });
   const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); await pass(300); };
   it('shows the sign-in dialog with identity-only wording when ordering is off', async () => {
     await start({ [PLEB]: mine() });

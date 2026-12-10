@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { isPublicKey } from '../src/lib/nostr/keys';
 import { nsecEncode } from 'nostr-tools/nip19';
-import { bytesToHex } from 'nostr-tools/utils';
-import { IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SignerInputError, connectBunker, isSavedSession, looksLikePrivateKey, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
+import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
+import { BoundSigner, IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SignerInputError, cleanSession, connectBunker, isSavedSession, looksLikePrivateKey, needsCleaning, resumeSession, startPairing, type SignerDeps } from '../src/lib/nostr/signer';
+import { discoverSigner } from '../src/lib/nostr/discover';
+import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
+import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { fakeSigner } from './helpers/fakes';
 
 const deps = (over: Partial<SignerDeps> = {}): SignerDeps => ({
   generateSecretKey,
   newPool: () => ({ destroy: () => {} }),
-  fromURI: vi.fn(async () => Object.assign(fakeSigner(), { bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null } })),
+  discover: vi.fn(async () => 'b'.repeat(64)),
   fromBunker: vi.fn(() => Object.assign(fakeSigner(), { connect: async () => {} })),
   parseBunkerInput: vi.fn(async () => ({ pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null })),
   ...over,
@@ -57,28 +60,29 @@ describe('NIP-46 signer', () => {
   describe('a pairing attempt owns everything it opens', () => {
     /** Each stage answers only when told: the scan, the connect, the key. */
     function phone() {
-      const pool = { destroy: vi.fn() }, closed = vi.fn(async () => {});
+      // Every pool the attempt opens: the QR's listening one, then the signer's own.
+      const pools: { destroy: ReturnType<typeof vi.fn> }[] = [], closed = vi.fn(async () => {});
       const gate = <T>() => { let ok!: (v: T) => void, no!: (e: Error) => void; const p = new Promise<T>((a, b) => { ok = a; no = b; }); return { p, ok, no }; };
       const scan = gate<void>(), connect = gate<void>(), key = gate<string>();
-      const signer = Object.assign(fakeSigner(), { close: closed, bp: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, connect: () => connect.p, getPublicKey: () => key.p });
-      let signal!: AbortSignal, opts!: { skipSwitchRelays: boolean };
+      const signer = Object.assign(fakeSigner(), { close: closed, connect: () => connect.p, getPublicKey: () => key.p });
+      let signal!: AbortSignal;
       const d = deps({
-        newPool: () => pool,
-        fromURI: vi.fn(async (_sk, _uri, s, o) => { signal = s; opts = o; s.addEventListener('abort', () => scan.no(new Error('aborted'))); await scan.p; return signer; }),
+        newPool: () => { const p = { destroy: vi.fn() }; pools.push(p); return p; },
+        discover: vi.fn(async (_sk, _secret, _relays, s) => { signal = s; s.addEventListener('abort', () => scan.no(new Error('aborted'))); await scan.p; return 'b'.repeat(64); }),
         fromBunker: vi.fn(() => signer),
       });
       const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-      return { d, pool, closed, signer, scan, connect, key, tick, signal: () => signal, opts: () => opts };
+      return { d, pools, closed, signer, scan, connect, key, tick, signal: () => signal };
     }
     const link = 'bunker://' + 'b'.repeat(64) + '?relay=wss://r.invalid';
-    const shut = (h: ReturnType<typeof phone>) => [h.closed.mock.calls.length > 0, h.pool.destroy.mock.calls.length > 0];
+    /** The signer closed, and every pool it opened destroyed. */
+    const shut = (h: ReturnType<typeof phone>) => [h.closed.mock.calls.length > 0, h.pools.length > 0 && h.pools.every((p) => p.destroy.mock.calls.length > 0)];
 
-    it('ordering off: asks for the key only, skips switch_relays, and lets everything go once it has it', async () => {
+    it('ordering off: asks for the key only, and lets everything go once it has it', async () => {
       const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: true }, h.d);
       expect(decodeURIComponent(new URL(a.uri).searchParams.get('perms') ?? '').split(',')).toEqual(IDENTITY_PERMISSIONS);
       expect(IDENTITY_PERMISSIONS).toEqual(['get_public_key']);
       await h.tick();
-      expect(h.opts().skipSwitchRelays).toBe(true);
       h.scan.ok(); await h.tick(); h.key.ok(h.signer.pubkey);
       expect((await a.result).pubkey).toBe(h.signer.pubkey);
       expect(shut(h)).toEqual([true, true]);
@@ -90,7 +94,7 @@ describe('NIP-46 signer', () => {
       await h.tick();
       a.cancel();
       expect(h.signal().aborted).toBe(true);
-      expect(h.pool.destroy).toHaveBeenCalledOnce();
+      expect(h.pools.map((p) => p.destroy.mock.calls.length)).toEqual([1]);
       await expect(a.result).rejects.toThrow();
     });
 
@@ -127,7 +131,7 @@ describe('NIP-46 signer', () => {
         await h.tick(); await vi.advanceTimersByTimeAsync(1001);
         await expect(a.result).rejects.toThrow();
         expect(a.cancelled).toBe(false);
-        expect(h.pool.destroy).toHaveBeenCalled();
+        expect(h.pools[0]!.destroy).toHaveBeenCalled();
       } finally { vi.useRealTimers(); }
     });
 
@@ -135,10 +139,100 @@ describe('NIP-46 signer', () => {
       const h = phone(), a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: false }, h.d);
       expect(decodeURIComponent(new URL(a.uri).searchParams.get('perms') ?? '').split(',')).toEqual(PERMISSIONS);
       h.scan.ok(); await h.tick(); h.key.ok(h.signer.pubkey);
-      await a.result;
-      expect(a.keep()).toBe(h.signer);
+      const { saved } = await a.result;
+      const kept = a.keep();
       await a.release();
-      expect(shut(h)).toEqual([false, false]);
+      // The listening pool went as soon as the phone answered; the signer and its own pool are the app's now.
+      expect([h.pools.map((p) => p.destroy.mock.calls.length), h.closed.mock.calls.length]).toEqual([[1, 0], 0]);
+      // Pinned to the phone that answered, from the start, with no pairing secret anywhere.
+      expect(h.d.fromBunker).toHaveBeenCalledExactlyOnceWith(expect.any(Uint8Array), { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, h.pools[1]);
+      expect(saved).toEqual({ clientSecret: expect.stringMatching(/^[0-9a-f]{64}$/), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'] }, userPubkey: h.signer.pubkey });
+      // One way to let it go: the signer closed and its pool destroyed.
+      await kept.close!();
+      expect([h.closed.mock.calls.length, h.pools[1]!.destroy.mock.calls.length]).toEqual([1, 1]);
     });
+  });
+});
+
+describe('pairing by QR: one answer, and only the first, counts', () => {
+  const client = generateSecretKey(), me = getPublicKey(client), secret = 'a1b2c3d4e5f60718';
+  /** A phone's answer to the QR: its secret, sealed to this client, signed by `sk`. */
+  const answer = (sk: Uint8Array, result = secret, to = me) => finalizeEvent({ kind: 24133, created_at: 100, tags: [['p', to]], content: encrypt(JSON.stringify({ id: 'x', result }), getConversationKey(sk, me)) }, sk);
+  const listening = () => {
+    let params!: { onevent(ev: NostrEvent): void; onclose?(r: string[]): void };
+    const close = vi.fn(), destroy = vi.fn();
+    const subscribe = vi.fn((_r: string[], _f: unknown, p: typeof params) => { params = p; return { close }; });
+    return { pool: { subscribe, destroy }, close, destroy, deliver: (ev: NostrEvent) => params.onevent(ev) };
+  };
+
+  it('takes the first valid answer; a second, also valid, arriving before the listening has closed, changes nothing', async () => {
+    const l = listening(), first = generateSecretKey(), second = generateSecretKey();
+    const found = discoverSigner(client, secret, ['wss://r.invalid'], new AbortController().signal, l.pool);
+    expect(l.pool.subscribe).toHaveBeenCalledExactlyOnceWith(['wss://r.invalid'], { kinds: [24133], '#p': [me], limit: 0 }, expect.anything());
+    // Not counted: the wrong secret, a broken signature, someone else's answer.
+    l.deliver(answer(generateSecretKey(), 'not-the-secret'));
+    l.deliver({ ...answer(generateSecretKey()), content: answer(generateSecretKey()).content });
+    l.deliver(answer(generateSecretKey(), secret, getPublicKey(generateSecretKey())));
+    expect(l.close).not.toHaveBeenCalled();
+    l.deliver(answer(first));
+    l.deliver(answer(second)); // in the same moment, before anything has awaited
+    expect(await found).toBe(getPublicKey(first));
+    expect(l.close).toHaveBeenCalledOnce();
+  });
+
+  it('the attempt then talks only to that phone, pinned to its key, on a pool of its own; the listening pool is gone', async () => {
+    const l = listening(), first = generateSecretKey(), second = generateSecretKey(), phone = fakeSigner();
+    const pools: { destroy: ReturnType<typeof vi.fn> }[] = [];
+    const d = deps({
+      generateSecretKey: vi.fn().mockReturnValueOnce(client).mockReturnValueOnce(hexToBytes(secret.padEnd(64, '0'))),
+      newPool: () => { const p = pools.length ? { destroy: vi.fn() } : l.pool; pools.push(p); return p; },
+      discover: (sk, s, relays, signal, pool) => discoverSigner(sk, s, relays, signal, pool as never),
+      fromBunker: vi.fn(() => Object.assign(phone, { connect: async () => {} })),
+    });
+    const a = PairingAttempt.qr({ relays: ['wss://r.invalid'], identityOnly: false }, d);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    l.deliver(answer(first));
+    l.deliver(answer(second));
+    const { saved } = await a.result;
+    expect(d.fromBunker).toHaveBeenCalledExactlyOnceWith(client, { pubkey: getPublicKey(first), relays: ['wss://r.invalid'], secret: null }, pools[1]);
+    expect([l.destroy.mock.calls.length, saved.bunker]).toEqual([1, { pubkey: getPublicKey(first), relays: ['wss://r.invalid'] }]);
+  });
+});
+
+describe('a kept signer is bound to its account', () => {
+  const saved = (user: string) => ({ clientSecret: 'ab'.repeat(32), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'] }, userPubkey: user });
+  const note = { kind: 1, created_at: 1, content: 'A mug', tags: [] };
+
+  it('resumed from storage, asks the phone which account it signs for before the first signature, and signs nothing for another', async () => {
+    const mine = generateSecretKey(), phone = fakeSigner(mine), pool = { destroy: vi.fn() };
+    const d = deps({ newPool: () => pool, fromBunker: vi.fn(() => Object.assign(phone, { connect: async () => {} })) });
+    const resumed = resumeSession(saved(phone.pubkey), d);
+    expect(d.fromBunker).toHaveBeenCalledWith(expect.any(Uint8Array), { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: null }, pool);
+    expect((await resumed.signEvent(note)).pubkey).toBe(phone.pubkey);
+    await resumed.signEvent(note);
+    expect(phone.calls).toEqual(['getPublicKey', 'sign:1', 'sign:1']); // asked once, first
+    // The phone now signs for someone else: nothing is signed, encrypted or decrypted.
+    const other = fakeSigner(), elsewhere = resumeSession(saved(phone.pubkey), deps({ fromBunker: () => Object.assign(other, { connect: async () => {} }) }));
+    await expect(elsewhere.signEvent(note)).rejects.toThrow(/another account/);
+    await expect(elsewhere.nip44Encrypt(other.pubkey, 'x')).rejects.toThrow(/another account/);
+    expect(other.calls.filter((c) => c !== 'getPublicKey')).toEqual([]);
+  });
+
+  it('refuses a signature by another author, or of a changed event, even when it checks out on its own', async () => {
+    const mine = generateSecretKey(), user = getPublicKey(mine);
+    for (const sign of [(t: EventTemplate) => finalizeEvent(t, generateSecretKey()), (t: EventTemplate) => finalizeEvent({ ...t, content: 'Buy this instead' }, mine), (t: EventTemplate) => finalizeEvent({ ...t, tags: [['t', 'x']] }, mine)]) {
+      const bound = new BoundSigner({ ...fakeSigner(mine), signEvent: async (t) => sign(t) }, user, { destroy: () => {} }, false);
+      await expect(bound.signEvent(note)).rejects.toThrow(/other than what it was asked to sign/);
+    }
+    expect((await new BoundSigner(fakeSigner(mine), user, { destroy: () => {} }, false).signEvent(note)).pubkey).toBe(user);
+  });
+
+  it('keeps only the client key, the phone’s key and relays, and the account; never a pairing secret, also from an older record', () => {
+    const legacy = { ...saved('c'.repeat(64)), bunker: { pubkey: 'b'.repeat(64), relays: ['wss://r.invalid'], secret: 'a1b2c3d4e5f60718' }, extra: 1 };
+    expect(isSavedSession(legacy)).toBe(true);
+    expect(needsCleaning(legacy)).toBe(true);
+    expect(cleanSession(legacy)).toEqual(saved('c'.repeat(64)));
+    expect(needsCleaning(cleanSession(legacy))).toBe(false);
+    expect(needsCleaning({ ...saved('c'.repeat(64)), bunker: { pubkey: 'b'.repeat(64), relays: [], secret: null } as never })).toBe(false);
   });
 });

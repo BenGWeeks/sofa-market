@@ -11,7 +11,7 @@
  * leaves it. The one-off wrap key is not the user's and protects nothing but metadata.
  * Unwrapping is the reverse, with the phone decrypting both layers.
  */
-import type { EventTemplate, NostrEvent, UnsignedEvent } from 'nostr-tools/core';
+import type { EventTemplate, NostrEvent, UnsignedEvent, VerifiedEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { finalizeEvent, generateSecretKey, getEventHash, verifyEvent } from 'nostr-tools/pure';
 import type { RemoteSigner } from './signer';
@@ -53,6 +53,24 @@ export function looksLikeNip44(ct: unknown, max = 256_000): ct is string {
 /** nostr-tools marks an event it has checked; a plain copy is always checked again. */
 const verified = (ev: NostrEvent): boolean => verifyEvent(JSON.parse(JSON.stringify(ev)) as NostrEvent);
 
+/**
+ * Is `ev` exactly `template`, signed by `pubkey`? Its id must be the one the template and that key make, and
+ * its signature must check: another account, or anything changed (kind, tags, content, time), is refused.
+ */
+export function signedAsAsked(template: EventTemplate, pubkey: string, ev: NostrEvent): boolean {
+  try {
+    const id = getEventHash({ kind: template.kind, tags: template.tags, content: template.content, created_at: template.created_at, pubkey });
+    return ev.id === id && ev.pubkey === pubkey && verified(ev);
+  } catch { return false; }
+}
+export const NOT_AS_ASKED = 'Your signer returned something other than what it was asked to sign. Nothing was sent.';
+/** Signed on the phone, and checked to be that very event, as that account, before anything uses it. */
+export async function signAs(signer: RemoteSigner, template: EventTemplate, pubkey: string): Promise<VerifiedEvent> {
+  const ev = await signer.signEvent(template);
+  if (!signedAsAsked(template, pubkey, ev)) throw new SafetyError(NOT_AS_ASKED);
+  return ev;
+}
+
 /** Seal `rumor` for `recipient` (phone encrypts + signs), then wrap it with a one-off key. */
 export async function giftWrap(rumor: Rumor, recipient: string, signer: RemoteSigner, deps: WrapDeps = {}): Promise<NostrEvent> {
   const now = deps.now?.() ?? Date.now() / 1000;
@@ -60,11 +78,8 @@ export async function giftWrap(rumor: Rumor, recipient: string, signer: RemoteSi
   const sealContent = await signer.nip44Encrypt(recipient, JSON.stringify(rumor));
   if (!looksLikeNip44(sealContent)) throw new SafetyError('Your signer did not return encrypted data, so nothing was sent.');
   const template = { kind: SEAL_KIND, content: sealContent, tags: [] as string[][], created_at: fuzzedTime(now, random) };
-  const seal = await signer.signEvent(template);
   // The phone must have signed this very seal, as the buyer: anything else is not our message.
-  if (seal.kind !== SEAL_KIND || seal.pubkey !== rumor.pubkey || seal.content !== sealContent || seal.tags.length || seal.created_at !== template.created_at || !verified(seal)) {
-    throw new SafetyError('Your signer returned something other than what it was asked to sign. Nothing was sent.');
-  }
+  const seal = await signAs(signer, template, rumor.pubkey);
   const { id, pubkey, sig, kind, content, tags, created_at } = seal;
   const sk = (deps.ephemeralKey ?? generateSecretKey)();
   const wrapContent = encrypt(JSON.stringify({ id, pubkey, created_at, kind, tags, content, sig }), getConversationKey(sk, recipient));

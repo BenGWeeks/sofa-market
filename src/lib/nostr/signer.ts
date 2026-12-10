@@ -14,6 +14,8 @@
  */
 import type { EventTemplate, VerifiedEvent } from 'nostr-tools/core';
 import { BunkerSigner, createNostrConnectURI, parseBunkerInput, type BunkerPointer } from 'nostr-tools/nip46';
+import { discoverSigner, type ListeningPool } from './discover';
+import { NOT_AS_ASKED, SafetyError, signedAsAsked } from './giftwrap';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
 import { isPublicKey } from './keys';
@@ -28,12 +30,23 @@ export interface RemoteSigner {
   close?(): Promise<void>;
 }
 
-/** What is saved to resume a session: no user secret in here. */
+/**
+ * What is saved to resume a session, and nothing else: this app's own client key, the phone's transport key
+ * and relays, and the account. No user secret, and never the pairing secret.
+ */
 export interface SavedSession {
   clientSecret: string;
-  bunker: BunkerPointer;
+  bunker: { pubkey: string; relays: string[] };
   userPubkey: string;
 }
+/** Carries more than resuming needs: a pairing secret above all (a null one is nothing), or any other field. */
+export function needsCleaning(s: SavedSession): boolean {
+  const b = s.bunker as unknown as Record<string, unknown>;
+  return Object.keys(s).some((k) => !['clientSecret', 'bunker', 'userPubkey'].includes(k))
+    || Object.keys(b).some((k) => !['pubkey', 'relays'].includes(k) && !(k === 'secret' && b[k] === null));
+}
+/** Just those fields: whatever else a record carries (an older build's pairing secret above all) is dropped. */
+export const cleanSession = (s: SavedSession): SavedSession => ({ clientSecret: s.clientSecret, bunker: { pubkey: s.bunker.pubkey, relays: s.bunker.relays.filter((r) => typeof r === 'string') }, userPubkey: s.userPubkey });
 
 /**
  * Asked for at pairing: gift-wrap seals (13), which every order message travels in; logging in to
@@ -71,7 +84,8 @@ export interface SignerPool { destroy(): void }
 export interface SignerDeps {
   generateSecretKey(): Uint8Array;
   newPool(): SignerPool;
-  fromURI(sk: Uint8Array, uri: string, signal: AbortSignal, opts: { skipSwitchRelays: boolean; pool: SignerPool }): Promise<RemoteSigner & { bp: BunkerPointer }>;
+  /** The key of the first phone to answer the QR with its secret (see discover.ts), on the attempt's pool. */
+  discover(sk: Uint8Array, secret: string, relays: string[], signal: AbortSignal, pool: SignerPool): Promise<string>;
   fromBunker(sk: Uint8Array, bp: BunkerPointer, pool: SignerPool): RemoteSigner & { connect(): Promise<void> };
   parseBunkerInput(input: string): Promise<BunkerPointer | null>;
 }
@@ -79,7 +93,7 @@ export interface SignerDeps {
 export const defaultSignerDeps: SignerDeps = {
   generateSecretKey,
   newPool: () => new SimplePool(),
-  fromURI: (sk, uri, signal, { skipSwitchRelays, pool }) => BunkerSigner.fromURI(sk, uri, { skipSwitchRelays, pool: pool as SimplePool, timeout: SIGNER_TIMEOUT_MS }, signal),
+  discover: (sk, secret, relays, signal, pool) => discoverSigner(sk, secret, relays, signal, pool as unknown as ListeningPool),
   fromBunker: (sk, bp, pool) => BunkerSigner.fromBunker(sk, bp, { pool: pool as SimplePool, timeout: SIGNER_TIMEOUT_MS }),
   parseBunkerInput,
 };
@@ -132,6 +146,7 @@ export class PairingAttempt {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #kept = false;
   #released = false;
+  #pubkey = '';
 
   private constructor(readonly kind: 'qr' | 'bunker', deps: SignerDeps, uri: string, run: (self: PairingAttempt) => Promise<Paired>) {
     this.#deps = deps;
@@ -148,8 +163,14 @@ export class PairingAttempt {
     return new PairingAttempt('qr', deps, uri, (self) => self.#run(options.identityOnly, async () => {
       // Out of time: everything closes, and the wait ends in a refusal (it counts as no answer, not as Cancel).
       self.#timer = setTimeout(() => void self.release(), options.timeoutMs ?? 5 * 60_000);
-      const signer = await deps.fromURI(clientSecret, uri, self.#abort.signal, { skipSwitchRelays: options.identityOnly, pool: self.#open() });
-      return { signer, clientSecret, bunker: signer.bp };
+      // Only the first phone to answer counts (discover.ts). Its listening pool goes at once; then the phone that
+      // answered is talked to on a pool of its own, pinned to its key from the start.
+      const remote = await deps.discover(clientSecret, secret, options.relays, self.#abort.signal, self.#open());
+      self.#closePool();
+      self.#check();
+      const bunker = { pubkey: remote, relays: [...options.relays] };
+      const signer = deps.fromBunker(clientSecret, { ...bunker, secret: null }, self.#open());
+      return { signer, clientSecret, bunker };
     }));
   }
 
@@ -166,11 +187,11 @@ export class PairingAttempt {
       self.#signer = signer;
       await signer.connect();
       self.#check();
-      return { signer, clientSecret, bunker: bp };
+      return { signer, clientSecret, bunker: { pubkey: bp.pubkey, relays: bp.relays } };
     }));
   }
 
-  async #run(identityOnly: boolean, open: () => Promise<{ signer: RemoteSigner; clientSecret: Uint8Array; bunker: BunkerPointer }>): Promise<Paired> {
+  async #run(identityOnly: boolean, open: () => Promise<{ signer: RemoteSigner; clientSecret: Uint8Array; bunker: SavedSession['bunker'] }>): Promise<Paired> {
     await Promise.resolve(); // so `this.result` exists before anything can fail
     try {
       this.#check(); // cancelled before it began: nothing is ever opened
@@ -180,7 +201,8 @@ export class PairingAttempt {
       const pubkey = await signer.getPublicKey();
       this.#check();
       if (!isPublicKey(pubkey)) throw new SignerInputError('That signer sent an invalid key.');
-      return { pubkey, saved: { clientSecret: bytesToHex(clientSecret), bunker, userPubkey: pubkey } };
+      this.#pubkey = pubkey;
+      return { pubkey, saved: cleanSession({ clientSecret: bytesToHex(clientSecret), bunker, userPubkey: pubkey }) };
     } catch (e) {
       await this.release();
       throw e;
@@ -194,6 +216,12 @@ export class PairingAttempt {
   #check(): void {
     if (this.cancelled) throw new SignerInputError('Cancelled.');
     if (this.#released) throw new SignerInputError('No answer from the signer.');
+  }
+  /** The pool used so far is done with (the QR's listening): closed now, and a later #open makes another. */
+  #closePool(): void {
+    const pool = this.#pool;
+    this.#pool = null;
+    try { pool?.destroy(); } catch { /* none */ }
   }
   /** The attempt's own relay pool, opened now; never once it has been let go. */
   #open(): SignerPool {
@@ -227,11 +255,14 @@ export class PairingAttempt {
     try { await closing; } catch { /* closed anyway */ }
   }
 
-  /** Ordering on, and it counted: the signer is the app's now. */
+  /**
+   * Ordering on, and it counted: the signer is the app's now, bound to the account it gave, with one way to
+   * let it go (close() closes the signer and destroys its pool).
+   */
   keep(): RemoteSigner {
-    if (!this.#signer || this.#released || this.cancelled) throw new SignerInputError('That sign-in was cancelled.');
+    if (!this.#signer || !this.#pool || !this.#pubkey || this.#released || this.cancelled) throw new SignerInputError('That sign-in was cancelled.');
     this.#kept = true;
-    return this.#signer;
+    return new BoundSigner(this.#signer, this.#pubkey, this.#pool, false);
   }
 }
 
@@ -248,8 +279,51 @@ export async function connectBunker(input: string, deps: SignerDeps = defaultSig
   return { signer: attempt.keep(), saved };
 }
 
+/**
+ * A signer kept by the app: everything it signs is checked to be exactly what was asked, as `account`; and,
+ * resumed from storage, the phone is asked again which account it signs for before anything is signed or
+ * opened. `close()` is the one way to let it go: the signer closed and its pool destroyed.
+ */
+export class BoundSigner implements RemoteSigner {
+  #inner: RemoteSigner;
+  #pool: SignerPool;
+  #checked: Promise<void> | null;
+  #closing: Promise<void> | null = null;
+  constructor(inner: RemoteSigner, readonly account: string, pool: SignerPool, recheck: boolean) {
+    this.#inner = inner;
+    this.#pool = pool;
+    this.#checked = recheck ? null : Promise.resolve();
+  }
+  /** Asked once (again after a failure): the phone must still sign for this account. */
+  async #ready(): Promise<void> {
+    this.#checked ??= this.#inner.getPublicKey().then((key) => {
+      if (key !== this.account) throw new SignerInputError('Your phone now signs for another account. Sign in again.');
+    });
+    try { await this.#checked; } catch (e) { this.#checked = null; throw e; }
+  }
+  async getPublicKey(): Promise<string> { await this.#ready(); return this.account; }
+  async signEvent(template: EventTemplate): Promise<VerifiedEvent> {
+    await this.#ready();
+    const ev = await this.#inner.signEvent(template);
+    if (!signedAsAsked(template, this.account, ev)) throw new SafetyError(NOT_AS_ASKED);
+    return ev;
+  }
+  async nip44Encrypt(peer: string, plaintext: string): Promise<string> { await this.#ready(); return this.#inner.nip44Encrypt(peer, plaintext); }
+  async nip44Decrypt(peer: string, ciphertext: string): Promise<string> { await this.#ready(); return this.#inner.nip44Decrypt(peer, ciphertext); }
+  close(): Promise<void> {
+    return (this.#closing ??= (async () => {
+      let closing: Promise<void> | undefined;
+      try { closing = this.#inner.close?.(); } catch { /* closed anyway */ }
+      try { this.#pool.destroy(); } catch { /* none */ }
+      try { await closing; } catch { /* closed anyway */ }
+    })());
+  }
+}
+
+/** Resumed from what was saved: pinned to the saved phone key, with no pairing secret, and checked before use. */
 export function resumeSession(saved: SavedSession, deps: SignerDeps = defaultSignerDeps): RemoteSigner {
-  return deps.fromBunker(hexToBytes(saved.clientSecret), saved.bunker, deps.newPool());
+  const pool = deps.newPool();
+  return new BoundSigner(deps.fromBunker(hexToBytes(saved.clientSecret), { pubkey: saved.bunker.pubkey, relays: saved.bunker.relays, secret: null }, pool), saved.userPubkey, pool, true);
 }
 /** The client key a saved session talks to the phone with: tells one sign-in from another, even with the same account. */
 export function clientOf(s: SavedSession): string {
@@ -260,5 +334,5 @@ export function isSavedSession(value: unknown): value is SavedSession {
   const v = value as SavedSession;
   return !!v && typeof v.clientSecret === 'string' && /^[0-9a-f]{64}$/.test(v.clientSecret)
     && typeof v.userPubkey === 'string' && /^[0-9a-f]{64}$/.test(v.userPubkey)
-    && !!v.bunker && typeof v.bunker.pubkey === 'string' && Array.isArray(v.bunker.relays);
+    && !!v.bunker && typeof v.bunker.pubkey === 'string' && /^[0-9a-f]{64}$/.test(v.bunker.pubkey) && Array.isArray(v.bunker.relays);
 }

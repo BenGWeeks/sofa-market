@@ -35,7 +35,7 @@ import { phoneLink } from './market/phone';
 import { makeMailbox } from './nostr/mailbox';
 import { localListStore } from './nostr/inbox';
 import { publishToRelays, queryRelays, warmUp } from './nostr/relays';
-import { clientOf, isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
+import { cleanSession, clientOf, isSavedSession, needsCleaning, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
 
 export interface Toast { id: number; text: string; tone: 'info' | 'ok' | 'error' }
 
@@ -438,10 +438,14 @@ export class AppState {
       this.orders?.forget();
       this.router.closeDialogs();
     }
+    // One signer at a time: the one before is let go (closed, and its relay pool destroyed).
+    const before = this.signer;
+    if (before && before !== signer) void Promise.resolve().then(() => before.close?.()).catch(() => { /* closed anyway */ });
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
     this.#client = clientOf(saved);
-    if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    // Only what resuming needs: never a pairing secret.
+    if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(cleanSession(saved)));
     this.#knowAccount(saved.userPubkey);
   }
 
@@ -503,11 +507,13 @@ export class AppState {
   private followSession(): void {
     let saved: unknown = null;
     try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* as if there were none */ }
-    const next = isSavedSession(saved) ? saved : null, sameBuyer = (next?.userPubkey ?? '') === this.userPubkey;
+    const next = isSavedSession(saved) ? cleanSession(saved) : null, sameBuyer = (next?.userPubkey ?? '') === this.userPubkey;
+    // An older record with more in it (a pairing secret) is written back with only what resuming needs.
+    if (next && needsCleaning(saved as SavedSession)) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(next)); } catch { /* kept as it was */ } }
     // The same buyer, paired again elsewhere, is a new phone link too: this window takes it up, and lets the old go.
     if (sameBuyer && (next ? clientOf(next) : '') === this.#client) return;
+    // A different buyer leaves first; the same buyer's old link is let go by adopt().
     if (this.userPubkey && !sameBuyer) void this.leave();
-    else if (sameBuyer && this.signer) { const old = this.signer; void Promise.resolve().then(() => old.close?.()).catch(() => { /* closed anyway */ }); }
     try { if (next) this.adopt(resumeSession(next), next, false); } catch { /* not a session we can use */ }
   }
 
@@ -578,7 +584,7 @@ export class AppState {
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
   async share(p: Product): Promise<{ mode: Mode; ok: number; note: EventTemplate }> {
     const note = shareNote(p, this.priceMain(p), Date.now() / 1000, this.config.readRelays.slice(0, 2));
-    return { ...(await this.dispatcher.shareNote(note, this.signer, publishToRelays, this.config.noteRelays)), note };
+    return { ...(await this.dispatcher.shareNote(note, this.signer, publishToRelays, this.config.noteRelays, this.userPubkey)), note };
   }
 
   /**

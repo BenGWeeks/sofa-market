@@ -27,7 +27,7 @@ const inboxOf = (sk: Uint8Array, ...hosts: string[]) => signed(sk, 10050, hosts.
 
 let stop: (() => void) | undefined, app: AppState, flush: () => void, relays: Record<string, FakeRelay>, buyerSk: Uint8Array, phone: FakeSigner;
 
-const signIn = (who: FakeSigner) => app.adopt(who, { clientSecret: 'ab'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'], secret: null }, userPubkey: who.pubkey });
+const signIn = (who: FakeSigner) => app.adopt(who, { clientSecret: 'ab'.repeat(32), bunker: { pubkey: MERCHANT, relays: ['wss://signer.example'] }, userPubkey: who.pubkey });
 async function start(screen: Screen, prepare: () => void = () => {}) {
   vi.resetModules();
   globalThis.WebSocket = FakeSocket;

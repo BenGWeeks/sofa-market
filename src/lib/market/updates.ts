@@ -8,7 +8,7 @@
  * One reader belongs to one buyer. Nothing in it is ever shown to, or used for, anybody else.
  */
 import type { NostrEvent } from 'nostr-tools/core';
-import { expiryOf, GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
+import { expiryOf, GIFT_WRAP_KIND, openSeal, openWrap, signAs, UnwrapError } from '../nostr/giftwrap';
 import { MAX_EVENTS, type Ear, type Mailbox, type OwnInbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { fromShop, parseMessage, type OrderMessage } from './gamma';
@@ -67,7 +67,7 @@ export class ReplyReader {
   }
 
   private wraps(o: { relays: string[]; signer: RemoteSigner; since: number }) {
-    return this.inbox.read(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }], (t) => o.signer.signEvent(t));
+    return this.inbox.read(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], since: Math.floor(o.since - WRAP_BACKDATE_S), limit: 500 }], (t) => signAs(o.signer, t, this.buyer));
   }
   private isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
 
@@ -110,7 +110,7 @@ export class ReplyReader {
 
   /** Listen for what comes in from now on. Only the relays are asked: the phone opens nothing for this. */
   listen(o: { relays: string[]; signer: RemoteSigner }): Promise<Ear> {
-    return this.inbox.listen(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], limit: 0 }], (t) => o.signer.signEvent(t));
+    return this.inbox.listen(o.relays, [{ kinds: [GIFT_WRAP_KIND], '#p': [this.buyer], limit: 0 }], (t) => signAs(o.signer, t, this.buyer));
   }
 
   /** Make room, once what was read has been noted down on the orders. Nothing about those in `unnoted` is dropped. */

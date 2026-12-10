@@ -13,7 +13,7 @@
  *  - a product the user chose to share, as a public kind 1 note (`shareNote`).
  */
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
-import { assertGiftWrap, createRumor, giftWrap, SafetyError, type WrapDeps } from '../nostr/giftwrap';
+import { assertGiftWrap, createRumor, giftWrap, SafetyError, signAs, type WrapDeps } from '../nostr/giftwrap';
 import type { Delivery, Mailbox } from '../nostr/mailbox';
 import type { Publish } from '../nostr/relays';
 import type { RemoteSigner } from '../nostr/signer';
@@ -72,12 +72,13 @@ export class Dispatcher {
   }
 
   /** "Share": a public note about a product. Nothing about an order can go this way. */
-  async shareNote(template: EventTemplate, signer: RemoteSigner | null, publish: Publish, relays: string[]): Promise<{ mode: Mode; ok: number }> {
+  async shareNote(template: EventTemplate, signer: RemoteSigner | null, publish: Publish, relays: string[], pubkey = ''): Promise<{ mode: Mode; ok: number }> {
     if (!this.ordering) throw new OrderingOffError();
     if (template.kind !== KIND.NOTE) throw new SafetyError('Only a kind 1 note can be shared.');
     if (this.mode !== 'live') return { mode: 'dry-run', ok: 0 };
-    if (!signer) throw new Error('Sign in with your phone first.');
-    const { ok } = await publish(relays, await signer.signEvent(template));
+    if (!signer || !pubkey) throw new Error('Sign in with your phone first.');
+    // Published only as the very note asked for, signed by the signed-in account.
+    const { ok } = await publish(relays, await signAs(signer, template, pubkey));
     if (!ok) throw new Error('No relay accepted it.');
     return { mode: 'live', ok };
   }
