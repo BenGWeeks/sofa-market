@@ -122,6 +122,11 @@ export class AppState {
     const s = this.sats(p);
     return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per === 'recurring' ? ', recurring' : p.per ? ` / ${p.per}` : ''}`;
   }
+  /** The same on a card, where it has one line whatever it is: from 1 BTC up, in BTC. */
+  priceCard(p: Pick<Product, 'price'> & { per?: string }): { amount: string; per: string } {
+    const s = this.sats(p), main = this.priceMain({ price: p.price });
+    return { amount: s !== null && s >= 1e8 ? `${(s / 1e8).toLocaleString('en', { maximumFractionDigits: 4 })} BTC` : main, per: this.priceMain(p).slice(main.length) };
+  }
   /** Secondary line: the fiat equivalent (or the listed fiat price). */
   priceSub(p: Pick<Product, 'price'>): string {
     if (p.price.currency !== 'SATS' && p.price.currency !== 'BTC') return `listed at ${formatListed(p.price)}`;
@@ -166,6 +171,7 @@ export class AppState {
     return (this.#visit = new Visit({
       catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
       favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => [],
+      ...(this.config.curatorPubkey ? { featured: () => this.catalog.featured() } : {}),
     }, newSeed(), now));
   }
   /** On Home: the half hour only counts from leaving it. */

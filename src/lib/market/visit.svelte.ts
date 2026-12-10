@@ -47,6 +47,8 @@ interface Spec extends Shape {
   label: string;
   shop?: string;
   fits: (p: Product) => boolean;
+  /** For a row with an order of its own: each one's place in it. */
+  at?: ReadonlyMap<string, number>;
   /** More listings for it than the newest ones. */
   read?: () => Promise<Listings>;
   fed: 'no' | 'reading' | 'yes';
@@ -61,6 +63,8 @@ export interface VisitDeps {
   favourites: () => readonly string[];
   /** Addresses of what was looked at lately on this TV, the latest first. */
   viewed: () => readonly string[];
+  /** A curator's picks, in their order, if this TV has a curator. */
+  featured?: () => Promise<Product[]>;
   rates: () => Rates;
   fiat: () => string;
 }
@@ -193,7 +197,15 @@ export class Visit {
     }
     if (viewed.length >= MIN_ROW) {
       const at = new Map(viewed.map((a, i) => [a, i]));
-      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, fits: (p) => at.has(p.address), read: async () => listed(await d.catalog.byAddresses(viewed)), fed: 'no' });
+      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, at, fits: (p) => at.has(p.address), read: async () => listed(await d.catalog.byAddresses(viewed)), fed: 'no' });
+    }
+    if (d.featured) {
+      const spec: Spec = { id: 'featured', label: 'Featured', order: 'given', min: 1, perShop: ROW_LENGTH, fits: () => false, fed: 'no', read: async () => {
+        const list = await d.featured!(), at = (spec.at = new Map(list.map((p, i) => [p.address, i])));
+        spec.fits = (p) => at.has(p.address);
+        return listed(list);
+      } };
+      out.push(spec);
     }
     const kinds = CATEGORIES.map((c) => c.id).filter((id): id is CategoryId => id !== 'other');
     for (const id of plan(this.seed, kinds, ['spotlight', 'under', 'different'])) {
@@ -319,10 +331,8 @@ export class Visit {
   }
 
   #candidates(spec: Spec, pool: readonly Product[]): Product[] {
-    const list = pool.filter(spec.fits);
-    if (spec.id !== 'viewed') return list;
-    const at = new Map(this.#d.viewed().map((a, i) => [a, i]));
-    return list.sort((a, b) => (at.get(a.address) ?? 0) - (at.get(b.address) ?? 0));
+    const list = pool.filter(spec.fits), at = spec.at;
+    return at ? list.sort((a, b) => (at.get(a.address) ?? 0) - (at.get(b.address) ?? 0)) : list;
   }
 
   #next(index: number, pool: readonly Product[]): Row | null {

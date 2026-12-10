@@ -247,3 +247,11 @@ describe('the delivery filters', () => {
     expect(page()).toMatch(/Delivers to the UK: £4/);
   });
 });
+
+it('a card’s price fits its one line, so nothing moves when exchange rates arrive', async () => {
+  await start({});
+  const card = (amount: number, currency = 'SATS', per = '') => app.priceCard({ price: { amount, currency }, per });
+  expect(card(36000)).toEqual({ amount: '36,000 sats', per: '' });
+  expect(card(420_000_000)).toEqual({ amount: '4.2 BTC', per: '' });
+  expect(card(21_000, 'SATS', 'hour')).toEqual({ amount: '21,000 sats', per: ' / hour' });
+});

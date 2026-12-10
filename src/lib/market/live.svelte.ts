@@ -26,8 +26,6 @@ export class LiveList {
   /** How many were left out only because they don't say. */
   unsaid = $state(0);
   #fitted = '';
-  /** Anything else the screen shows from the same read, such as Featured. */
-  featured = $state.raw<Product[]>([]);
   /** What `inOrder` has put on screen, for as long as this read lasts. */
   placed = new Map<string, string[]>();
   #run = 0;
@@ -51,7 +49,6 @@ export class LiveList {
     if (!this.#run || this.down || this.#about !== about || now - this.#at > KEEP_MS) return this.read(ask, about, now);
     this.first = still(this.products.slice(0, this.first)).length;
     this.products = still(this.products);
-    this.featured = still(this.featured);
   }
 
   /** Start over with this read. A newer one makes an older one stop counting. */

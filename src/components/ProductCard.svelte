@@ -7,6 +7,7 @@
   const open = () => (gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
   const delivery = $derived(app.place.label(product));
   const image = $derived(product.images[0]?.url ?? '');
+  const price = $derived(app.priceCard(product));
   let broken = $state('');
 </script>
 
@@ -19,7 +20,7 @@
   </div>
   <div class="meta">
     <p class="title">{product.title}</p>
-    <p class="price">{app.priceMain(product)}</p>
+    <p class="price" class:long={(price.amount + price.per).length > 12}><span>{price.amount}</span>{price.per}</p>
     <p class="small muted line">{app.priceSub(product) || '\u00a0'}</p>
     {#if shops}<p class="small muted line"><ShopName pubkey={product.pubkey} /></p>{/if}
   </div>
@@ -43,6 +44,8 @@
     overflow-wrap: anywhere; word-break: break-word; hyphens: auto;
     display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }
-  .price { font-size: 1.5rem; line-height: 1.25; }
+  /* One line, always: prices change when exchange rates arrive, and nothing below may move. */
+  .price { font-size: 1.5rem; line-height: 1.9rem; height: 1.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .price.long { font-size: 1.2rem; }
   .line { line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

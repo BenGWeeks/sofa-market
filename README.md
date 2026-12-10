@@ -15,7 +15,7 @@ design. It is not affiliated with any marketplace.
 
 ## What it does (v1)
 
-- **Browse with the remote.** Featured (from an optional curator list) or the newest listings,
+- **Browse with the remote.** Home is rows of things to look through (see below), with
   shops and their products, categories, and search with an on-screen keyboard. `?q=` deep
   links run a search on open. Big images, prices in sats with a fiat equivalent, and a
   product page with an image gallery.
@@ -38,6 +38,37 @@ design. It is not affiliated with any marketplace.
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
   runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
+## Home: something new each time
+
+Home is rows: your favourite shops, "Just listed", one shop in the spotlight, "Under £10", and one row
+for each kind of thing that has at least five to show. "See all" at a row's end opens the rest.
+
+- **The order changes each visit**: a new shuffle when the app opens, and after Home has been left for
+  half an hour. Until then it stays put, so Back finds the same card in the same place. The shuffle leans
+  a little towards things with good pictures that were listed lately. "Just listed" is never shuffled.
+- **No shop takes over.** At most two things from one shop in a row (more in a row about that shop), and
+  no product in more than two rows. There is no "Popular" or "Best sellers": nobody publishes that.
+- **It shows things as they come.** A row appears, below those already there, once it has enough. The
+  last visit's listings (up to 300, for two weeks, kept on this TV) fill the rows at once. Each is
+  checked with the marketplaces: until then its page says so and won't open a phone code, and one that
+  has been taken down says "No longer listed". "Just listed" only ever shows what a relay sent this time.
+- **Kinds of things** come from a small list of tags and title words, in the languages the shops use
+  (`src/lib/market/curate.ts`). Tags that don't say what a thing is ("bitcoin", "italia") are ignored.
+  Home leaves out things without a picture or a believable price, and adult, drug and weapon listings.
+  Those are only left off Home. Search and the shop's own page still have them.
+
+## Delivers to UK
+
+Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** (a
+shipping option covers the UK, the shop says it ships worldwide, or it's a download) and **Shop in the
+UK**. Change the country in Settings, or its starting value with `VITE_COUNTRY`.
+
+**Most listings don't say where they deliver**, and that is never counted as a yes. "Include shops that
+don't say" adds them, and each says "Delivery not stated". A place counts only if it clearly names the
+country or a town in it: "New England" and "London, Ontario" are not in the UK. There is no distance
+filter, because shops don't publish where exactly they are. The product page shows what delivery costs,
+and "Collect in person" with the town, when the shop gives them.
+
 ## Favourite shops: only on this TV
 
 Favourites are kept in this TV's browser storage (`sofa-market:favourite-shops`) and nowhere
@@ -62,7 +93,8 @@ letting a test through, so a listing is hidden only if:
   "do not buy", a price of a few sats, or a description that says it's a test listing.
 
 A word like "test", "demo" or "synthetic" alone never hides anything, so a "PCB test fixture kit"
-shows, and so do some tests. A shop's own page shows everything it has.
+shows, and so do some tests. Home, which has thousands to choose from, also skips titles that start or
+end with "test". A shop's own page shows everything it has.
 
 ## Shop names
 
@@ -120,7 +152,7 @@ npm run check:relays # optional, read-only: parse real listings from the marketp
 ```
 
 Settings are optional, in `.env` (see `.env.example`): relays, an optional curator pubkey for
-"Featured", and the fiat currency (default GBP, or `off`).
+"Featured", the country, and the fiat currency (default GBP, or `off`).
 
 Tests use fakes only. `tests/setup.ts` makes every `fetch` and `WebSocket` throw, so no test
 can reach a relay, a wallet server or a price API.
@@ -299,15 +331,14 @@ Gaps and next steps:
    LNURL allows it. We use plain LNURL with LUD-21 verify. Shops without `verify` need
    "Check for updates" or the shop's confirmation instead of automatic detection.
 4. **Product variants**: sizes and colours show on the main listing. Choosing one happens on your phone.
-5. **Shipping**: no country filtering against your address (Plebeian writes ISO alpha-3 codes,
+5. **Shipping at checkout**: no check of the country against your address (Plebeian writes ISO alpha-3 codes,
    Conduit alpha-2). Conduit's weight-table shipping policy is not supported, so those items
    can't be checked out yet.
 6. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
 7. **Reviews** (kind 31555): neither marketplace shows them yet, so neither does this app.
 8. **Other Gamma-spec clients** (Shopstr listings appear on the same relays) get the Gamma
    dialect. Their merchant tools have not been checked.
-9. **Featured** uses a curator list only if you set `VITE_CURATOR_PUBKEY`. Otherwise it shows
-   the newest listings.
+9. **Featured** is a row on Home only if you set `VITE_CURATOR_PUBKEY`.
 10. **Saved addresses need a signer that encrypts to your own key.** They use the
     `nip44_encrypt` / `nip44_decrypt` permissions with your own pubkey as the other party.
     NIP-44 allows this, and the app asks for both permissions at pairing. A signer that refuses
