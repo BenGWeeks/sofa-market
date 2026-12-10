@@ -212,6 +212,7 @@ describe('who delivers here', () => {
 
   it('keeps a shop’s place when another shop’s option changes; judges again only the listings with the changed option', () => {
     const d = new Delivery('GB'), vase = item(1, 7, { where: 'Bristol' }), mug = item(2, 7), other = option({ coord: `30406:${shop(9)}:us`, pubkey: shop(9), countries: ['US'] });
+    d.see([vase, mug]);
     expect(d.of(vase).from).toBe('yes');
     expect(d.of(mug).from).toBe('yes'); // the same shop
     d.learn([other]);
@@ -219,7 +220,7 @@ describe('who delivers here', () => {
     expect(d.pick([mug], { to: false, from: true, unsaid: false }).shown).toEqual([mug]);
     // When that shop's own option changes, its listing is judged again, and its place with it.
     const sent = option({ coord: `30406:${shop(8)}:s`, pubkey: shop(8), from: 'GB', countries: ['GBR'] }), cup = item(3, 8, uses(sent)), bowl = item(4, 8);
-    d.learn([sent]);
+    d.see([cup, bowl]); d.learn([sent]);
     expect([d.of(cup).from, d.of(bowl).from]).toEqual(['yes', 'yes']);
     d.learn([{ ...sent, from: 'FR' }]);
     expect(d.of(bowl).from).toBe('no');
@@ -229,7 +230,7 @@ describe('who delivers here', () => {
   it('judges a listing’s place again when its option changes, even one that agreed with its words', () => {
     const d = new Delivery('GB'), sent = option({ coord: `30406:${shop(6)}:s`, pubkey: shop(6), from: 'GB' });
     const vase = item(1, 6, { ...uses(sent), where: 'Bristol' }), mug = item(2, 6), only = { to: false, from: true, unsaid: false };
-    d.learn([sent]);
+    d.see([vase, mug]); d.learn([sent]);
     expect(d.of(vase).from).toBe('yes');
     expect(d.pick([mug], only).shown).toEqual([mug]);
     // The shop now sends it from France: the vase isn't looked at again, but the mug knows.
@@ -238,9 +239,34 @@ describe('who delivers here', () => {
     expect(d.of(mug).from).toBe('no');
   });
 
+  it('knows where a shop is from a listing it was sent long ago, when its option comes late or 250 others come after it', () => {
+    const d = new Delivery('GB'), sent = option({ coord: `30406:${shop(4)}:s`, pubkey: shop(4), from: 'GB' }), only = { to: false, from: true, unsaid: false };
+    const vase = item(1, 4, uses(sent)), mug = item(2, 4);
+    d.see([vase]);
+    expect(d.pick([mug], only).shown).toEqual([]);
+    d.learn([sent]); // later, with the vase long gone from the screen
+    expect(d.pick([mug], only).shown).toEqual([mug]);
+    // Bristol, then 250 more from the same shop, each with an option that says nothing about where it is.
+    const quiet = option({ coord: `30406:${shop(3)}:q`, pubkey: shop(3), countries: ['FR'] }), cup = item(3, 3, { where: 'Bristol' });
+    d.learn([quiet]);
+    d.see([cup, ...Array.from({ length: 250 }, (_, i) => item(100 + i, 3, uses(quiet)))]);
+    expect(d.of(item(99, 3)).from).toBe('yes');
+  });
+
+  it('learns where a shop is only from listings it is sent, never from reading', () => {
+    const d = new Delivery('GB'), vase = item(1, 5, { where: 'Bristol' }), mug = item(2, 5), only = { to: false, from: true, unsaid: false };
+    // Drawing the vase, or sorting it into a list, doesn't teach anything about its shop.
+    expect(d.of(vase).from).toBe('yes');
+    expect(d.pick([vase], only).shown).toEqual([vase]);
+    expect(d.of(mug).from).toBe('unknown');
+    d.see([vase]);
+    expect(d.of(mug).from).toBe('yes');
+  });
+
   it('leaves out, counts, and on request includes and labels those that don’t say', () => {
     const d = new Delivery('GB'), uk = option(); d.learn([uk]);
     const list = [item(1, 1, uses(uk)), item(2, 2), item(3, 3, { format: 'digital', formatStated: true }), item(4, 4, { where: 'Leeds' }), item(5, 4)];
+    d.see(list);
     expect(d.pick(list, f(false, false)).shown).toHaveLength(5);
     expect(d.pick(list, f(true, false))).toMatchObject({ shown: [list[0], list[2]], unsaid: 3 });
     expect(d.pick(list, f(true, false, true)).shown).toHaveLength(5);

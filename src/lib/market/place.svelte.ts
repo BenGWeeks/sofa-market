@@ -30,12 +30,16 @@ export class Place {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #reaching: { at: number; country: string; list: Promise<Listings> } | null = null;
 
-  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached'>>, private readonly store: PlaceStore, fallback: string) {
+  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached' | 'arrived'>>, private readonly store: PlaceStore, fallback: string) {
     const saved = readPlace(store.load(), fallback);
     this.country = saved.country;
     this.filters = saved.filters;
     this.#delivery = new Delivery(saved.country);
+    // Where shops are is learnt from every listing a relay sends, not from what is drawn.
+    catalog.arrived?.((products) => this.see(products));
   }
+  /** Listings a relay has sent. */
+  see(products: readonly Product[]): void { if (this.#delivery.see(products)) this.#changed(); }
 
   set(change: Partial<Filters>): void {
     this.filters = { ...this.filters, ...change };

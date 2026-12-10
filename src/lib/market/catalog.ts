@@ -89,6 +89,7 @@ export class Catalog {
   private profiles = new Bounded<string, MerchantProfile>(500);
   private checks = new Bounded<string, { at: number; now: Promise<Checked> }>(200);
   private watchers = new Set<() => void>();
+  private arrivals = new Set<(products: readonly Product[]) => void>();
   private muted: { pubkeys: Set<string>; addresses: Set<string> } = { pubkeys: new Set(), addresses: new Set() };
   private mutedLoaded = false;
   private recents = new Map<number, { at: number; gaps: boolean; list: Promise<Listings> }>();
@@ -130,6 +131,7 @@ export class Catalog {
       const p = this.current(address);
       if (p) out.push(p);
     }
+    this.arrivals.forEach((hear) => hear(out));
     this.watchers.forEach((look) => look());
     return out.sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -375,6 +377,9 @@ export class Catalog {
     const events = await this.q({ kinds: [KIND.PRODUCT], authors: [p.pubkey], '#a': [p.address], limit: 200 });
     return this.accept(events).filter((o) => o.parent === p.address);
   }
+
+  /** Listings as relays send them, whoever asked: for what is learnt from all of them. Returns how to stop. */
+  arrived(hear: (products: readonly Product[]) => void): () => void { this.arrivals.add(hear); return () => { this.arrivals.delete(hear); }; }
 
   cached(address: string): Product | undefined {
     return this.current(address);

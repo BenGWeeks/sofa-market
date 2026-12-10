@@ -49,6 +49,10 @@ export function label(r: Reach, f: Filters, country: string): string {
 /**
  * What is known about each shop's delivery. One shop saying "Bristol" on one listing is in Bristol
  * for all of them, unless another says it is somewhere else.
+ *
+ * Only what relays send changes it: listings as they arrive (`see`) and options. Reading it, to
+ * draw a card or sort a list, changes nothing, so a card about the viewer can't change what is
+ * asked of a relay later.
  */
 type From = Reach['from'];
 interface Said { from: From; listing: Product; rests: readonly string[] }
@@ -56,7 +60,7 @@ interface Said { from: From; listing: Product; rests: readonly string[] }
 export class Delivery {
   #options = new Bounded<string, ShippingOption>(3000);
   /** Each shop's place, as each of its listings says it, and the options that listing has. */
-  #shops = new Bounded<string, Map<string, Said>>(3000);
+  #shops = new Bounded<string, Map<string, Said>>(500);
   #known = new WeakMap<Product, Reach>();
   #old = new Set<string>();
   constructor(public country: string) {}
@@ -73,9 +77,21 @@ export class Delivery {
     if (changed.length) this.#forget(changed);
   }
   move(country: string): void {
+    const seen = this.#shops.entries().flatMap(([, said]) => [...said.values()].map((s) => s.listing));
     this.country = country;
-    this.#shops = new Bounded(3000);
+    this.#shops = new Bounded(500);
     this.#known = new WeakMap();
+    this.see(seen);
+  }
+  /** Listings a relay has sent: what they say about where their shops are. True if that changed. */
+  see(products: readonly Product[]): boolean {
+    let changed = false;
+    for (const p of products) {
+      if (p.shelved) continue;
+      const had = this.#shops.get(p.pubkey)?.get(p.address)?.from ?? 'unknown';
+      if (this.#judge(p).from !== had) changed = true;
+    }
+    return changed;
   }
   options(products: readonly Product[]): ShippingOption[] {
     return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.get(c)).filter((o): o is ShippingOption => !!o);
@@ -112,20 +128,26 @@ export class Delivery {
     }
     return [...out].sort();
   }
-  #own(p: Product): Reach { return this.#known.get(p) ?? this.#judge(p); }
+  /** Read only: worked out again if need be, but nothing is kept. */
+  #reach(p: Product): Reach {
+    if (p.shelved) return { to: 'unknown', from: 'unknown', by: [], collect: [] };
+    return this.#known.get(p) ?? reach(p, p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o), this.country);
+  }
   #judge(p: Product): Reach {
-    const options = p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o);
-    const r: Reach = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, options, this.country);
+    const r = this.#reach(p);
     this.#known.set(p, r);
     const said = this.#shops.get(p.pubkey) ?? new Map<string, Said>();
     said.delete(p.address);
-    if (r.from !== 'unknown' || options.length) said.set(p.address, { from: r.from, listing: p, rests: p.shipping.map((s) => s.coord) });
-    if (said.size > 50) said.delete(said.keys().next().value!);
+    // Kept if it says where the shop is, or might once its options are known.
+    if (r.from !== 'unknown' || p.shipping.length) said.set(p.address, { from: r.from, listing: p, rests: p.shipping.map((s) => s.coord) });
+    // Room for 200 a shop: what says nothing yet goes first.
+    if (said.size > 200) { const quiet = [...said].find(([, s]) => s.from === 'unknown'); said.delete(quiet ? quiet[0] : said.keys().next().value!); }
     if (said.size) this.#shops.set(p.pubkey, said);
     return r;
   }
+  /** Read only. */
   of(p: Product): Reach {
-    const r = this.#own(p);
+    const r = this.#reach(p);
     if (r.from !== 'unknown' || p.shelved) return r;
     const said = [...(this.#shops.get(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.from === 'yes'), no = said.some((s) => s.from === 'no');
     return yes !== no ? { ...r, from: yes ? 'yes' : 'no' } : r;
@@ -134,7 +156,6 @@ export class Delivery {
   /** The listings that fit, in the same order, and how many were left out only because they don't say. */
   pick(products: readonly Product[], f: Filters): { shown: Product[]; unsaid: number } {
     if (!filtering(f)) return { shown: [...products], unsaid: 0 };
-    for (const p of products) this.#own(p); // so a shop's other listings are known first
     let unsaid = 0;
     const shown = products.filter((p) => {
       const is = fits(this.of(p), f);
