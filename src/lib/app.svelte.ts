@@ -11,16 +11,18 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog } from './market/catalog';
 import type { CheckoutDeps } from './market/checkout';
 import { Dispatcher, type Mode, type SendContext, type SentEvent } from './market/dispatch';
+import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, type OrderRecord } from './market/history';
-import type { Market, MerchantProfile, Product } from './market/model';
+import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
+import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
 import { Router } from './nav/router.svelte';
 import { ORDERING } from './ordering';
 import { phoneLink } from './market/phone';
-import { publishToRelays, queryRelays, relaysFromList } from './nostr/relays';
+import { publishToRelays, queryRelays, relaysFromList, warmUp } from './nostr/relays';
 import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
 import { checkSettled, requestInvoice } from './pay/lnurl';
 
@@ -47,6 +49,11 @@ class AppState {
   /** Favourite shops: on this TV only, signed in or not. */
   favourites = new Favourites(localFavouriteStore());
   favouriteTick = $state(0);
+
+  /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
+  faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
+  faceTick = $state(0);
+  #faceFrame = 0;
 
   dispatcher = new Dispatcher();
   /** Always 'dry-run' at start-up: live mode is never remembered. */
@@ -76,6 +83,7 @@ class AppState {
   start(): void {
     const q = new URLSearchParams(location.search).get('q')?.trim();
     this.router.start(window, q ? { name: 'search', query: q.slice(0, 120) } : undefined);
+    warmUp([...this.config.profileRelays, ...this.config.readRelays]);
     void this.refreshRates();
     void this.refreshDictation();
   }
@@ -98,9 +106,9 @@ class AppState {
   sats(p: Pick<Product, 'price'>): number | null {
     return toSats(p.price, this.rates);
   }
-  priceMain(p: Pick<Product, 'price'>): string {
+  priceMain(p: Pick<Product, 'price'> & { per?: string }): string {
     const s = this.sats(p);
-    return s === null ? formatListed(p.price) : formatSats(s);
+    return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per ? ` / ${p.per}` : ''}`;
   }
   /** Secondary line: the fiat equivalent (or the listed fiat price). */
   priceSub(p: Pick<Product, 'price'>): string {
@@ -131,9 +139,29 @@ class AppState {
       this.toast(`Not saved: ${(e as Error).message}`, 'error');
     }
   }
-  /** Newer names and pictures from the relays, whenever a screen happens to have some. */
-  refreshFavourites(profiles: ReadonlyMap<string, MerchantProfile>): void {
-    try { if (this.favourites.refresh(profiles)) this.favouriteTick++; } catch { /* keep what we had */ }
+
+  // --- shops' names and pictures ------------------------------------------------------------
+  face(pubkey: string): Face { void this.faceTick; return this.faces.get(pubkey); }
+  /** Its real name if we have one ('' otherwise, never a stand-in): what a favourite is saved with. */
+  shopName(pubkey: string): string { const f = this.face(pubkey); return f.status === 'known' ? f.name : ''; }
+
+  private async askProfiles(pubkeys: string[], found: (p: MerchantProfile, at: number) => void): Promise<void> {
+    const waiting = new Set(pubkeys);
+    await queryRelays([...new Set([...this.config.readRelays, ...this.config.profileRelays])], { kinds: [KIND.PROFILE], authors: pubkeys }, {
+      onEvent: (ev) => { const p = parseProfile(ev); if (p) { waiting.delete(p.pubkey); found(p, ev.created_at); } },
+      enough: () => !waiting.size,
+    });
+  }
+
+  /** Names arrive in bursts: repaint once per frame, and keep the favourites' copies fresh too. */
+  private facesChanged(): void {
+    if (this.#faceFrame) return;
+    this.#faceFrame = requestAnimationFrame(() => {
+      this.#faceFrame = 0;
+      this.faceTick++;
+      const known = this.favourites.shops.map((f) => [f.pubkey, this.faces.get(f.pubkey)] as const).filter(([, f]) => f.status === 'known');
+      try { if (this.favourites.refresh(new Map(known))) this.favouriteTick++; } catch { /* keep what we had */ }
+    });
   }
 
   // --- signer -------------------------------------------------------------------------------

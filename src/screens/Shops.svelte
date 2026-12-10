@@ -2,39 +2,43 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { Catalog, type Shop } from '../lib/market/catalog';
-  import type { MerchantProfile } from '../lib/market/model';
   import Heart from '../components/Heart.svelte';
   import Loading from '../components/Loading.svelte';
   import ShopAvatar from '../components/ShopAvatar.svelte';
+  import ShopName from '../components/ShopName.svelte';
+  import Unreachable from '../components/Unreachable.svelte';
 
   let shops = $state<Shop[]>([]);
-  let profiles = $state(new Map<string, MerchantProfile>());
   let counts = $state(new Map<string, number>());
   let loading = $state(true);
+  let down = $state(false);
   /** Favourites first, from what this TV remembers (so they show at once), then the busiest. */
   const cards = $derived.by(() => {
     void app.favouriteTick;
     const favourites = app.favourites.shops.map((f) => ({ key: `${f.market}-${f.pubkey}`, pubkey: f.pubkey, market: f.market, name: f.name, picture: f.picture, favourite: true }));
     const saved = new Set(favourites.map((f) => f.pubkey));
-    const rest = shops.filter((s) => !saved.has(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: profiles.get(s.pubkey)?.name ?? '', picture: profiles.get(s.pubkey)?.picture ?? '', favourite: false }));
-    return [...favourites, ...(loading ? [] : rest)];
+    const rest = shops.filter((s) => !saved.has(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: '', picture: '', favourite: false }));
+    return [...favourites, ...rest].map((s) => { const f = app.face(s.pubkey); return { ...s, known: s.name, name: f.name || s.name, picture: f.picture || s.picture }; });
   });
   const listings = (pubkey: string) => {
     const n = counts.get(pubkey) ?? 0;
-    return loading && !counts.size ? '\u00a0' : n ? `${n} recent listing${n === 1 ? '' : 's'}` : 'Nothing listed recently';
+    return !counts.size ? '\u00a0' : n ? `${n} recent listing${n === 1 ? '' : 's'}` : 'Nothing listed recently';
   };
 
-  onMount(async () => {
+  async function load() {
+    loading = true;
+    down = false;
     try {
-      const found = Catalog.shops(await app.catalog.latest(400));
+      const found = Catalog.shops(await app.catalog.recent(500));
       counts = new Map(found.map((s) => [s.pubkey, s.count]));
       shops = found.slice(0, 40);
-      profiles = await app.catalog.profilesFor([...app.favourites.shops.map((f) => f.pubkey), ...shops.map((s) => s.pubkey)]);
-      app.refreshFavourites(profiles);
+    } catch {
+      down = true;
     } finally {
       loading = false;
     }
-  });
+  }
+  onMount(load);
 </script>
 
 <section class="screen">
@@ -45,13 +49,14 @@
         <button class="shop" data-focusable data-key="shop-{s.key}" onclick={() => app.router.push({ name: 'shop', pubkey: s.pubkey, market: s.market })}>
           {#if s.favourite}<span class="heart" role="img" aria-label="Favourite"><Heart filled /></span>{/if}
           <ShopAvatar picture={s.picture} name={s.name} />
-          <span class="name">{s.name || 'Unnamed shop'}</span>
+          <span class="name"><ShopName pubkey={s.pubkey} known={s.known} /></span>
           <span class="small muted">{listings(s.pubkey)}</span>
         </button>
       {/each}
     </div>
   {/if}
   {#if loading}<Loading />
+  {:else if down}<Unreachable onretry={load} />
   {:else if !cards.length}<p class="empty">No shops found.</p>{/if}
 </section>
 

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
   import { inStock, type Product } from '../lib/market/model';
-  /** shopName: undefined hides the shop line (a shop's own page); '' keeps the space for it. */
-  let { product, shopName, autofocus = false }: { product: Product; shopName?: string; autofocus?: boolean } = $props();
+  import ShopName from './ShopName.svelte';
+  let { product, shops = true, autofocus = false }: { product: Product; shops?: boolean; autofocus?: boolean } = $props();
   const image = $derived(product.images[0]?.url ?? '');
 </script>
 
@@ -15,7 +15,7 @@
     <p class="title">{product.title}</p>
     <p class="price">{app.priceMain(product)}</p>
     <p class="small muted line">{app.priceSub(product) || '\u00a0'}</p>
-    {#if shopName !== undefined}<p class="small muted line">{shopName || '\u00a0'}</p>{/if}
+    {#if shops}<p class="small muted line"><ShopName pubkey={product.pubkey} /></p>{/if}
   </div>
 </button>
 

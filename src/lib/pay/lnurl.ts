@@ -10,6 +10,7 @@
  * Safety: every response is checked. We refuse an invoice whose amount differs from what we
  * asked for, and only follow https URLs on the lightning address's own domain.
  */
+import { isPublicHost } from '../market/parse';
 import { bech32 } from '@scure/base';
 import { invoiceAmountMsats } from './bolt11';
 
@@ -33,11 +34,13 @@ export function lnurlEndpoint(address: string): string {
   if (a.startsWith('lnurl1')) {
     const { words } = bech32.decode(a as `${string}1${string}`, 2000);
     const url = new TextDecoder().decode(bech32.fromWords(words));
-    if (!url.startsWith('https://')) throw new LnurlError('LNURL must be https');
+    let host = '';
+    try { host = new URL(url).hostname; } catch { /* refused below */ }
+    if (!url.startsWith('https://') || !isPublicHost(host)) throw new LnurlError('LNURL must be https, on a public address');
     return url;
   }
   const m = /^([a-z0-9._+-]+)@([a-z0-9.-]+\.[a-z]{2,})$/.exec(a);
-  if (!m) throw new LnurlError('Not a lightning address');
+  if (!m || !isPublicHost(m[2]!)) throw new LnurlError('Not a lightning address');
   return `https://${m[2]}/.well-known/lnurlp/${m[1]}`;
 }
 

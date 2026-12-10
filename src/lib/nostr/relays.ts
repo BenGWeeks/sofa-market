@@ -1,23 +1,25 @@
 /**
- * The only place that talks to real relays. Reads are short REQ subscriptions that close at
- * EOSE or after a timeout. Publishing is refused unless this build can order (../ordering), and
+ * The only place that talks to real relays. Reads are short REQ subscriptions (see ./query) that
+ * close once the relays have answered or after a timeout. Publishing is refused unless this build can order (../ordering), and
  * even then is only reachable from the order/share dispatcher. Tests inject fakes and never import the pool.
  */
-import type { Filter } from 'nostr-tools/filter';
 import type { NostrEvent, VerifiedEvent } from 'nostr-tools/core';
 import { SimplePool } from 'nostr-tools/pool';
 import { ORDERING, OrderingOffError } from '../ordering';
+import { makeQuery } from './query';
 
-export type Query = (relays: string[], filter: Filter, maxWaitMs?: number) => Promise<NostrEvent[]>;
+export type { Query } from './query';
 export type Publish = (relays: string[], event: VerifiedEvent | NostrEvent) => Promise<{ ok: number; failed: number }>;
 
 let pool: SimplePool | undefined;
 const getPool = (): SimplePool => (pool ??= new SimplePool());
 
-export const queryRelays: Query = async (relays, filter, maxWaitMs = 4000) => {
-  if (!relays.length) return [];
-  return getPool().querySync(relays, filter, { maxWait: maxWaitMs });
-};
+export const queryRelays = makeQuery((url, connectionTimeout) => getPool().ensureRelay(url, { connectionTimeout }));
+
+/** Start connecting before the first question, so the answer comes sooner. */
+export function warmUp(relays: string[]): void {
+  for (const url of relays) getPool().ensureRelay(url, { connectionTimeout: 10_000 }).catch(() => { /* the query will say */ });
+}
 
 export const publishToRelays: Publish = async (relays, event) => {
   if (!ORDERING) throw new OrderingOffError();

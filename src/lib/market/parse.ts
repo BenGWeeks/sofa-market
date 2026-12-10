@@ -32,12 +32,25 @@ export function cleanBlock(value: unknown, max = MAX_DESC): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** https only (no data:, javascript:, http: mixed content, credentials). */
+/**
+ * A name on the public internet. Listings and profiles come from strangers, and the TV fetches
+ * the addresses in them, so one must not point at the router, a NAS or the TV itself: no IP
+ * addresses (of any kind), no single-word names, no names that only exist on a home network.
+ */
+export function isPublicHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.') || h.startsWith('[') || /^[\d.]+$/.test(h)) return false;
+  // Services whose names spell out any address you like, home ones included.
+  if (/(^|\.)((nip|sslip|xip)\.io|(localtest|lvh)\.me)$/.test(h)) return false;
+  return !/\.(local|localhost|lan|home|internal|intranet|private|corp|arpa|test|invalid|onion)$/.test(h);
+}
+
+/** https only (no data:, javascript:, http: mixed content, credentials), on a public host. */
 export function safeUrl(value: unknown): string {
   if (typeof value !== 'string' || value.length > 2048) return '';
   try {
     const u = new URL(value.trim());
-    if (u.protocol !== 'https:' || u.username || u.password) return '';
+    if (u.protocol !== 'https:' || u.username || u.password || !isPublicHost(u.hostname)) return '';
     return u.href;
   } catch {
     return '';
@@ -68,12 +81,22 @@ export function detectMarket(client: string): Market {
   return /conduit/i.test(client) ? 'conduit' : 'gamma';
 }
 
-export function parseProduct(ev: NostrEvent): Product | null {
+/** Listings their own shop has marked as over, in the words seen on real ones (NIP-99 `status`). */
+const GONE = /^(deleted|inactive|hidden|closed|completed|expired|archived|removed|draft)$/i;
+const SOLD = /^(sold|sold[ -]out|taken|reserved)$/i;
+const PER: Record<string, string> = { hour: 'hour', day: 'day', daily: 'day', week: 'week', weekly: 'week', month: 'month', monthly: 'month', year: 'year', yearly: 'year', annually: 'year' };
+
+export function parseProduct(ev: NostrEvent, now = Date.now() / 1000): Product | null {
   if (ev.kind !== KIND.PRODUCT || !/^[0-9a-f]{64}$/.test(ev.pubkey)) return null;
   const d = tagValue(ev, 'd');
   const title = clean(tagValue(ev, 'title'));
   const price = parsePrice(ev.tags.find((t) => t[0] === 'price'));
   if (!d || d.length > 256 || !title || !price) return null;
+  const status = (tagValue(ev, 'status') ?? '').trim();
+  if (GONE.test(status)) return null;
+  // NIP-40: the shop set a date after which this shouldn't be shown.
+  const expires = Number(tagValue(ev, 'expiration') ?? NaN);
+  if (expires > 0 && expires <= now) return null;
 
   // Hidden if any visibility tag says so (fail closed); otherwise the first one counts.
   const visibilities = tagsNamed(ev, 'visibility').map((t) => (t[1] ?? '').toLowerCase());
@@ -93,14 +116,17 @@ export function parseProduct(ev: NostrEvent): Product | null {
   const tags = [...new Set(tagsNamed(ev, 't').map((t) => clean(t[1], 40).toLowerCase()).filter(Boolean))].slice(0, 20);
   const specs = tagsNamed(ev, 'spec')
     .map((t) => [clean(t[1], 60), clean(t[2], 120)] as [string, string])
-    .filter(([k, v]) => k && v)
+    .filter(([k, v], i, all) => k && v && all.findIndex((o) => o[0] === k && o[1] === v) === i)
     .slice(0, 30);
   const stockRaw = tagValue(ev, 'stock');
   const stockNum = stockRaw === undefined ? NaN : Number(stockRaw);
-  const typeTag = ev.tags.find((t) => t[0] === 'type');
-  const format = typeTag?.[2] === 'digital' ? 'digital' : 'physical';
+  const type = (ev.tags.find((t) => t[0] === 'type') ?? []).slice(1).map((t) => String(t).toLowerCase());
+  const format = type.includes('digital') ? 'digital' : 'physical';
+  // One size or colour of something: the Gamma spec links it to the main listing.
+  const parent = type[0] === 'variation' ? tagsNamed(ev, 'a').map((t) => t[1] ?? '').find((a) => a.startsWith(`${KIND.PRODUCT}:${ev.pubkey}:`)) ?? '' : '';
   const shipping = tagsNamed(ev, 'shipping_option')
     .filter((t) => typeof t[1] === 'string' && /^3040[56]:[0-9a-f]{64}:.+/.test(t[1]))
+    .filter((t, i, all) => all.findIndex((o) => o[1] === t[1]) === i)
     .map((t) => ({ coord: t[1]!, extraCost: Math.max(0, Number(t[2]) || 0) }));
   const client = clean(ev.tags.find((t) => t[0] === 'client')?.[1], 80);
 
@@ -115,11 +141,16 @@ export function parseProduct(ev: NostrEvent): Product | null {
     description: cleanBlock(ev.content),
     images,
     price,
+    per: PER[(ev.tags.find((t) => t[0] === 'price')?.[3] ?? '').trim().toLowerCase()] ?? '',
     tags,
     specs,
     stock: Number.isFinite(stockNum) && stockNum >= 0 ? Math.floor(stockNum) : null,
+    sold: SOLD.test(status),
     visibility,
     format,
+    formatStated: type.includes('digital') || type.includes('physical'),
+    hasOptions: type[0] === 'variable',
+    parent,
     shipping,
     client,
     market: detectMarket(client),
@@ -191,6 +222,25 @@ export function latestByAddress<T extends { address: string; createdAt: number }
     if (!prev || it.createdAt > prev.createdAt) best.set(it.address, it);
   }
   return [...best.values()].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/**
+ * NIP-09 deletions. Only a shop's own deletion counts, and a newer version of the listing
+ * outlives an older deletion of its address.
+ */
+export class Deletions {
+  #addresses = new Map<string, number>();
+  #ids = new Map<string, string>();
+  add(ev: NostrEvent): void {
+    if (ev.kind !== KIND.DELETION) return;
+    for (const [name, value] of ev.tags) {
+      if (name === 'e' && value) this.#ids.set(value, ev.pubkey);
+      else if (name === 'a' && value?.startsWith(`${KIND.PRODUCT}:${ev.pubkey}:`)) this.#addresses.set(value, Math.max(ev.created_at, this.#addresses.get(value) ?? 0));
+    }
+  }
+  has(p: Pick<Product, 'address' | 'id' | 'pubkey' | 'createdAt'>): boolean {
+    return this.#ids.get(p.id) === p.pubkey || (this.#addresses.get(p.address) ?? -1) >= p.createdAt;
+  }
 }
 
 /** Addresses and pubkeys named in a NIP-51 mute list (Plebeian's blacklist is kind 10000). */

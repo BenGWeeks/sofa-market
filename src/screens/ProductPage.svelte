@@ -1,30 +1,46 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { app, shortKey } from '../lib/app.svelte';
+  import { app } from '../lib/app.svelte';
   import { inStock, type MerchantProfile, type Product, type ShippingOption } from '../lib/market/model';
   import { formatListed } from '../lib/market/price';
   import { ORDERING } from '../lib/ordering';
   import FavouriteButton from '../components/FavouriteButton.svelte';
   import Loading from '../components/Loading.svelte';
+  import ShopName from '../components/ShopName.svelte';
+  import Unreachable from '../components/Unreachable.svelte';
 
   let { address }: { address: string } = $props();
   let product = $state<Product | null>(null);
   let profile = $state<MerchantProfile | undefined>();
   let shipping = $state<ShippingOption[]>([]);
+  let options = $state<Product[]>([]);
   let loading = $state(true);
+  let down = $state(false);
   let shown = $state(0);
 
-  onMount(async () => {
+  async function load() {
+    loading = true;
+    down = false;
     try {
-      product = await app.catalog.product(address);
-      if (product) {
-        const p = product;
-        [profile, shipping] = await Promise.all([app.catalog.profile(p.pubkey), app.catalog.shippingOptions(p.shipping.map((s) => s.coord)).catch(() => [])]);
-      }
+      const remembered = app.catalog.cached(address);
+      product = remembered ?? await app.catalog.product(address);
+      loading = false;
+      if (!product) return;
+      const p = product;
+      void app.catalog.profile(p.pubkey).then((r) => { profile = r; }, () => {});
+      void app.catalog.shippingOptions(p.shipping.map((s) => s.coord)).then((r) => { shipping = r; }, () => {});
+      if (p.hasOptions) void app.catalog.optionsOf(p).then((r) => { options = r; }, () => {});
+      // Shown from memory: check it hasn't been sold, changed or taken down since.
+      if (remembered) product = await app.catalog.product(address, true);
+    } catch {
+      if (!product) down = true;
     } finally {
       loading = false;
     }
-  });
+  }
+  onMount(load);
+  /** "Small", "Blue, Large": what makes an option different, from its specs or the end of its title. */
+  const optionNames = $derived([...new Set(options.filter(inStock).map((o) => o.specs.filter(([k]) => !/^sku$/i.test(k)).map(([, v]) => v).join(', ') || o.title.replace(product?.title ?? '', '').replace(/^[\s\-–—:·]+/, '') || o.title))]);
 
   const image = $derived(product?.images[shown]?.url ?? product?.images[0]?.url ?? '');
   const available = $derived(product ? inStock(product) : false);
@@ -57,7 +73,8 @@
 </script>
 
 {#if loading}<Loading />
-{:else if !product}<p class="empty">This listing could not be found. It may have been removed.</p>
+{:else if down}<Unreachable onretry={load} />
+{:else if !product}<p class="empty">This listing could not be found. The shop may have taken it down.</p>
 {:else}
   <section class="product">
     <div class="gallery">
@@ -86,16 +103,22 @@
           <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
           <button class="btn" data-focusable onclick={share}>Share</button>
         {/if}
-        <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}>{profile?.name || shortKey(product.pubkey)} →</button>
-        <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name} picture={profile?.picture} />
+        <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
+        <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name || app.shopName(product.pubkey)} picture={profile?.picture || app.face(product.pubkey).picture} />
       </div>
       <div class="row">
         {#if !available}<span class="chip">Sold out</span>
         {:else if product.visibility === 'pre-order'}<span class="chip">Pre-order</span>
         {:else if product.stock !== null}<span class="chip">{product.stock} in stock</span>{/if}
-        <span class="chip">{product.format === 'digital' ? 'Digital' : 'Physical'}</span>
+        {#if product.formatStated}<span class="chip">{product.format === 'digital' ? 'Digital' : 'Physical'}</span>{/if}
         {#each product.tags.slice(0, 6) as t (t)}<span class="chip">{t}</span>{/each}
       </div>
+      {#if optionNames.length}
+        <div class="stack options">
+          <h3>Comes in</h3>
+          <div class="row">{#each optionNames.slice(0, 24) as o (o)}<span class="chip">{o}</span>{/each}{#if optionNames.length > 24}<span class="small muted">and {optionNames.length - 24} more</span>{/if}</div>
+        </div>
+      {/if}
       {#if product.summary}<p class="summary">{product.summary}</p>{/if}
       {#if product.description && product.description !== product.summary}<p class="desc muted">{product.description}</p>{/if}
       {#if product.specs.length}

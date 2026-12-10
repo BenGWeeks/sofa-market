@@ -3,6 +3,7 @@
   import { app } from '../lib/app.svelte';
   import Heart from './Heart.svelte';
   import ShopAvatar from './ShopAvatar.svelte';
+  import ShopName from './ShopName.svelte';
   const shops = $derived((app.favouriteTick, app.favourites.shops));
 </script>
 {#if shops.length}
@@ -11,7 +12,7 @@
     {#each shops as f (f.market + f.pubkey)}
       <button class="fav" data-focusable data-key="fav-{f.market}-{f.pubkey}" onclick={() => app.router.push({ name: 'shop', pubkey: f.pubkey, market: f.market })}>
         <ShopAvatar picture={f.picture} name={f.name} size="4.2rem" />
-        <span class="name">{f.name || 'Unnamed shop'}</span>
+        <span class="name"><ShopName pubkey={f.pubkey} known={f.name} /></span>
         <span class="heart"><Heart filled /></span>
       </button>
     {/each}

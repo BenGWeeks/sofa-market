@@ -62,13 +62,23 @@ export interface Product {
   description: string;
   images: ProductImage[];
   price: Price;
+  /** For rent or a subscription: 'month', 'hour'… ('' = a one-off price). */
+  per: string;
   /** Lower-case category tags, de-duplicated. */
   tags: string[];
   specs: [string, string][];
   /** null = the listing does not say. */
   stock: number | null;
+  /** The shop marked it sold (NIP-99 status). */
+  sold: boolean;
   visibility: 'on-sale' | 'pre-order' | 'hidden';
   format: 'physical' | 'digital';
+  /** False when the listing doesn't say, and `format` is only the spec's default. */
+  formatStated: boolean;
+  /** Comes in several options (sizes, colours), each a listing of its own naming this one as `parent`. */
+  hasOptions: boolean;
+  /** For one of those options, the main listing's address; else ''. */
+  parent: string;
   shipping: ShippingRef[];
   /** The publishing app, from the NIP-89 `client` tag. */
   client: string;
@@ -117,4 +127,4 @@ export function parseAddress(address: string): { kind: number; pubkey: string; d
   return { kind: Number(m[1]), pubkey: m[2]!, d: m[3]! };
 }
 
-export const inStock = (p: Product): boolean => p.visibility === 'pre-order' || p.stock === null || p.stock > 0;
+export const inStock = (p: Product): boolean => !p.sold && (p.visibility === 'pre-order' || p.stock === null || p.stock > 0);

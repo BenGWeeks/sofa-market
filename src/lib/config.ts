@@ -8,6 +8,8 @@ import { parseRelays } from './nostr/relays';
 export interface AppConfig {
   /** Where listings, profiles and public order messages are read from. */
   readRelays: string[];
+  /** Asked as well for shops' names and pictures: a public directory of Nostr profiles. */
+  profileRelays: string[];
   /** Where Gamma-dialect (Plebeian) order events are published. */
   gammaOrderRelays: string[];
   /** Fallback inbox for Conduit merchants with no kind 10050 / 10002 relay list. */
@@ -45,6 +47,7 @@ export function readConfig(env: Env): AppConfig {
   const fiat = s(env, 'VITE_FIAT_CURRENCY').toUpperCase();
   return {
     readRelays: parseRelays(s(env, 'VITE_READ_RELAYS') || DEFAULT_READ_RELAYS.join(',')),
+    profileRelays: parseRelays(s(env, 'VITE_PROFILE_RELAYS') || 'wss://purplepag.es'),
     gammaOrderRelays: parseRelays(s(env, 'VITE_GAMMA_ORDER_RELAYS') || 'wss://relay.plebeian.market,wss://nos.lol,wss://relay.damus.io,wss://relay.nostr.net'),
     conduitOrderRelays: parseRelays(s(env, 'VITE_CONDUIT_ORDER_RELAYS') || 'wss://relay.conduit.market,wss://relay.ditto.pub'),
     signerRelays: parseRelays(s(env, 'VITE_SIGNER_RELAYS') || 'wss://relay.nsec.app,wss://relay.primal.net'),
