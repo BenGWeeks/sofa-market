@@ -11,7 +11,7 @@ const buyer = fakeSigner();
 const order = { kind: 16, created_at: 5, content: 'hi', tags: [['p', MERCHANT], ['type', '1'], ['address', '1 Test Street']] };
 const parties = { buyer: buyer.pubkey, shop: MERCHANT };
 const to = { recipient: MERCHANT, buyer: buyer.pubkey, relays: ['wss://r.example'] };
-const mailbox = () => ({ ask: vi.fn(), put: vi.fn(async () => ({ accepted: ['wss://r.example'], refused: [] })) }) satisfies Mailbox;
+const mailbox = () => ({ ask: vi.fn(), ownInbox: vi.fn(), put: vi.fn(async () => ({ accepted: ['wss://r.example'], refused: [] })) }) satisfies Mailbox;
 const live = () => { const d = new Dispatcher(true); d.goLive(true); return d; };
 
 describe('Dispatcher', () => {

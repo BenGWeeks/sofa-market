@@ -2,7 +2,7 @@
  * A whole little market in memory: relays, a shop, a buyer with a phone, and a payment provider.
  * Nothing here opens a connection. (helpers/servers does the same over real sockets on 127.0.0.1.)
  */
-import { matchFilter } from 'nostr-tools/filter';
+import { matchFilter, type Filter } from 'nostr-tools/filter';
 import type { NostrEvent } from 'nostr-tools/core';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { Cart, type CartLine } from '../../src/lib/market/cart';
@@ -12,7 +12,9 @@ import { OrderHistory, stepOf, unresolvedOf, type Step, type OrderRecord, type P
 import type { OrderDraft, Delivery } from '../../src/lib/market/order';
 import { Orders, type OrderDeps, type OrderForm, type PlaceResult } from '../../src/lib/market/orders';
 import { parseProduct } from '../../src/lib/market/parse';
-import type { Mailbox } from '../../src/lib/nostr/mailbox';
+import { Catalog } from '../../src/lib/market/catalog';
+import type { Answers, Mailbox, SignLogin } from '../../src/lib/nostr/mailbox';
+import { makeQuery } from '../../src/lib/nostr/query';
 import { SafetyError } from '../../src/lib/nostr/giftwrap';
 import { MERCHANT, MERCHANT_SK, delivery, fakeSigner, signed, type FakeSigner } from './fakes';
 import { makeInvoice } from './invoice';
@@ -20,6 +22,8 @@ import { shopOpens, wrapFrom } from './shop';
 
 export const NOW = 1_765_000_000;
 export const READ = ['wss://read-one.example', 'wss://read-two.example'];
+/** The one a marketplace runs. */
+export const MARKET = READ[1]!;
 export const DIRECTORY = 'wss://directory.example';
 export const SHOP_INBOX = ['wss://shop-inbox.example', 'wss://shop-inbox-two.example'];
 export const MY_INBOX = 'wss://my-inbox.example';
@@ -27,7 +31,7 @@ export const SHIP = `30406:${MERCHANT}:post`;
 export const MUG = `30402:${MERCHANT}:mug`;
 export const ORDER_ID = '7c1f2f0e-0000-4000-8000-000000000001';
 
-export interface RelayDouble { events: NostrEvent[]; down?: boolean; refuses?: string; asked: unknown[]; received: NostrEvent[] }
+export interface RelayDouble { events: NostrEvent[]; down?: boolean; /** Nobody reads here without a login. */ wantsLogin?: boolean; refuses?: string; asked: unknown[]; received: NostrEvent[] }
 
 export const listing = (tags: string[][] = [], d = 'mug', at = NOW - 1000): NostrEvent => signed(MERCHANT_SK, 30402, [
   ['d', d], ['title', 'Hand-thrown mug'], ['price', '21000', 'SATS'], ['type', 'simple', 'physical'], ['stock', '5'], ['shipping_option', SHIP, '500'], ...tags,
@@ -56,6 +60,8 @@ export class World {
   refreshed: Record<string, number> | null = { USD: 100_000 };
   lud16Payment: OrderDeps['lud16Payment'];
   orders!: Orders;
+  deps!: OrderDeps;
+  check!: OrderDeps['check'];
   history!: OrderHistory;
   dispatcher!: Dispatcher;
 
@@ -75,19 +81,31 @@ export class World {
   }
   drop(kind: number, pubkey = MERCHANT): void { for (const r of this.relays.values()) r.events = r.events.filter((e) => e.kind !== kind || e.pubkey !== pubkey); }
 
-  mailbox: Mailbox = {
-    ask: async (relays, filters, login) => {
+  /** Connections to the buyer's own inbox: how many are open, and a way to cut them all. */
+  lines = new Set<string>();
+  private async ask(relays: string[], filters: Filter[], login?: SignLogin | null, lines?: Set<string>): Promise<Answers> {
       const events = new Map<string, NostrEvent>(), answered: string[] = [], failed: { url: string; reason: string }[] = [];
       for (const url of relays) {
         const r = this.relays.get(url);
         if (!r || r.down) { failed.push({ url, reason: 'connection failed' }); continue; }
+        if (r.wantsLogin && !lines?.has(url)) {
+          if (!login) { failed.push({ url, reason: 'auth-required: log in first' }); continue; }
+          try { await login({ kind: 22242, created_at: this.now, content: '', tags: [['relay', url], ['challenge', 'x']] }); } catch (e) { failed.push({ url, reason: (e as Error).message }); continue; }
+        }
+        lines?.add(url);
         r.asked.push(...filters);
-        if (login) await login({ kind: 22242, created_at: this.now, content: '', tags: [['relay', url], ['challenge', 'x']] });
         for (const e of r.events) if (filters.some((f) => matchFilter(f, e))) events.set(e.id, e);
         answered.push(url);
       }
       return { events: [...events.values()], asked: relays.length, answered, failed, cut: false };
-    },
+  }
+  mailbox: Mailbox = {
+    ask: (relays, filters) => this.ask(relays, filters),
+    ownInbox: () => ({
+      read: async (relays, filters, login) => { const a = await this.ask(relays, filters, login, this.lines); return { ...a, loginNeeded: !login && a.failed.some((f) => f.reason.startsWith('auth-required')) }; },
+      rest: () => this.lines.clear(),
+      close: () => this.lines.clear(),
+    }),
     put: async (relays, wrap) => {
       if (wrap.kind !== 1059) throw new SafetyError('not a wrap');
       const accepted: string[] = [], refused: { url: string; reason: string }[] = [];
@@ -126,16 +144,27 @@ export class World {
       load: () => JSON.parse(this.disk.get('orders') ?? 'null') as unknown,
       save: (r: Saved) => { if (this.storageFull) throw new Error('QuotaExceededError'); this.disk.set('orders', JSON.stringify(r)); },
     };
+    // The app's own catalogue, asking these relays.
+    const catalog = new Catalog({
+      relays: READ, marketRelays: [MARKET], query: makeQuery(async (url) => {
+        const r = this.relay(url);
+        if (r.down) throw new Error('connection failed');
+        return { subscribe: (filters, on) => { queueMicrotask(() => { for (const e of r.events) if (filters.some((f) => matchFilter(f, e))) on.onevent(e); on.oneose(); }); return { close() {} }; } };
+      }),
+    });
+    this.check = (address) => catalog.check(address, Date.now(), 0);
     const skip = { load: (who: string) => JSON.parse(this.disk.get(`skip:${who}`) ?? '[]') as unknown, save: (who: string, ids: string[]) => { this.disk.set(`skip:${who}`, JSON.stringify(ids)); } };
     this.history = new OrderHistory(store).open({ held: true });
     this.dispatcher = new Dispatcher(true, { now: () => this.now });
-    this.orders = new Orders({
-      dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, directories: [DIRECTORY], fetch: this.fetch, skipStore: skip,
+    this.deps = {
+      dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, marketRelays: [MARKET], directories: [DIRECTORY], fetch: this.fetch, skipStore: skip,
+      check: this.check,
       account: () => (this.signedIn ? { signer: this.phone, pubkey: this.phone.pubkey } : null),
       rates: () => this.rates,
       refreshRates: async () => { if (!this.refreshed) throw new Error('offline'); this.rates = { rates: this.refreshed, at: this.now }; return this.rates; },
       now: () => this.now, lud16Payment: this.lud16Payment,
-    });
+    };
+    this.orders = new Orders(this.deps);
   }
 
   // --- the buyer ---

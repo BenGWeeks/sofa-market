@@ -81,7 +81,10 @@ export class AppState {
     history: this.history,
     mailbox: makeMailbox(),
     relays: this.config.readRelays,
+    marketRelays: this.config.marketRelays,
     directories: this.config.profileRelays,
+    // Asked again for every order, never the answer from a moment ago.
+    check: (address) => this.catalog.check(address, Date.now(), 0),
     skipStore: localSkipStore(),
     fetch: (input, init) => fetch(input, init),
     account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
@@ -119,13 +122,13 @@ export class AppState {
   async openOrders(): Promise<void> {
     if (!(await this.#window.claim())) { this.ordersHere = 'no'; return; }
     this.history.open(this.#window);
+    this.cart.open(this.#window);
     this.ordersHere = 'yes';
     this.historyChanged();
+    this.cartChanged();
     // The power went after an order was saved and before its cart was emptied? Empty it now.
-    this.cart.open(this.#window);
     for (const merchant of this.cart.byMerchant().keys()) if (this.history.spent(this.cart.revision(merchant))) { this.cart.clearMerchant(merchant); this.cartChanged(); }
     // Finish whatever was interrupted: an order on its way out, a receipt still owed.
-    this.cartChanged();
     void this.orders.work();
     setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
   }

@@ -20,7 +20,7 @@ describe('ordering is switched off', () => {
 
   it('the dispatcher cannot be switched to live, and refuses to send: nothing is signed or published', async () => {
     const d = new Dispatcher(), w = new World();
-    const mailbox = { ask: vi.fn(), put: vi.fn() }, publish = vi.fn();
+    const mailbox = { ask: vi.fn(), ownInbox: vi.fn(), put: vi.fn() }, publish = vi.fn();
     expect(d.goLive(true)).toBe(false);
     const order = orderMessage(await w.draft());
     const parties = { buyer: w.phone.pubkey, shop: MERCHANT };
@@ -41,7 +41,7 @@ describe('ordering is switched off', () => {
     for (const forced of [false, true]) {
       const w = new World(), dispatcher = new Dispatcher();
       if (forced) dispatcher.mode = 'live';
-      const orders = new Orders({ dispatcher, history: w.history, mailbox: w.mailbox, relays: READ, directories: [DIRECTORY], fetch: w.fetch, account: () => ({ signer: w.phone, pubkey: w.phone.pubkey }), rates: () => w.rates, refreshRates: async () => w.rates, now: () => w.now });
+      const orders = new Orders({ dispatcher, history: w.history, mailbox: w.mailbox, relays: READ, marketRelays: [], directories: [DIRECTORY], check: w.check, fetch: w.fetch, account: () => ({ signer: w.phone, pubkey: w.phone.pubkey }), rates: () => w.rates, refreshRates: async () => w.rates, now: () => w.now });
       const r = await orders.place(w.form(), await w.draft(), w.cartLines);
       expect(r.state).toBe(forced ? 'refused' : 'practice');
       // Nor does a live order left over from another build get going again.

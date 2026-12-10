@@ -309,7 +309,9 @@ invoice that was shown is still watched, a receipt that is owed is still sent, a
 
 ### What else it does
 
-- **Fresh at checkout.** The listing, stock, shipping option and exchange rate are read again. An
+- **Fresh at checkout.** The listing, stock, shipping option and exchange rate are read again, when checkout opens
+  and when you place the order. Every marketplace's relay has to answer about the listing and the delivery price,
+  or there is no order: the one that is silent may be the only one that knows of a change. An
   exchange rate older than ten minutes is refused, and so is a shipping option that doesn't clearly cover the
   country.
 - **No order without a known total.** A shipping option isn't offered if it has a weight, size or region limit, a

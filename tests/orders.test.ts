@@ -13,7 +13,7 @@ import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
 import { MERCHANT, MERCHANT_SK, fakeSigner, signed } from './helpers/fakes';
 import { DEFAULT_PREIMAGE, makeInvoice, nodeId, sha256 } from './helpers/invoice';
 import { chat, paymentRequest, shippingUpdate, statusUpdate, wrapFrom } from './helpers/shop';
-import { DIRECTORY, MUG, MY_INBOX, NOW, ORDER_ID, READ, SHIP, SHOP_INBOX, World, inboxList, listing, profile, shippingEvent, without } from './helpers/world';
+import { DIRECTORY, MARKET, MUG, MY_INBOX, NOW, ORDER_ID, READ, SHIP, SHOP_INBOX, World, inboxList, listing, profile, shippingEvent, without } from './helpers/world';
 
 const TOTAL = 21_000 + 500 + 2_000;
 /** What the TV has to say no to, with the reason. Never anything signed or sent. */
@@ -1006,6 +1006,39 @@ describe('checked again when placing', () => {
     expect(await changedAfterReview((w) => w.publish(READ, signed(MERCHANT_SK, 5, [['e', listing().id]], '', NOW)))).toMatchObject({ state: 'refused' });
     expect(await changedAfterReview((w) => { for (const u of READ) w.relay(u).down = true; })).toMatchObject({ state: 'refused', reason: expect.stringMatching(/Couldn’t read/) });
   });
+  it('a marketplace that doesn’t answer: refused, however many others do, as only it may know what changed', async () => {
+    const news: ((w: World) => void)[] = [
+      () => {},
+      (w) => w.publish([MARKET], signed(MERCHANT_SK, 30402, listing().tags.map((t) => (t[0] === 'price' ? ['price', '22000', 'SATS'] : t)), '', NOW)),
+      (w) => w.publish([MARKET], signed(MERCHANT_SK, 5, [['a', MUG]], '', NOW)),
+    ];
+    for (const change of news) {
+      expect(await changedAfterReview((w) => { change(w); w.relay(MARKET).down = true; })).toMatchObject({ state: 'refused', reason: expect.stringMatching(/Couldn’t read the shop’s listing.*Try again/) });
+      const w = new World();
+      change(w);
+      w.relay(MARKET).down = true;
+      expect(await w.checkUp()).toMatchObject({ shopCant: false, lines: [], changes: [], blockers: { length: 1 } });
+      // It goes away as soon as the marketplace answers again.
+      w.relay(MARKET).down = false;
+      expect((await w.checkUp()).blockers.join()).not.toMatch(/Couldn’t read/);
+    }
+    // The others don't count like that: half of them is enough.
+    const w = new World();
+    for (const u of READ) if (u !== MARKET) w.relay(u).down = true;
+    expect((await w.checkUp()).blockers).toEqual([]);
+  });
+  it('the same for what delivery costs, should the marketplace go away in the middle', async () => {
+    const w = new World(), { ask } = w.mailbox;
+    w.publish([MARKET], shippingEvent(undefined, ['9000', 'SATS']));
+    w.mailbox.ask = async (relays, filters, must) => { w.relay(MARKET).down = filters.some((f) => f.kinds?.includes(30406)); return ask(relays, filters, must); };
+    expect(await w.checkUp()).toMatchObject({ shopCant: false, blockers: [expect.stringMatching(/Couldn’t read the shop’s shipping options/)] });
+  });
+  it('a newer version that only the catalogue got to see is not passed over', async () => {
+    const w = new World(), { check } = w;
+    const dearer = signed(MERCHANT_SK, 30402, listing().tags.map((t) => (t[0] === 'price' ? ['price', '22000', 'SATS'] : t)), '', NOW);
+    w.deps.check = async (a) => ({ product: parseProduct(dearer, NOW), sure: (await check(a)).sure });
+    expect((await w.checkUp()).blockers).toEqual([expect.stringMatching(/Couldn’t read the shop’s listing/)]);
+  });
   it('somebody else’s deletion changes nothing', async () => {
     const w = new World();
     w.publish(READ, signed(generateSecretKey(), 5, [['a', MUG]], '', NOW));
@@ -1511,6 +1544,81 @@ describe('a code to pay shows only with the shop’s latest word', () => {
       // Only what can be new is asked for.
       expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.now - 30 - WRAP_BACKDATE_S) }]);
     }
+  });
+
+  /** Like the order's page: what it does by itself every 30 seconds. */
+  const byItself = async (w: World) => { w.now += 30; return w.orders.check(ORDER_ID, true); };
+  const logins = (w: World) => w.phone.calls.filter((c) => c === 'sign:22242').length;
+
+  it('an inbox that wants a login: the phone is asked once, however long the code is on screen', async () => {
+    const w = new World();
+    w.relay(MY_INBOX).wantsLogin = true;
+    w.publish(READ, profile([['payment_preference', 'lud16']]));
+    await w.place();
+    await w.shopSays(says(w, 'pending'));
+    w.phone.calls.length = 0;
+    const close = w.orders.pageOpen();
+    expect(await w.orders.check(ORDER_ID)).toBe('');
+    for (let i = 0; i < 10; i++) { expect(await byItself(w)).toBe(''); expect(w.step).toBe('pay'); }
+    expect(logins(w)).toBe(1);
+    // And what it reads that way still counts.
+    await w.shopSays(says(w, 'cancelled'));
+    await byItself(w);
+    expect(w.step).toBe('cancelled');
+    expect(w.lines.size).toBe(1);
+    close();
+    expect(w.lines.size).toBe(0);
+  });
+
+  it('the connection is lost: the code goes at once, the phone isn’t asked, and one press brings it back', async () => {
+    const w = await invoiced((x) => { x.relay(MY_INBOX).wantsLogin = true; });
+    const close = w.orders.pageOpen();
+    await w.orders.check(ORDER_ID);
+    w.lines.clear();
+    w.phone.calls.length = 0;
+    const asked = w.relay(MY_INBOX).asked.length;
+    for (let i = 0; i < 4; i++) {
+      expect(await byItself(w)).toMatch(/approve reading your inbox again.*Press “Check for an answer”/);
+      expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+    }
+    expect(w.phone.calls).toEqual([]);
+    expect(w.relay(MY_INBOX).asked).toHaveLength(asked);
+    expect(await w.orders.check(ORDER_ID)).toBe('');
+    expect([w.step, logins(w)]).toEqual(['pay', 1]);
+    expect(await byItself(w)).toBe('');
+    expect([w.step, logins(w)]).toEqual(['pay', 1]);
+    close();
+  });
+
+  it('without an order’s page open no connection is left, and signing out closes them all the same', async () => {
+    const w = await invoiced((x) => { x.relay(MY_INBOX).wantsLogin = true; });
+    expect(w.lines.size).toBe(0);
+    const close = w.orders.pageOpen();
+    await w.orders.check(ORDER_ID);
+    expect(w.lines.size).toBe(1);
+    w.orders.forget();
+    expect(w.lines.size).toBe(0);
+    close();
+  });
+
+  it.each(['timeout', 'denied'])('a message the phone doesn’t open (%s) is asked about once, not every 30 seconds', async (why) => {
+    const w = await invoiced();
+    expect(w.step).toBe('pay');
+    await w.shopSays(says(w, 'cancelled'));
+    const { nip44Decrypt } = w.phone;
+    let asked = 0;
+    w.phone.nip44Decrypt = async () => { asked++; throw new Error(why); };
+    const reads = async () => { expect(await byItself(w)).toMatch(/Press “Check for an answer”/); expect(w.step).toBe('unread'); return asked; };
+    const once = await reads();
+    expect(once).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) expect(await reads()).toBe(once);
+    await w.orders.check(ORDER_ID); // pressed: asked again, and then not again
+    const twice = asked;
+    expect(twice).toBeGreaterThan(once);
+    expect(await reads()).toBe(twice);
+    w.phone.nip44Decrypt = nip44Decrypt;
+    expect(await w.orders.check(ORDER_ID)).toBe('');
+    expect(w.step).toBe('cancelled');
   });
 
   it('news that can’t be noted down takes the code away too', async () => {

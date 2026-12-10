@@ -11,8 +11,9 @@ import { inboxFrom, SHOP_INBOX_PROBLEM } from '../nostr/inbox';
 import { believable, type Mailbox } from '../nostr/mailbox';
 import { parseRelays } from '../nostr/relays';
 import { Cart, MAX_QTY, type CartLine } from './cart';
+import type { Checked } from './catalog';
 import { inStock, KIND, parseAddress, type ShippingOption, type ShippingRef } from './model';
-import { isPublicHost, parseProduct, parseProfile, parseShippingOption } from './parse';
+import { isPublicHost, parseProduct, parseProfile, parseShippingOption, supersedes } from './parse';
 import { commonShippingCoords } from './order';
 import { lightningOf, paymentPreference, pickApp, recommendedAddresses, routeFor, type Preferences, type Route } from './preferences';
 import { formatListed } from './price';
@@ -41,8 +42,12 @@ export interface FreshDeps {
   mailbox: Mailbox;
   /** Where listings are read. */
   relays: string[];
+  /** Those of them that a marketplace runs. Without all of these, a newer version may have been missed. */
+  marketRelays: string[];
   /** Also asked for profiles, inbox lists and recommendations. */
   directories: string[];
+  /** Asks every marketplace's relay, now, whether something is still for sale. Throws, or isn't `sure`, unless all of them answered. */
+  check: (address: string) => Promise<Checked>;
 }
 
 const valueOf = (ev: NostrEvent, name: string): string | undefined => ev.tags.find((t) => t[0] === name)?.[1];
@@ -51,7 +56,7 @@ const addressOf = (ev: NostrEvent): string => `${ev.kind}:${ev.pubkey}:${valueOf
 /** The newest version of each address, whether or not it still parses: an unreadable update replaces a readable old one. */
 function newestByAddress(events: NostrEvent[]): Map<string, NostrEvent> {
   const out = new Map<string, NostrEvent>();
-  for (const ev of events) { const prev = out.get(addressOf(ev)); if (!prev || prev.created_at < ev.created_at) out.set(addressOf(ev), ev); }
+  for (const ev of events) { const prev = out.get(addressOf(ev)); if (!prev || supersedes({ at: ev.created_at, id: ev.id }, { at: prev.created_at, id: prev.id })) out.set(addressOf(ev), ev); }
   return out;
 }
 
@@ -86,13 +91,14 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   const everywhere = [...new Set([...relays, ...deps.directories])];
   const wanted = cart.map((l) => parseAddress(l.address)).filter((a): a is NonNullable<typeof a> => !!a && a.kind === KIND.PRODUCT && a.pubkey === merchant);
 
-  const [listings, shop] = await Promise.all([
+  const [listings, shop, forSale] = await Promise.all([
     mailbox.ask(relays, [
       { kinds: [KIND.PRODUCT], authors: [merchant], '#d': wanted.map((w) => w.d) },
       { kinds: [KIND.DELETION], authors: [merchant], limit: 500 },
     ]),
     // Asked about the shop alone. (Who is asking is looked up separately, see orders.ts.)
     mailbox.ask(everywhere, [{ kinds: [KIND.PROFILE, KIND.DM_RELAYS, KIND.APP_RECOMMENDATION], authors: [merchant] }]),
+    Promise.all(cart.map((l) => deps.check(l.address).catch(() => ({ product: null, sure: false })))),
   ]);
 
   const blockers: string[] = [], changes: string[] = [];
@@ -103,10 +109,12 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   // --- what is for sale ---
   const lines: CartLine[] = [], unclear: string[] = [];
   const refs = new Map<string, ShippingRef[]>();
-  for (const line of cart) {
-    const ev = newest.get(line.address);
-    if (!ev && !believable(listings)) { blockers.push(`Couldn’t read the shop’s listing of “${line.title}” just now. Try again in a moment.`); continue; }
-    const p = ev && !deleted(ev, listings.events) ? parseProduct(ev) : null;
+  for (const [i, line] of cart.entries()) {
+    const ev = newest.get(line.address), now = forSale[i]!;
+    // One marketplace that didn't answer may be the only one that knows it was changed, sold or taken down.
+    const newer = now.product && (!ev || supersedes({ at: now.product.createdAt, id: now.product.id }, { at: ev.created_at, id: ev.id }));
+    if (!now.sure || newer || (!ev && !believable(listings))) { blockers.push(`Couldn’t read the shop’s listing of “${line.title}” just now. Try again in a moment.`); continue; }
+    const p = ev && now.product && !deleted(ev, listings.events) ? parseProduct(ev) : null;
     if (!ev || !p) { changes.push(`“${line.title}” is no longer listed by the shop.`); continue; }
     if (!inStock(p)) { changes.push(`“${p.title}” is sold out.`); continue; }
     if (p.hasOptions) { blockers.push(`“${p.title}” comes in several options, each listed on its own. Remove it and pick the one you want.`); continue; }
@@ -125,7 +133,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
 
   // --- how to get it there: direct options, and those of the collections a listing points at ---
   const coords = [...new Set([...refs.values()].flat().map((r) => r.coord))].map(parseAddress).filter((a): a is NonNullable<typeof a> => !!a);
-  const byCoord = async (kind: number, list: { pubkey: string; d: string }[]) => (list.length ? mailbox.ask(relays, [{ kinds: [kind], authors: [...new Set(list.map((c) => c.pubkey))], '#d': [...new Set(list.map((c) => c.d))] }]) : null);
+  const byCoord = async (kind: number, list: { pubkey: string; d: string }[]) => (list.length ? mailbox.ask(relays, [{ kinds: [kind], authors: [...new Set(list.map((c) => c.pubkey))], '#d': [...new Set(list.map((c) => c.d))] }], deps.marketRelays) : null);
   const collections = await byCoord(KIND.COLLECTION, coords.filter((c) => c.kind === KIND.COLLECTION));
   const inCollection = new Map([...newestByAddress(collections?.events ?? [])].map(([a, ev]) => [a, ev.tags.filter((t) => t[0] === 'shipping_option' && /^30406:[0-9a-f]{64}:.+/.test(t[1] ?? '')).map((t) => t[1]!)]));
   for (const line of lines) {
@@ -147,10 +155,12 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   }
   // What might be digital after all isn't held up by this: without an option it just can't be posted.
   const certain = lines.filter((l) => l.format === 'physical' && !unclear.includes(l.address)), common = commonShippingCoords(certain);
-  if (certain.length && !options.some((o) => common.includes(o.coord)) && !blockers.length) {
-    const unread = [collections, shipping].some((a) => a && !believable(a)), why = common.map((c) => unsure.get(c)).find(Boolean);
-    if (unread) blockers.push('Couldn’t read the shop’s shipping options just now. Try again in a moment.');
-    else notFrom(why ? `This TV can’t work out what delivery costs: ${why}. So it can’t say what the order would come to.` : 'This shop lists no shipping option that covers everything in your cart, so it can’t be ordered from here.');
+  // An old price for delivery would make a wrong total, and only one marketplace may have the new one.
+  if ([collections, shipping].some((a) => a && (!believable(a) || !deps.marketRelays.every((url) => a.answered.includes(url))))) {
+    blockers.push('Couldn’t read the shop’s shipping options just now. Try again in a moment.');
+  } else if (certain.length && !options.some((o) => common.includes(o.coord)) && !blockers.length) {
+    const why = common.map((c) => unsure.get(c)).find(Boolean);
+    notFrom(why ? `This TV can’t work out what delivery costs: ${why}. So it can’t say what the order would come to.` : 'This shop lists no shipping option that covers everything in your cart, so it can’t be ordered from here.');
   }
 
   // --- the shop: where it gets messages, how it wants to be paid ---

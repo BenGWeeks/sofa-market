@@ -15,6 +15,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { NostrEvent } from 'nostr-tools/core';
 import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
+import { AbstractRelay } from 'nostr-tools/abstract-relay';
 import { BunkerSigner } from 'nostr-tools/nip46';
 import { generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { Cart, localCartStore } from '../src/lib/market/cart';
@@ -24,7 +25,9 @@ import { emptyDelivery, type Delivery } from '../src/lib/market/order';
 import { Orders, type OrderForm } from '../src/lib/market/orders';
 import { parseProduct } from '../src/lib/market/parse';
 import { localSkipStore } from '../src/lib/market/updates';
+import { Catalog } from '../src/lib/market/catalog';
 import { makeMailbox } from '../src/lib/nostr/mailbox';
+import { makeQuery } from '../src/lib/nostr/query';
 import { MERCHANT, MERCHANT_SK, signed } from './helpers/fakes';
 import { LocalNet, LocalPhone, type LocalProvider, type LocalRelay } from './helpers/servers';
 import { openIndependently } from './helpers/independent';
@@ -89,8 +92,10 @@ beforeAll(async () => {
   cart.add(parseProduct(listing)!);
   const dispatcher = new Dispatcher(true);
   history = new OrderHistory(localHistoryStore()).open({ held: true });
+  // The app's own catalogue, over the same kind of real connections.
+  const catalog = new Catalog({ relays: READ, marketRelays: READ, query: makeQuery(async (url) => { const r = new AbstractRelay(url, { verifyEvent, websocketImplementation: net.WebSocket }); await r.connect(); return r; }) });
   orders = new Orders({
-    dispatcher, history, mailbox: makeMailbox({ ordering: true, webSocket: net.WebSocket, waitMs: 4000, graceMs: 100 }), relays: READ, directories: [DIRECTORY],
+    dispatcher, history, mailbox: makeMailbox({ ordering: true, webSocket: net.WebSocket, waitMs: 4000, graceMs: 100 }), relays: READ, marketRelays: READ, directories: [DIRECTORY], check: (address) => catalog.check(address, Date.now(), 0),
     fetch: net.fetch, skipStore: localSkipStore(), account: () => ({ signer, pubkey: BUYER }),
     rates: () => ({ rates: {}, at: 0 }), refreshRates: async () => ({ rates: {}, at: 0 }),
   });
