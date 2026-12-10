@@ -464,6 +464,7 @@ export class AppState {
    * places an order: checkout (and its confirmations) still does that.
    */
   async buyAgain(r: OrderRecord): Promise<void> {
+    if (!ORDERING) return; // there are no orders to buy again from, and no cart
     const same = this.samePerson();
     let plan: ReorderPlan;
     try {
