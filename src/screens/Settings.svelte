@@ -62,7 +62,7 @@
   onMount(() => void canSuggest((input, init) => fetch(input, init)).then((yes) => { app.canSuggest = yes; }));
   const clearLooks = () => app.router.openDialog({
     kind: 'confirm', title: 'Clear viewing history?', danger: true, confirmLabel: 'Clear it',
-    body: 'This TV forgets everything you looked at, and everything you said you weren’t interested in. Your saved shops stay.',
+    body: 'This TV forgets everything you looked at, everything you said you weren’t interested in, and what it worked out from that. Home starts afresh. Your saved shops stay.',
     onConfirm: () => app.clearLooks(),
   });
 </script>

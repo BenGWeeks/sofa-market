@@ -54,8 +54,16 @@ for each kind of thing that has at least five to show. "See all" at a row's end 
   has been taken down says "No longer listed". "Just listed" only ever shows what a relay sent this time.
 - **Kinds of things** come from a small list of tags and title words, in the languages the shops use
   (`src/lib/market/curate.ts`). Tags that don't say what a thing is ("bitcoin", "italia") are ignored.
-  Home leaves out things without a picture or a believable price, and adult, drug and weapon listings.
-  Those are only left off Home. Search and the shop's own page still have them.
+  Home leaves out things without a picture or a believable price.
+- **Fit for a living room.** Home also leaves out anything adult, drugs and weapons, judged by the
+  title, tags, description and details in six languages, and titles with swearing, prize draws, 18-rated
+  games and the like (`src/lib/market/unfit.ts`). It would rather miss a harmless listing than show a
+  doubtful one. Nobody looks at the pictures, though: one whose words are innocent still gets through.
+  All of these are only left off Home. Search and the shop's own page still have them.
+- **What Home asks for says nothing about you**, except which shops you saved. It reads the same
+  listings, in an order drawn anew each visit, with the delivery options and shop names of all of them,
+  and checks everything it kept from last time, shown or not. What you looked at, what is on screen and
+  how far down you went change none of it. The rows about you are then picked on the TV from that.
 
 ## Suggested for you
 
@@ -67,18 +75,27 @@ alike, there is no row.
   phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
 - **It stays on this TV**, in the browser's storage (`sofa-market:looked-at`): at most 200 things, for 90
   days. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
-  and shops this TV opens, as they must to answer, but nothing extra is asked of them because of what you
-  looked at. Health, adult, drug, weapon and
-  content-warning listings are never remembered or suggested.
+  and shops this TV opens, as they must to answer, but nothing is asked of them because of what you looked
+  at earlier. So "Recently viewed" has only what is among the listings Home reads for everybody: something
+  older shows again once you open it.
+- **Never remembered or suggested:** health, adult, drug, weapon and content-warning listings, judged by
+  everything they say, the description included.
+- **Pictures** come from wherever the shop keeps them. In these rows, one that is on a server fewer than
+  three shops use isn't loaded, as the shop could tell it was about you: the card shows without it, and it
+  is never suggested. **What is left:** a picture host that many shops share still sees which pictures
+  this TV asks for, and when, as it does for any row. It could guess that some belong to these rows.
 - **You decide:** "Not interested" under each card, and in Settings "Suggestions: on/off" (off means nothing
-  is recorded, and "Recently viewed" goes too) and "Clear viewing history".
+  is recorded, and "Recently viewed" goes too) and "Clear viewing history". Clearing also deletes the
+  listings kept for next time and everything the model worked out.
 - **How:** a small language model turns each listing's text into numbers, and alike numbers mean alike
   things, across languages. It is
   [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)
   (Apache-2.0, 118 MB). `scripts/serve.mjs` runs it on this computer's processor, never the graphics
   card, in a helper process at the lowest priority with two threads. The helper uses about 520 MB while it
-  works and stops a minute later. Each listing is worked out once and kept in `~/.cache/sofa-market` (at
-  most 12,000, about 5 MB). That file says what was for sale, not what you looked at.
+  works, stops as soon as Home is left, and otherwise a few seconds after it is done. It makes no network
+  connection: the model runtime's own reporting to Microsoft is switched off. Each listing is worked out once
+  and kept in `~/.cache/sofa-market` (at most 12,000, about 5 MB), in the order of their ids, so the file
+  doesn't show what was looked at.
 - **To get the model:** `npm run model`, once. It fetches that exact version and checks each file's SHA-256.
   Nothing is downloaded later. Without it, or if it fails, there is no such row and the rest works as before.
 
@@ -87,14 +104,26 @@ The numbers that say how alike is alike enough (`SCALE` in `src/lib/suggest/rank
 ## Delivers to UK
 
 Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** (a
-shipping option covers the UK, the shop says it ships worldwide, or it's a download) and **Shop in the
-UK**. Change the country in Settings, or its starting value with `VITE_COUNTRY`.
+shipping option covers the UK, the listing clearly says it delivers there, or it's a download) and
+**Shop in the UK**. Change the country in Settings, or its starting value with `VITE_COUNTRY`.
 
 **Most listings don't say where they deliver**, and that is never counted as a yes. "Include shops that
 don't say" adds them, and each says "Delivery not stated". A place counts only if it clearly names the
 country or a town in it: "New England" and "London, Ontario" are not in the UK. There is no distance
 filter, because shops don't publish where exactly they are. The product page shows what delivery costs,
 and "Collect in person" with the town, when the shop gives them.
+
+What decides, in this order (`src/lib/market/places.ts` and `wording.ts`, with about 100 wordings in
+`tests/wording.test.ts`):
+
+1. **Delivery options with countries** beat anything written. An option to collect delivers nowhere.
+2. **A denial or "collection only"** beats a promise: "We don't ship worldwide", "Local collection only – UK".
+3. **A clear statement that it delivers**: "Ships worldwide", "Spedizione in tutto il mondo". Naming a country isn't one.
+4. **Where a shop is** needs words about where it is, or sends from. "Based in Paris; UK shipping
+   available" is a shop in France that delivers to the UK.
+
+Anything else is "doesn't say". A listing that turns out not to fit, once its delivery options arrive,
+leaves the list, unless it has the focus: then it stays and its label says why.
 
 ## Favourite shops: only on this TV
 
