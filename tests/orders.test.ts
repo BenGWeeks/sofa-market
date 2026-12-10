@@ -2306,9 +2306,10 @@ describe('one open order at a time', () => {
     let seals = 0;
     w.phone.signEvent = async (t) => { if (t.kind === 13 && ++seals === 2) throw new Error('away'); return signEvent(t); }; // the shop's seal, then not the buyer's
     w.provider.invoices[0]!.settled = true;
-    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {});
-    expect([w.current!.receipt, w.record.outbox.filter((o) => o.what === 'receipt').map((o) => o.to), w.record.copiesOwed?.map((c) => c.what)]).toEqual(['pending', ['shop'], ['receipt']]);
-    const shopWrap = w.record.outbox.find((o) => o.what === 'receipt')!.wrap.id;
+    // The shop's receipt goes at once; the proof's own outcome is that, not the buyer's seal.
+    const done = await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage);
+    expect([done.hash, w.current!.receipt, w.record.outbox, w.record.copiesOwed?.map((c) => c.what), ownSay(w.record, 'receipt', done.hash)?.text]).toEqual([w.current!.hash, 'sent', [], ['receipt'], 'That’s right. Sent to the shop; your own copy will follow.']);
+    const shopWrap = w.relay(SHOP_INBOX[0]!).events.at(-1)!.id;
     w.restart();
     await w.orders.work();
     // One more seal, the buyer's; the shop's saved wrap is the one that goes.
@@ -2384,6 +2385,32 @@ describe('one open order at a time', () => {
     const done = await w.orders.prove(ORDER_ID, w.provider.invoices[1]!.preimage);
     expect([done, ownSay(w.record, 'receipt', done.hash)]).toEqual([{ hash: second.hash, waiting: '' }, { text: 'That’s right. The shop’s inbox relay accepted it.', ok: true }]);
     expect(w.record.attempts.map((a) => a.receipt)).toEqual(['pending', 'sent']);
+  });
+
+  it.each(['unpaid', 'receipt'] as const)('the reviewer’s case: the phone won’t sign the buyer’s copy of “I’ve paid”; the shop still gets the new %s', async (next) => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!, { signEvent, nip44Encrypt } = w.phone;
+    // The phone refuses every seal for the buyer's own inbox (it knows by whom the seal is locked for).
+    let lockedFor = '';
+    w.phone.nip44Encrypt = async (peer, text) => { lockedFor = peer; return nip44Encrypt(peer, text); };
+    w.phone.signEvent = async (t) => { if (t.kind === 13 && lockedFor === w.phone.pubkey) throw new Error('no'); return signEvent(t); };
+    await w.orders.sayPaid(ORDER_ID, hash);
+    expect([w.current!.notice, w.record.copiesOwed?.map((c) => c.what)]).toEqual(['sent', ['paid']]);
+    if (next === 'unpaid') {
+      w.now = expiresAt;
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+    } else {
+      w.provider.invoices[0]!.settled = true;
+      const done = await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage);
+      expect(ownSay(w.record, 'receipt', done.hash)).toEqual({ text: 'That’s right. Sent to the shop; your own copy will follow.', ok: true });
+    }
+    for (let i = 0; i < 2; i++) { w.now += 3600; w.restart(); await w.orders.work(); }
+    expect([(await shopGot(w)).filter((x) => x === next), w.record.copiesOwed?.map((c) => c.what)]).toEqual([[next], ['paid', next]]);
+    // The phone agrees again: both of the buyer's copies are made, the same messages the shop got.
+    w.phone.signEvent = signEvent;
+    w.restart();
+    await w.orders.work();
+    const shop = (await w.shopReads()).filter((m) => m.rumor.kind === 17 || /I’ve paid|I haven’t paid/.test(m.rumor.content)).map((m) => m.rumor.id), mine = (await mineGot(w)).map((r) => r.id);
+    expect([w.record.copiesOwed, shop.length, shop.every((id) => mine.includes(id))]).toEqual([undefined, 2, true]);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

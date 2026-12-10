@@ -285,8 +285,11 @@ export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outb
  * from the rest of the queue. `ok`: the shop's inbox relay took it. null: nothing of its own to say.
  */
 export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): { text: string; ok: boolean } | null {
-  const took = 'The shop’s inbox relay accepted it.', later = 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
+  const later = 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
   if (!r) return null;
+  // With the shop; the buyer's own copy may still be to be signed.
+  const copyOwed = !!r.copiesOwed?.some((c) => c.what === (what === 'paid' || what === 'unpaid' || what === 'receipt' ? what : 'cancel') && (what === 'cancel' || c.hash === hash));
+  const took = copyOwed ? 'Sent to the shop; your own copy will follow.' : 'The shop’s inbox relay accepted it.';
   if (what === 'cancel') {
     if (r.cancelled === 'shop') return { text: 'The shop had already cancelled this order.', ok: true };
     if (r.cancelled !== 'buyer') return null;

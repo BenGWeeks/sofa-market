@@ -658,7 +658,7 @@ marked as locked,** also after you sign out.
 |---|---|---|
 | Orders: the shop's and your public keys, the items, quantities and amounts, the state of the order, the shop's request, every invoice with its provider, the provider's description and check address, and times | **Yes** | **No end date.** A live order is never deleted by the app, only by clearing the browser's storage. Practice orders can be deleted, and the oldest go after 50 |
 | Messages still to be sent | Locked (gift wraps) | Until a relay takes them |
-| A payment's proof | **Yes** | From when it's known until one of the shop's inbox relays has the receipt. If none ever takes it, for good |
+| A payment's proof | **Yes** | From when it's known until one of the shop's inbox relays has the receipt and your own copy of the receipt is saved (signed, ready to send). If either never happens, for good |
 | The cart | **Yes** | Until it's ordered or emptied |
 | Checkouts you started: shop, cart version and order number, up to 50 | **Yes** | Until ordered, or 50 newer ones |
 | Numbers of inbox messages that weren't about orders, so they aren't opened again | Yes, but only the numbers | The newest 8,000 for each account |
