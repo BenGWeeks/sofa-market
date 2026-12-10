@@ -31,10 +31,10 @@
   });
 </script>
 
-<section class="screen">
+<section class="screen home">
   <header class="hero">
-    <h1>Shop with Bitcoin,<br />from the sofa.</h1>
-    <p class="muted">Independent sellers on Nostr. Prices in sats; pay by scanning a QR code with your phone wallet.</p>
+    <h1>Shop with Bitcoin, from the sofa</h1>
+    <p class="muted"><strong>Shops from Plebeian, Conduit and more.</strong> Prices in sats; pay with your phone wallet.</p>
   </header>
 
   {#if loading}<Loading />
@@ -68,6 +68,10 @@
 </section>
 
 <style>
-  .hero { display: grid; gap: 1rem; max-width: 70rem; padding: 1rem 0 1rem; }
-  .hero p { font-size: 1.8rem; }
+  .home { gap: 1.6rem; }
+  .home h2 { font-size: 1.8rem; margin-top: 0.4rem; }
+  .hero { display: grid; gap: 0.4rem; }
+  .hero h1 { font-size: 2.4rem; }
+  .hero p { font-size: 1.4rem; }
+  .hero strong { color: var(--fg); font-weight: 700; }
 </style>
