@@ -3,6 +3,7 @@
   import { app, shortKey } from './lib/app.svelte';
   import type { Tab } from './lib/nav/router.svelte';
   import { ORDERING } from './lib/ordering';
+  import { OkPress } from './lib/typing';
   import { bringBack, focusEl, focusables, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
@@ -103,8 +104,11 @@
     return () => watch.disconnect();
   });
 
+  const ok = new OkPress();
+
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'Enter' && ok.ignore(e.repeat, document.activeElement, !!document.activeElement?.matches('.key'))) { e.preventDefault(); return; }
     pending = null;
     if (moveFocus(e.key)) { e.preventDefault(); return; }
     // OK never presses something that has been scrolled out of sight: it shows it first.

@@ -4,6 +4,20 @@
  * a separate Enter) it means "done". So Enter submits only if the last thing that happened was
  * typing. Moving the highlight, or pressing an on-screen key, gives OK its usual job back.
  */
+/**
+ * Holding OK makes the key repeat. One press should do one thing: otherwise a long press on
+ * "Speak" would open the listening window and then press its Cancel button. The exception is a
+ * key of the on-screen keyboard, where holding Delete is handy, for as long as it stays there.
+ */
+export class OkPress {
+  #on: unknown = null;
+  /** OK went down with the focus on `target`. True if this press should be ignored. */
+  ignore(repeat: boolean, target: unknown, isTypingKey: boolean): boolean {
+    if (!repeat) { this.#on = target; return false; }
+    return !isTypingKey || target !== this.#on;
+  }
+}
+
 const MODIFIERS = new Set(['Shift', 'CapsLock', 'AltGraph', 'Control', 'Alt', 'Meta', 'NumLock', 'Unidentified', 'Dead', 'Process']);
 
 export class TypedEnter {
