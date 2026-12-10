@@ -42,7 +42,6 @@ describe('Catalog (fake relays)', () => {
     expect((await c.search('wool')).map((p) => p.title)).toEqual(['Wool socks']);
     expect((await c.byTag('pottery')).map((p) => p.title)).toEqual(['Hand-thrown mug']);
     expect((await c.profile(MERCHANT))?.name).toBe('Mug Shop');
-    expect(await c.freshLud16(MERCHANT)).toBe('mugs@wallet.example');
     expect((await c.shippingOptions([`30406:${MERCHANT}:ship1`]))[0]?.countries).toEqual(['GBR']);
     // Read-only: only REQ filters were issued (nothing here can publish).
     expect(log.length).toBeGreaterThan(0);

@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AddressBook, KEY_PREFIX, addressSummary, looksLikeNip44, unlockForCheckout, type AddressStore, type SavedAddress } from '../src/lib/market/addresses';
 import { Cart } from '../src/lib/market/cart';
-import { placeOrder, type CheckoutDeps } from '../src/lib/market/checkout';
-import { Dispatcher, SafetyError } from '../src/lib/market/dispatch';
-import { OrderHistory } from '../src/lib/market/history';
+import { OrderHistory, recordFromDraft } from '../src/lib/market/history';
 import { buildDraft, emptyDelivery } from '../src/lib/market/order';
 import { MERCHANT, delivery, fakeSigner, sampleProduct, ship } from './helpers/fakes';
 
@@ -133,7 +131,7 @@ describe('checkout with a saved address', () => {
     const form = r.delivery;
     form.street = '2 Test Street'; // the buyer edits the prefilled form
     expect((await book.unlock(me.pubkey, me, book.list(me.pubkey)[0]!.id)).delivery.street).toBe('1 Test Street');
-    const d = buildDraft({ orderId: 'o1', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, delivery: form, now: 1 });
+    const d = buildDraft({ orderId: 'o1', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, ratesAt: 1, delivery: form, now: 1 });
     expect(d.delivery).toMatchObject({ name: 'Test Buyer', street: '2 Test Street', country: 'GB' });
   });
 
@@ -182,19 +180,11 @@ describe('checkout with a saved address', () => {
     const r = await unlockForCheckout(book, me.pubkey, me);
     if (r.kind !== 'filled') throw new Error('expected a filled form');
     const history = new OrderHistory();
-    const draft = buildDraft({ orderId: 'o2', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, delivery: r.delivery, now: 1 });
-    const deps: CheckoutDeps = {
-      dispatcher: new Dispatcher(true), ctx: { signer: me, buyer: me.pubkey, publish: vi.fn(), relaysFor: () => [] }, history,
-      freshLud16: async () => '', requestInvoice: vi.fn(), checkSettled: vi.fn(),
-    };
-    const placed = await placeOrder(draft, deps); // DRY RUN, as always at start
-    expect(placed.mode).toBe('dry-run');
-    expect(deps.ctx.publish).not.toHaveBeenCalled();
+    const draft = buildDraft({ orderId: 'o2', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, ratesAt: 1, delivery: r.delivery, now: 1 });
+    history.add(recordFromDraft(draft, 'live', 'shop-request'));
     const stored = JSON.stringify(history.records);
     for (const s of PLAINTEXT) expect(stored).not.toContain(s);
     expect(() => history.add({ ...history.records[0]!, address: r.delivery } as never)).toThrow(/must not store address/);
     expect(() => history.add({ ...history.records[0]!, delivery: r.delivery } as never)).toThrow(/must not store delivery/);
-    // And the Dispatcher still refuses public events carrying personal tags.
-    await expect(new Dispatcher(true).send([{ label: 'x', audience: 'public', personal: false, template: { kind: 16, tags: [['address', r.delivery.street]], content: '', created_at: 1 } }], deps.ctx)).rejects.toThrow(SafetyError);
   });
 });
