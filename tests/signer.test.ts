@@ -5,6 +5,11 @@ import { nsecEncode } from 'nostr-tools/nip19';
 import { bytesToHex, hexToBytes } from 'nostr-tools/utils';
 import { BoundSigner, defaultSignerDeps, IDENTITY_PERMISSIONS, PERMISSIONS, PairingAttempt, SWITCH_WAIT_MS, SignerInputError, cleanSession, isSavedSession, looksLikePrivateKey, needsCleaning, resumeSession, sameRelays, type SignerDeps } from '../src/lib/nostr/signer';
 import { parseRelays } from '../src/lib/nostr/relays';
+import { inboxRelays } from '../src/lib/nostr/inbox';
+import { readConfig } from '../src/lib/config';
+
+/** A relay served at a path with a trailing slash, with a query: to be handed on exactly as written. */
+const TENANT = 'wss://relay.example/inbox/?tenant=shop';
 
 /** Developer pairing, signer kept: what the ordering-on dialog does. (There is no helper for this in the app, so nothing can reach it without saying which sign-in it is.) */
 const connectBunker = async (input: string, d: SignerDeps) => { const a = PairingAttempt.bunker(input, false, d); const { saved } = await a.result; return { signer: a.keep(), saved }; };
@@ -345,10 +350,20 @@ describe('reading a relay list (settings, shop hints, inbox lists, the phone’s
     expect(parseRelays(['wss://a.example', 'wss://b.example'], 1)).toEqual(['wss://a.example']);
   });
 
-  it('takes a trailing slash off the path only: a query or fragment is left exactly as it was', () => {
+  it('a URL with a query or fragment, even an empty one, is kept exactly; only one with neither loses a trailing slash', () => {
     expect(parseRelays(['wss://relay.example/', 'wss://Relay.Example:443/inbox/', 'wss://relay.example/inbox'])).toEqual(['wss://relay.example', 'wss://relay.example/inbox']);
-    expect(parseRelays(['wss://relay.example/?channel=orders/'])).toEqual(['wss://relay.example/?channel=orders/']);
-    expect(parseRelays(['wss://relay.example?channel=orders/'])).toEqual(['wss://relay.example/?channel=orders/']); // the same relay, spelled the same
-    expect(parseRelays(['wss://relay.example/inbox/?a=b/#c/'])).toEqual(['wss://relay.example/inbox?a=b/#c/']);
+    for (const kept of [TENANT, 'wss://relay.example/?channel=orders/', 'wss://relay.example/inbox/?a=b/#c/', 'wss://relay.example/inbox/?', 'wss://relay.example/inbox/#', 'wss://relay.example/?']) expect(parseRelays([kept]), kept).toEqual([kept]);
+    expect(parseRelays(['wss://relay.example?channel=orders/'])).toEqual(['wss://relay.example/?channel=orders/']); // as a URL is always written
+  });
+
+  it('every relay list the TV reads or hands on keeps such a URL exactly: settings, inbox lists, the pairing QR', () => {
+    const c = readConfig({ VITE_READ_RELAYS: TENANT, VITE_PROFILE_RELAYS: TENANT, VITE_SIGNER_RELAYS: TENANT, VITE_NOTE_RELAYS: TENANT });
+    expect([c.readRelays, c.profileRelays, c.signerRelays, c.noteRelays]).toEqual([[TENANT], [TENANT], [TENANT], [TENANT]]);
+    expect(inboxRelays([TENANT, 'wss://relay.example/inbox/?'])).toEqual({ relays: [TENANT, 'wss://relay.example/inbox/?'], unread: [] }); // kind 10050
+    for (const identityOnly of [true, false]) {
+      const a = PairingAttempt.qr({ relays: c.signerRelays, identityOnly }, deps());
+      expect(new URL(a.uri).searchParams.getAll('relay')).toEqual([TENANT]);
+      a.cancel();
+    }
   });
 });

@@ -6,6 +6,7 @@ import { recordFromDraft } from '../src/lib/market/history';
 import { Orders } from '../src/lib/market/orders';
 import { marketplaceOf, phoneLink } from '../src/lib/market/phone';
 import { publishToRelays } from '../src/lib/nostr/relays';
+import { readConfig } from '../src/lib/config';
 import { makeMailbox } from '../src/lib/nostr/mailbox';
 import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
 import { ORDERING, OrderingOffError } from '../src/lib/ordering';
@@ -103,6 +104,11 @@ describe('buy on your phone', () => {
     expect(link.marketplace).toBeNull();
     expect(link.text).toMatch(/^nostr:naddr1[0-9a-z]+$/);
     expect(nip19.decode(link.text.slice(6)).data).toEqual({ kind: 30402, pubkey: MERCHANT, identifier: 'p1', relays: ['wss://a.example', 'wss://b.example'] });
+  });
+
+  it('hands the phone a configured relay exactly as written, query and trailing slash included', () => {
+    const relays = readConfig({ VITE_READ_RELAYS: 'wss://relay.example/inbox/?tenant=shop, wss://b.example' }).readRelays;
+    expect(nip19.decode(phoneLink(p(), relays).text.slice(6)).data).toMatchObject({ relays: ['wss://relay.example/inbox/?tenant=shop', 'wss://b.example'] });
   });
 
   it('gives a link by id only if it reads back as exactly that id; otherwise a link to the exact event', () => {

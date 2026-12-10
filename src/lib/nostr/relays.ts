@@ -38,7 +38,10 @@ export const publishToRelays: Publish = async (relays, event) => {
   return { ok, failed: results.length - ok };
 };
 
-/** wss:// only, no credentials, de-duplicated, capped. A trailing slash comes off the path only, never the query. */
+/**
+ * wss:// only, no credentials, de-duplicated, capped. A URL with a query or fragment (even an empty `?` or `#`)
+ * is kept exactly as serialised; only one with neither loses a trailing slash, as a relay is often written both ways.
+ */
 export function parseRelays(value: string | string[], max = 8): string[] {
   const parts = Array.isArray(value) ? value : value.split(',');
   const out: string[] = [];
@@ -46,9 +49,8 @@ export function parseRelays(value: string | string[], max = 8): string[] {
     try {
       const url = new URL(part.trim());
       if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password) continue;
-      // Only the path loses a trailing slash; a bare root before a query or fragment stays, so neither changes.
-      const path = url.pathname === '/' && (url.search || url.hash) ? '/' : url.pathname.replace(/\/$/, '');
-      const href = `${url.protocol}//${url.host}${path}${url.search}${url.hash}`;
+      // No credentials, so a `?` or `#` in the serialised URL can only start a query or fragment.
+      const href = /[?#]/.test(url.href) ? url.href : url.href.replace(/\/$/, '');
       if (!out.includes(href)) out.push(href);
     } catch { /* not a URL */ }
     if (out.length >= max) break;

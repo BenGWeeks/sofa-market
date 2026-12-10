@@ -247,6 +247,15 @@ describe('merchant preferences', () => {
     expect((await x.checkUp()).route.kind).toBe('order');
   });
 
+  it('looks the app up at the relay the shop names, exactly as written', async () => {
+    const HINT = 'wss://hint.example/inbox/?tenant=shop', w = new World();
+    w.relays.set(HINT, { events: [], asked: [], received: [] });
+    w.publish(READ, signed(MERCHANT_SK, 31989, [['d', '30402'], ['a', `31990:${HANDLER}:app`, HINT, 'web']], '', NOW));
+    w.publish([HINT], signed(HANDLER_SK, 31990, [['d', 'app'], ['k', '30402'], ['web', 'https://app.example.com/listing/<bech32>', 'naddr']], '{"name":"The shop’s app"}', NOW));
+    expect((await w.checkUp()).route).toMatchObject({ kind: 'app' });
+    expect(w.relays.get(HINT)!.asked.length).toBeGreaterThan(0);
+  });
+
   const appFor = async (links: string[][]) => { const w = new World(); recommend(w, links); const { route } = await w.checkUp(); return route.kind === 'app' ? route.app : null; };
   it('an app link is the app’s own: a web page on a public host, or a phone app’s link', async () => {
     expect(await appFor([['android', 'intent:<bech32>#Intent;scheme=nostr;package=com.example.shop;end;', 'naddr']])).toMatchObject({ host: '', phone: 'android', link: expect.stringMatching(/^intent:naddr1[0-9a-z]+#Intent;scheme=nostr;package=com\.example\.shop;end;$/) });
