@@ -2218,7 +2218,7 @@ describe('one open order at a time', () => {
     expect([w.record.attempts.find((a) => a.hash === hash)!.correction, (await shopGot(w)).filter((x) => x === 'unpaid' || x === 'cancel')]).toEqual(['sent', ['cancel', 'unpaid']]);
   });
 
-  it('the buyer’s copy of a receipt the shop has goes to the buyer’s inbox even while a chat for the shop is stuck', async () => {
+  it.each(['refused', 'unreadable'] as const)('the buyer’s copy of a receipt the shop has goes to the buyer’s inbox even while a chat for the shop is stuck (shop inbox %s)', async (how) => {
     const w = await invoiced();
     holdNext(w);
     await w.orders.say(ORDER_ID, 'Hello').catch(() => {});
@@ -2229,9 +2229,42 @@ describe('one open order at a time', () => {
     expect([w.current!.receipt, ownSay(w.record, 'receipt')]).toEqual(['sent', { text: 'That’s right. The shop’s inbox relay accepted it.', ok: true }]);
     const mine = w.record.outbox.find((o) => o.what === 'receipt' && o.to === 'me')!.wrap.id;
     w.relay(MY_INBOX).down = false;
+    // The shop's inbox list can't be used any more: what is for the shop waits, the buyer's own copy doesn't.
+    if (how === 'unreadable') w.publish(READ, inboxList(MERCHANT_SK, ['ws://plain.example'], NOW + 100));
     w.restart();
     await w.orders.work();
     expect([w.relay(MY_INBOX).events.some((e) => e.id === mine), w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)]).toEqual([true, ['message']]);
+  });
+
+  it('the buyer’s copy of a message the shop clearly didn’t take isn’t sent ahead of it', async () => {
+    const w = await invoiced();
+    for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked: not now';
+    await w.orders.say(ORDER_ID, 'Hello').catch(() => {});
+    const mine = w.record.outbox.find((o) => o.what === 'message' && o.to === 'me')!.wrap.id;
+    await w.orders.work();
+    expect(w.relay(MY_INBOX).events.some((e) => e.id === mine)).toBe(false);
+    for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+    await w.orders.work();
+    expect([w.relay(MY_INBOX).events.some((e) => e.id === mine), (await shopGot(w)).at(-1)]).toEqual([true, 'Hello']);
+  });
+
+  it('each invoice’s notice is tried on its own: a receipt the phone won’t sign doesn’t hold back another invoice’s receipt', async () => {
+    const w = await invoiced(), first = w.due!, { signEvent } = w.phone;
+    // The first runs out and a second comes; both end up paid, the first in its last moments.
+    w.now = first.expiresAt;
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
+    const second = w.record.attempts.find((a) => a.hash !== first.hash)!;
+    expect(second).toBeTruthy();
+    w.phone.signEvent = async () => { throw new Error('away'); };
+    for (const i of w.provider.invoices) i.settled = true;
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {});
+    await w.orders.prove(ORDER_ID, w.provider.invoices[1]!.preimage).catch(() => {});
+    expect(w.record.attempts.map((a) => a.receipt)).toEqual(['pending', 'pending']);
+    let no = 1; // back, and says no to the first thing it is asked: the first receipt
+    w.phone.signEvent = async (t) => { if (no > 0) { no--; throw new Error('no'); } return signEvent(t); };
+    w.restart();
+    await w.orders.work();
+    expect(w.record.attempts.map((a) => a.receipt)).toEqual(['pending', 'sent']);
   });
 
   it('proof entered after a correction the shop may have: the correction’s buyer copy still goes', async () => {
