@@ -107,6 +107,8 @@
   const ok = new OkPress();
 
   function onKey(e: KeyboardEvent) {
+    // With Alt held it's the browser's: Sofa sends the remote's Back as Alt+Left, and relies on the
+    // browser going back. So those are never cancelled or acted on here.
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === 'Enter' && ok.ignore(e.repeat, document.activeElement, !!document.activeElement?.matches('.key'))) { e.preventDefault(); return; }
     pending = null;
@@ -115,7 +117,8 @@
     if ((e.key === 'Enter' || e.key === ' ') && bringBack()) { e.preventDefault(); return; }
     if (e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Backspace') {
       e.preventDefault();
-      app.router.back();
+      // Holding it down goes back once, not all the way out.
+      if (!e.repeat) app.router.back();
     }
   }
 </script>

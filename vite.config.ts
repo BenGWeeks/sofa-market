@@ -16,6 +16,8 @@ export default defineConfig({
   // `npm run preview` serves the built app where the TV uses it (see README). 8740 is sofa-tidal.
   preview: { host: '127.0.0.1', port: 8742, strictPort: true },
   build: { target: 'es2022' },
+  // Tests mount the real app in a pretend browser, so they need Svelte's browser half.
+  resolve: process.env.VITEST ? { conditions: ['browser'] } : {},
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',

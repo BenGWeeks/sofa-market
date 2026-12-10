@@ -4,13 +4,16 @@
   import type { Dialog } from '../lib/nav/router.svelte';
   import Frame from './Frame.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'confirm' }> } = $props();
+  // Taken before closing: `dialog` is gone once this has closed.
   async function yes() {
+    const { onConfirm } = dialog;
     await app.router.closeDialog();
-    await dialog.onConfirm();
+    await onConfirm();
   }
   async function no() {
+    const { onCancel } = dialog;
     await app.router.closeDialog();
-    await dialog.onCancel?.();
+    await onCancel?.();
   }
 </script>
 

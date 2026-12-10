@@ -7,6 +7,7 @@
   import ProductGrid from '../components/ProductGrid.svelte';
   import ShopAvatar from '../components/ShopAvatar.svelte';
   import ShopName from '../components/ShopName.svelte';
+  import Incomplete from '../components/Incomplete.svelte';
   import Unreachable from '../components/Unreachable.svelte';
 
   let { pubkey, market: opened }: { pubkey: string; market?: Market } = $props();
@@ -14,13 +15,16 @@
   let products = $state<Product[]>([]);
   let loading = $state(true);
   let down = $state(false);
+  let partial = $state.raw<Promise<boolean>>();
 
   async function load() {
     loading = true;
     down = false;
     try {
       const about = app.catalog.profile(pubkey).then((p) => { profile = p; }, () => {});
-      products = await app.catalog.byMerchant(pubkey);
+      const found = await app.catalog.byMerchant(pubkey);
+      partial = found.partial;
+      products = found;
       loading = false;
       await about;
     } catch {
@@ -55,6 +59,7 @@
     </div>
     </div>
   </header>
+  {#if !loading && !down}<Incomplete {partial} onretry={load} />{/if}
   {#if loading}<Loading />
   {:else if products.length}<ProductGrid {products} shops={false} autofocus />
   {:else if down}<Unreachable onretry={load} />

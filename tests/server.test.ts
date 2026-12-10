@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request, type Server } from 'node:http';
 import { createServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -161,6 +161,24 @@ describe('no other page can open the microphone', () => {
     for (const rule of ["default-src 'none'", "script-src 'self';", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"]) expect(csp).toContain(rule);
     expect(csp).not.toMatch(/script-src[^;]*unsafe|http:/);
     expect(headers['permissions-policy']).toContain('microphone=()');
+  });
+
+  it('never follows a link out of the app’s folder', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'));
+    writeFileSync(join(outside, 'secret.txt'), 'private');
+    mkdirSync(join(dir, 'assets'));
+    writeFileSync(join(dir, 'assets', 'ok.txt'), 'fine');
+    symlinkSync(join(outside, 'secret.txt'), join(dir, 'link.txt'));
+    symlinkSync(outside, join(dir, 'folder'));
+    const real = dir, alias = join(outside, 'alias');
+    symlinkSync(real, alias);
+    dir = alias; // the folder itself may be a link: that's whoever set it up
+    await start();
+    dir = real;
+    const get = (p: string) => ask(p, 'GET', { Host: `127.0.0.1:${port}` }).reply;
+    expect((await get('/assets/ok.txt')).body).toBe('fine');
+    for (const p of ['/link.txt', '/folder/secret.txt']) expect((await get(p)).status, p).toBe(404);
+    rmSync(outside, { recursive: true, force: true });
   });
 
   it('still serves the app, and nothing outside it', async () => {

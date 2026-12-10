@@ -19,14 +19,24 @@ describe('favourite shops', () => {
     expect(m.kept()).toEqual([]);
   });
 
-  it('is keyed by shop and marketplace', () => {
-    const f = new Favourites(memory().store);
+  it('is one seller, whichever marketplace it was saved from', () => {
+    const m = memory();
+    const f = new Favourites(m.store);
     f.toggle(shop);
-    expect(f.has(A, 'gamma')).toBe(true);
-    expect(f.has(A, 'conduit')).toBe(false);
-    f.toggle({ ...shop, market: 'conduit' });
-    f.toggle(shop);
-    expect(f.shops.map((s) => s.market)).toEqual(['conduit']);
+    expect(f.has(A)).toBe(true);
+    expect(f.toggle({ ...shop, market: 'conduit' })).toBe(false);
+    expect(f.shops).toEqual([]);
+    // Saved twice by an older version: shown once, and one press removes it.
+    const old = new Favourites(memory([shop, { ...shop, market: 'conduit' }]).store);
+    expect(old.shops).toHaveLength(1);
+    old.toggle(shop);
+    expect(old.shops).toEqual([]);
+  });
+
+  it('checks picture addresses again when it loads them', () => {
+    for (const picture of ['https://192.168.1.1/x.png', 'https://nas.local/x.png', 'https://user:pw@img.example/x.png', 'http://img.example/x.png']) {
+      expect(new Favourites(memory([{ ...shop, picture }]).store).shops[0]!.picture, picture).toBe('');
+    }
   });
 
   it('takes newer names and pictures, but a shop that can\'t be reached keeps what it had', () => {
@@ -57,7 +67,7 @@ describe('favourite shops', () => {
   it('says so when it can\'t be stored, and doesn\'t pretend it was', () => {
     const f = new Favourites({ load: () => [], save: () => { throw new Error('QuotaExceededError'); } });
     expect(() => f.toggle(shop)).toThrow();
-    expect(f.has(A, 'gamma')).toBe(false);
+    expect(f.has(A)).toBe(false);
   });
 
   it('has a limit', () => {

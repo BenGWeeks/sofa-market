@@ -2,7 +2,7 @@
 /**
  * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. No dependencies: Node 18+.
  *
- * Loopback only, nothing outside dist/. index.html is sent with "no-cache" so a rebuild shows up
+ * Loopback only, nothing outside dist/ (links inside it aren't followed). index.html is sent with "no-cache" so a rebuild shows up
  * on the next load; Vite's hashed files under /assets/ are cached for good.
  *
  * It also lets the page search by voice without ever touching the microphone (./dictate.mjs):
@@ -12,7 +12,7 @@
  *   node scripts/serve.mjs [--port 8742] [--dir dist]
  */
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,8 +76,10 @@ export function refusal(req, port, acts) {
   return null;
 }
 
-async function file(path) {
+/** The file at `name` under `root`, unless it is reached through a symlink, which could lead anywhere. */
+async function file(root, path) {
   try {
+    if (await realpath(path) !== join(await realpath(root), path.slice(root.length))) return null;
     const s = await stat(path);
     return s.isFile() ? s : null;
   } catch {
@@ -119,7 +121,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     const pathname = name.endsWith('/') ? `${name}index.html` : name;
     const path = resolve(join(root, pathname));
     if (!path.startsWith(root + sep)) return res.writeHead(403).end();
-    const s = await file(path);
+    const s = await file(root, path);
     if (!s) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
     res.writeHead(200, {
       'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',

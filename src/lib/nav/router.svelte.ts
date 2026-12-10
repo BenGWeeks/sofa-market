@@ -14,7 +14,7 @@ export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void>; cancelLabel?: string; onCancel?: () => void | Promise<void> }
   | { kind: 'pair' }
-  | { kind: 'phone'; product: string; text: string; marketplace: string | null }
+  | { kind: 'phone'; product: string; pubkey: string; unchecked: boolean; text: string; marketplace: string | null }
   | { kind: 'listening'; onText: (text: string) => void }
   | { kind: 'preview'; title: string; body: string; json: string };
 

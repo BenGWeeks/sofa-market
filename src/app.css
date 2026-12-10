@@ -100,5 +100,7 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 .mode-label { color: var(--dry); font-weight: 800; font-size: var(--text-min); letter-spacing: 0.06em; }
 .mode-label.live { color: var(--live); }
 .screen { display: grid; gap: 2.4rem; align-content: start; padding-bottom: 6rem; }
+/* A page's heading, with room beside it for a notice and its button. */
+.headline { display: flex; align-items: center; justify-content: space-between; gap: 3rem; min-height: 4.2rem; }
 .empty { padding: 4rem 0; color: var(--muted); font-size: 1.8rem; }
 pre.json { margin: 0; padding: 1.4rem; border-radius: var(--radius); background: var(--ink); font-size: var(--text-min); line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
