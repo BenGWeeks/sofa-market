@@ -152,6 +152,17 @@ describe('no other page can open the microphone', () => {
     expect((await ask('/api/capabilities', 'GET', { Host: 'evil.example' }).reply).status).toBe(403);
   });
 
+  it('tells the browser to run only our own scripts', async () => {
+    await start();
+    const { req, reply } = ask('/', 'GET', { Host: `127.0.0.1:${port}` });
+    const headers = await new Promise<Record<string, unknown>>((r) => req.on('response', (res) => r(res.headers)));
+    await reply;
+    const csp = String(headers['content-security-policy']);
+    for (const rule of ["default-src 'none'", "script-src 'self';", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"]) expect(csp).toContain(rule);
+    expect(csp).not.toMatch(/script-src[^;]*unsafe|http:/);
+    expect(headers['permissions-policy']).toContain('microphone=()');
+  });
+
   it('still serves the app, and nothing outside it', async () => {
     await start();
     const h = { Host: `127.0.0.1:${port}` };
