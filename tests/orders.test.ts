@@ -1946,6 +1946,12 @@ describe('one open order at a time', () => {
     expect(w.step).toBe('completed');
     // It is told no more, but it may be with the shop: the buyer may still take it back.
     expect([w.current!.notice, w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)]).toEqual(['tried', []]);
+    for (const u of SHOP_INBOX) w.relay(u).down = false;
+    const before = w.relay(SHOP_INBOX[0]!).received.length, asked = w.phone.calls.length;
+    await w.orders.work(ORDER_ID);
+    await expect(w.orders.cancel(ORDER_ID)).rejects.toThrow(/paid/); // which looks at what is owed first
+    expect([w.relay(SHOP_INBOX[0]!).received.length, w.phone.calls.length]).toEqual([before, asked]); // and it isn't written again
+    for (const u of SHOP_INBOX) w.relay(u).down = true;
     w.now = expiresAt;
     w.restart();
     for (const u of SHOP_INBOX) w.relay(u).down = false;
@@ -1968,6 +1974,24 @@ describe('one open order at a time', () => {
     expect(w.record.attempts.find((a) => a.hash === hash)!.correction).toBe('sent');
     expect(w.record.outbox.filter((o) => o.what === 'paid' || o.what === 'unpaid')).toEqual([]);
     expect(w.relay(MY_INBOX).events.some((e) => e.id === mine)).toBe(true);
+  });
+
+  it('finishing keeps the buyer’s own copy of a message the shop may have, and drops the one of a message it can’t', async () => {
+    for (const how of ['unanswered', 'refused'] as const) {
+      const w = await invoiced();
+      for (const u of SHOP_INBOX) if (how === 'unanswered') w.relay(u).unanswered = true; else w.relay(u).refuses = 'blocked: not now';
+      w.relay(MY_INBOX).refuses = 'blocked: not now';
+      await w.orders.say(ORDER_ID, 'Hello').catch(() => {});
+      const mine = w.record.outbox.find((o) => o.what === 'message' && o.to === 'me')!.wrap.id;
+      w.now += 5;
+      await w.shopSays(says(w, 'completed'));
+      await w.orders.check();
+      expect(w.record.outbox.map((o) => `${o.what} to ${o.to}`), how).toEqual(how === 'unanswered' ? ['message to me'] : []);
+      for (const u of [...SHOP_INBOX, MY_INBOX]) { w.relay(u).unanswered = false; w.relay(u).refuses = undefined; }
+      w.restart();
+      await w.orders.work(ORDER_ID);
+      expect(w.relay(MY_INBOX).events.some((e) => e.id === mine), how).toBe(how === 'unanswered');
+    }
   });
 
   it('an "I’ve paid" that never left the queue is never told, nor taken back', async () => {

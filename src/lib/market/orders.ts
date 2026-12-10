@@ -390,10 +390,10 @@ export class Orders {
       const r = this.own(orderId), same = (o: Outgoing) => o.wrap.id === item.wrap.id;
       if (!r.outbox.some(same)) continue;
       // Behind a message no relay took, the rest wait, so nothing overtakes what it follows. But a
-      // cancellation or a correction doesn't wait for a chat, an invoice or an "I've paid".
+      // cancellation or a correction doesn't wait for anything.
       const sentBefore = justSent;
       if (item.to === 'shop') justSent = false;
-      if (stuck && (item.to === 'me' ? !sentBefore : stuck.what === 'order' || !['cancel', 'unpaid'].includes(item.what))) continue;
+      if (stuck && (item.to === 'me' ? !sentBefore : !['cancel', 'unpaid'].includes(item.what))) continue;
       const drop = (): Partial<OrderRecord> => ({ outbox: this.own(orderId).outbox.filter((o) => !same(o)) });
       // An invoice nobody can pay any more is no news to the shop. And if the shop never heard of it, it was never shown.
       if (item.what === 'payment-request' && item.to === 'shop' && r.attempts.find((a) => a.hash === item.hash)!.expiresAt <= this.now()) {
