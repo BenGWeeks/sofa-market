@@ -40,10 +40,10 @@ export function fits(r: Reach, f: Filters): 'yes' | 'unsaid' | 'no' {
 export function label(r: Reach, f: Filters, country: string): string {
   // Still there because it has the focus.
   if (fits(r, f) === 'no') return f.to && r.to === 'no' ? `Doesn’t deliver to ${shortCountry(country)}` : `Shop isn’t in ${shortCountry(country)}`;
-  if (f.from && r.from === 'unknown' && r.to !== 'unknown') return 'Shop location not stated';
+  if (f.from && r.from === 'unknown' && (r.to !== 'unknown' || !f.to)) return 'Shop location not stated';
   if (r.to === 'digital') return 'Digital';
   if (r.to === 'yes') return `Delivers to ${shortCountry(country)}`;
-  return r.to === 'unknown' && filtering(f) ? 'Delivery not stated' : '';
+  return r.to === 'unknown' && f.to ? 'Delivery not stated' : '';
 }
 
 /**
@@ -72,6 +72,13 @@ export class Delivery {
   }
   options(products: readonly Product[]): ShippingOption[] {
     return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.get(c)).filter((o): o is ShippingOption => !!o);
+  }
+  /** A complete answer had none of these: what was remembered of them goes. True if anything did. */
+  drop(coords: readonly string[]): boolean {
+    let changed = false;
+    for (const c of coords) if (this.#old.has(c)) { this.#options.delete(c); this.#old.delete(c); changed = true; }
+    if (changed) this.#known = new WeakMap();
+    return changed;
   }
   fresh(coord: string): boolean { return this.#options.has(coord) && !this.#old.has(coord); }
   /** Shops with an option that covers the country: whose listings are worth asking for. */

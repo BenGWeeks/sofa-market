@@ -49,7 +49,7 @@
       unsure = sure ? '' : 'failed';
     } catch {
       if (!product) down = true;
-      else if (unsure) unsure = 'failed';
+      else unsure = 'failed';
     } finally {
       loading = false;
     }

@@ -145,8 +145,8 @@ export class Catalog {
   }
   /** The kept version, while no relay has sent that one or a newer one. */
   private kept(address: string): Product | undefined {
-    const p = this.remembered.get(address);
-    return p && this.versions.get(address)?.id === p.id && !this.products.has(address) ? p : undefined;
+    const p = this.remembered.get(address), v = this.versions.get(address);
+    return p && v?.id === p.id && !v.gone && !this.products.has(address) ? p : undefined;
   }
 
   /** May this version be shown right now? */
@@ -306,6 +306,8 @@ export class Catalog {
     const byId = (id: string) => this.learnDeletions([{ authors: [pubkey], '#e': [id] }], answered).all, known = this.versions.get(address)?.id;
     const deletions = [this.learnDeletions([{ authors: [pubkey], '#a': [address] }], answered).all, ...(known ? [byId(known)] : [])];
     let sure = true;
+    // Only an older copy sent for this check holds back a withdrawal; one from earlier doesn't.
+    this.behind.delete(address);
     const found = (await this.byAddresses([address], () => { sure = false; }, { patient: true }, answered.enough))[0];
     const kept = this.kept(address);
     if (!found && kept && this.behind.has(address)) {
@@ -335,6 +337,7 @@ export class Catalog {
     const patient: QueryOptions = this.opts.marketRelays?.length ? { enough: (open) => open === 0, patient: true } : {};
     const deletions = this.learnDeletions([{ authors, '#a': addresses }, { authors, '#e': listings.map((p) => p.id) }], patient);
     let sure = true;
+    for (const a of addresses) this.behind.delete(a);
     await this.byAddresses(addresses, () => { sure = false; }, patient, (open) => !this.opts.marketRelays?.length || open === 0).catch(() => { sure = false; });
     await deletions.all;
     return addresses.filter((a) => this.withdrawn(a) || (sure && !this.current(a) && !this.behind.has(a)));

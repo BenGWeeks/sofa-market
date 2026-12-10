@@ -56,6 +56,16 @@ describe('listing freshness', () => {
     expect((await c.check(address('a'))).product).toBeNull();
   });
 
+  it('an older copy holds back a withdrawal only in the check it came with', async () => {
+    const events = [listing('a')];
+    const c = new Catalog({ relays: ['wss://r.example'], query: (...a) => fakeQuery(events)(...a) });
+    c.remember([parseProduct(listing('a', [], NOW + 10))!]);
+    expect(await c.check(address('a'), Date.now(), 0)).toMatchObject({ product: { createdAt: NOW + 10 }, sure: false });
+    events.length = 0; // and then nobody has it at all
+    expect(await c.check(address('a'), Date.now(), 0)).toEqual({ product: null, sure: true });
+    expect(c.withdrawn(address('a'))).toBe(true);
+  });
+
   it('picks the same one of two versions made in the same second, whatever order they come in', async () => {
     const two = [listing('a', [['summary', 'one']]), listing('a', [['summary', 'two']])];
     const want = [...two].sort((a, b) => (a.id < b.id ? -1 : 1))[0]!.tags.at(-1)![1];

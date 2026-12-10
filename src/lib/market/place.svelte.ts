@@ -47,7 +47,7 @@ export class Place {
     if (!code || code === this.country) return;
     this.country = code;
     this.#delivery.move(code);
-    this.tick++;
+    this.#changed();
     this.store.save({ country: code, filters: this.filters });
   }
 
@@ -55,8 +55,12 @@ export class Place {
   learn(options: readonly ShippingOption[], old = false): void {
     if (!options.length) return;
     this.#delivery.learn(options, old);
-    this.tick++;
+    this.#changed();
   }
+  #listeners = new Set<() => void>();
+  /** Called whenever more is known about delivery. Returns how to stop. */
+  listen(heard: () => void): () => void { this.#listeners.add(heard); return () => { this.#listeners.delete(heard); }; }
+  #changed(): void { this.tick++; this.#listeners.forEach((l) => l()); }
   /** Look up the shipping options these listings refer to, if we haven't yet. Never throws. */
   want(products: readonly Product[]): void {
     const now = Date.now();
@@ -72,8 +76,14 @@ export class Place {
     for (const c of coords) { this.#queue.delete(c); this.#asked.set(c, Date.now()); }
     this.asking++;
     // A failed read may be tried again the next time one of them is on screen.
-    const forget = () => { for (const c of coords) if (!this.#delivery.fresh(c)) this.#asked.delete(c); };
-    try { this.learn(await this.catalog.shippingOptions(coords, forget)); } catch { forget(); } finally { this.asking--; }
+    let partial = false;
+    const forget = () => { partial = true; for (const c of coords) if (!this.#delivery.fresh(c)) this.#asked.delete(c); };
+    try {
+      const got = await this.catalog.shippingOptions(coords, forget), have = new Set(got.map((o) => o.coord));
+      this.learn(got);
+      // Everybody answered and some weren't there: a shop has retired them.
+      if (!partial && this.#delivery.drop(coords.filter((c) => !have.has(c)))) this.#changed();
+    } catch { forget(); } finally { this.asking--; }
     await this.#ask();
   }
 
