@@ -3,6 +3,7 @@
   import { app, shortKey } from '../lib/app.svelte';
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
+  import { ORDERING } from '../lib/ordering';
   import logoUrl from '../../assets/brand/logo.svg';
   import knowallUrl from '../../assets/brand/knowall-ai-light.png';
 
@@ -52,14 +53,6 @@
     });
   }
 
-  function toggleLive() {
-    if (app.mode === 'live') { app.setMode('dry-run'); app.toast('Back to DRY RUN: nothing will be sent.'); return; }
-    app.router.openDialog({
-      kind: 'confirm', danger: true, title: 'Switch to LIVE?',
-      body: 'In LIVE mode, orders and notes are signed on your phone and sent to real shops and relays, and real Lightning invoices are requested from shops.\nEach order still asks you to confirm first, and the TV never pays anything: you pay with your phone wallet.\nLIVE switches off again when the app restarts.',
-      confirmLabel: 'Go LIVE', onConfirm: () => { app.setMode('live', true); app.toast('LIVE mode on', 'ok'); },
-    });
-  }
   function toggleFiat() {
     app.fiat = app.fiat ? '' : app.config.fiatCurrency || 'GBP';
   }
@@ -67,6 +60,7 @@
 
 <section class="screen">
   <h1>Settings</h1>
+  {#if ORDERING}
   <div class="panel stack">
     <h2>Your Nostr account</h2>
     {#if app.userPubkey}
@@ -106,12 +100,7 @@
     {/if}
   </div>
 
-  <div class="panel stack">
-    <h2>Sending</h2>
-    <p>Mode: <strong class:live={app.mode === 'live'} class="mode-label">{app.mode === 'live' ? 'LIVE' : 'DRY RUN'}</strong></p>
-    <p class="muted small">DRY RUN builds orders and notes and shows them, but signs and sends nothing and creates no invoices.</p>
-    <div class="row"><button class="btn" class:danger={app.mode !== 'live'} data-focusable onclick={toggleLive}>{app.mode === 'live' ? 'Back to DRY RUN' : 'Switch to LIVE…'}</button></div>
-  </div>
+  {/if}
 
   <div class="panel stack">
     <h2>Prices</h2>
@@ -124,7 +113,7 @@
     <div class="stack">
       <h2>About Sofa Market</h2>
       <p>Shops from Plebeian, Conduit and more, on your TV. An independent app: it reads the open listings those marketplaces publish on Nostr, and isn’t affiliated with them.</p>
-      <p class="muted small">Version {__APP_VERSION__} · MIT licence</p>
+      <p class="muted small">For browsing: to buy something, open it on your phone. The TV never orders or pays. Version {__APP_VERSION__} · MIT licence</p>
     </div>
     <div class="credit">
       <span class="muted small">by</span>
@@ -135,9 +124,9 @@
   <div class="panel stack">
     <h2>Relays</h2>
     <p class="small muted">Listings: {app.config.readRelays.join(', ')}</p>
-    <p class="small muted">Orders (Gamma / Plebeian): {app.config.gammaOrderRelays.join(', ')}</p>
+    {#if ORDERING}<p class="small muted">Orders (Gamma / Plebeian): {app.config.gammaOrderRelays.join(', ')}</p>
     <p class="small muted">Orders (Conduit fallback): {app.config.conduitOrderRelays.join(', ')}</p>
-    <p class="small muted">Signer: {app.config.signerRelays.join(', ')}</p>
+    <p class="small muted">Signer: {app.config.signerRelays.join(', ')}</p>{/if}
   </div>
 </section>
 

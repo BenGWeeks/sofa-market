@@ -3,7 +3,7 @@
  *
  * Lime means "you are here": the focused thing, and the logo. Nothing else is lime, not even an
  * unfocused main button, so there is only ever one bright spot to find from the sofa. Surfaces
- * are told apart by shade, not by borders or glows. DRY RUN and warnings are amber.
+ * are told apart by shade, not by borders or glows. Warnings are amber.
  *
  * Sized for a TV across the room: 1rem = 1% of the screen width (so it scales from 1080p to
  * 4K), and nothing smaller than --text-min.

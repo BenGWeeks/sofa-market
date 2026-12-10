@@ -3,6 +3,7 @@
   import { app, shortKey } from '../lib/app.svelte';
   import { inStock, type MerchantProfile, type Product, type ShippingOption } from '../lib/market/model';
   import { formatListed } from '../lib/market/price';
+  import { ORDERING } from '../lib/ordering';
   import FavouriteButton from '../components/FavouriteButton.svelte';
   import Loading from '../components/Loading.svelte';
 
@@ -79,9 +80,12 @@
         {#if app.priceSub(product)}<p class="muted">{app.priceSub(product)}</p>{/if}
       </div>
       <div class="row">
-        <button class="btn primary" data-focusable data-autofocus disabled={!available} onclick={() => add(true)}>Buy now</button>
-        <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
-        <button class="btn" data-focusable onclick={share}>Share</button>
+        <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={() => app.openOnPhone(product!)}>{available ? 'Buy on your phone' : 'See it on your phone'}</button>
+        {#if ORDERING}
+          <button class="btn" data-focusable disabled={!available} onclick={() => add(true)}>Buy now</button>
+          <button class="btn" data-focusable disabled={!available} onclick={() => add(false)}>Add to cart</button>
+          <button class="btn" data-focusable onclick={share}>Share</button>
+        {/if}
         <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}>{profile?.name || shortKey(product.pubkey)} →</button>
         <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name} picture={profile?.picture} />
       </div>

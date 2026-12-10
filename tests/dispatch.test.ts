@@ -18,7 +18,7 @@ const draft = (market: 'gamma' | 'conduit') => {
 
 describe('Dispatcher in DRY RUN (the default)', () => {
   it('starts in dry run and never touches the signer or a relay', async () => {
-    const d = new Dispatcher();
+    const d = new Dispatcher(true);
     expect(d.mode).toBe('dry-run');
     const signer = fakeSigner();
     const publish = vi.fn();
@@ -29,7 +29,7 @@ describe('Dispatcher in DRY RUN (the default)', () => {
   });
 
   it('redacts delivery details in what it shows', async () => {
-    const out = await new Dispatcher().send(gammaAdapter.orderEvents(draft('gamma'), ''), { signer: null, buyer: buyer.pubkey, publish: vi.fn(), relaysFor: () => [] });
+    const out = await new Dispatcher(true).send(gammaAdapter.orderEvents(draft('gamma'), ''), { signer: null, buyer: buyer.pubkey, publish: vi.fn(), relaysFor: () => [] });
     const shown = JSON.stringify(out.map((o) => o.preview));
     expect(shown).not.toContain('1 Test Street');
     expect(shown).not.toContain('buyer@example.com');
@@ -39,7 +39,7 @@ describe('Dispatcher in DRY RUN (the default)', () => {
   });
 
   it('only goes live on an explicit true', () => {
-    const d = new Dispatcher();
+    const d = new Dispatcher(true);
     expect(d.goLive(false)).toBe(false);
     expect(d.goLive('yes' as unknown as boolean)).toBe(false);
     expect(d.goLive(true)).toBe(true);
@@ -50,7 +50,7 @@ describe('Dispatcher in DRY RUN (the default)', () => {
 
 describe('Dispatcher in LIVE (with fakes only)', () => {
   it('refuses to publish personal data publicly, before anything is signed', async () => {
-    const d = new Dispatcher();
+    const d = new Dispatcher(true);
     d.goLive(true);
     const signer = fakeSigner();
     const bad = { label: 'oops', audience: 'public' as const, template: { kind: 16, created_at: 1, content: '', tags: [['address', 'x']] }, personal: false };
@@ -59,7 +59,7 @@ describe('Dispatcher in LIVE (with fakes only)', () => {
   });
 
   it('gift-wraps the delivery details so only the merchant can read them', async () => {
-    const d = new Dispatcher();
+    const d = new Dispatcher(true);
     d.goLive(true);
     const published: NostrEvent[] = [];
     const publish = async (_r: string[], ev: NostrEvent) => { published.push(ev); return { ok: 1, failed: 0 }; };
@@ -83,7 +83,7 @@ describe('Dispatcher in LIVE (with fakes only)', () => {
   });
 
   it('stops at the first failure (no public order if the private details failed)', async () => {
-    const d = new Dispatcher();
+    const d = new Dispatcher(true);
     d.goLive(true);
     const publish = vi.fn(async () => ({ ok: 0, failed: 2 }));
     const out = await d.send(gammaAdapter.orderEvents(draft('gamma'), ''), { signer: buyer, buyer: buyer.pubkey, publish, relaysFor: () => ['wss://r.invalid'] });
@@ -92,7 +92,7 @@ describe('Dispatcher in LIVE (with fakes only)', () => {
   });
 
   it('needs a signer', async () => {
-    const d = new Dispatcher();
+    const d = new Dispatcher(true);
     d.goLive(true);
     const out = await d.send(conduitAdapter.orderEvents(draft('conduit'), ''), { signer: null, buyer: buyer.pubkey, publish: vi.fn(), relaysFor: () => ['wss://r.invalid'] });
     expect(out[0]!.error).toMatch(/Sign in/);

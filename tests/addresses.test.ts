@@ -184,7 +184,7 @@ describe('checkout with a saved address', () => {
     const history = new OrderHistory();
     const draft = buildDraft({ orderId: 'o2', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, delivery: r.delivery, now: 1 });
     const deps: CheckoutDeps = {
-      dispatcher: new Dispatcher(), ctx: { signer: me, buyer: me.pubkey, publish: vi.fn(), relaysFor: () => [] }, history,
+      dispatcher: new Dispatcher(true), ctx: { signer: me, buyer: me.pubkey, publish: vi.fn(), relaysFor: () => [] }, history,
       freshLud16: async () => '', requestInvoice: vi.fn(), checkSettled: vi.fn(),
     };
     const placed = await placeOrder(draft, deps); // DRY RUN, as always at start
@@ -195,6 +195,6 @@ describe('checkout with a saved address', () => {
     expect(() => history.add({ ...history.records[0]!, address: r.delivery } as never)).toThrow(/must not store address/);
     expect(() => history.add({ ...history.records[0]!, delivery: r.delivery } as never)).toThrow(/must not store delivery/);
     // And the Dispatcher still refuses public events carrying personal tags.
-    await expect(new Dispatcher().send([{ label: 'x', audience: 'public', personal: false, template: { kind: 16, tags: [['address', r.delivery.street]], content: '', created_at: 1 } }], deps.ctx)).rejects.toThrow(SafetyError);
+    await expect(new Dispatcher(true).send([{ label: 'x', audience: 'public', personal: false, template: { kind: 16, tags: [['address', r.delivery.street]], content: '', created_at: 1 } }], deps.ctx)).rejects.toThrow(SafetyError);
   });
 });

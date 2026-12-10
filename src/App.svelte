@@ -2,11 +2,13 @@
   import { onMount, tick } from 'svelte';
   import { app, shortKey } from './lib/app.svelte';
   import type { Tab } from './lib/nav/router.svelte';
+  import { ORDERING } from './lib/ordering';
   import { bringBack, focusEl, focusables, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
   import ListeningDialog from './components/ListeningDialog.svelte';
   import PairDialog from './components/PairDialog.svelte';
+  import PhoneDialog from './components/PhoneDialog.svelte';
   import PreviewDialog from './components/PreviewDialog.svelte';
   import Toasts from './components/Toasts.svelte';
   import Home from './screens/Home.svelte';
@@ -29,8 +31,7 @@
     { name: 'shops', label: 'Shops' },
     { name: 'categories', label: 'Categories' },
     { name: 'search', label: 'Search' },
-    { name: 'cart', label: 'Cart' },
-    { name: 'orders', label: 'Orders' },
+    ...(ORDERING ? [{ name: 'cart', label: 'Cart' }, { name: 'orders', label: 'Orders' }] as const : []),
     { name: 'settings', label: 'Settings' },
   ];
 
@@ -126,8 +127,7 @@
       </button>
     {/each}
     <div class="status">
-      <span class="mode-label" class:live={app.mode === 'live'}>{app.mode === 'live' ? 'LIVE' : 'DRY RUN'}</span>
-      <span class="small muted">{app.userPubkey ? `Signed in ${shortKey(app.userPubkey)}` : 'Browsing (not signed in)'}</span>
+      {#if ORDERING && app.userPubkey}<span class="small muted">Signed in {shortKey(app.userPubkey)}</span>{/if}
       <span class="by"><img src={robotUrl} alt="" />by KnowAll AI</span>
     </div>
   </nav>
@@ -141,10 +141,10 @@
       {:else if screen.name === 'category'}<Category tag={screen.tag} />
       {:else if screen.name === 'search'}<Search initial={screen.query ?? ''} />
       {:else if screen.name === 'product'}<ProductPage address={screen.address} />
-      {:else if screen.name === 'cart'}<CartScreen />
-      {:else if screen.name === 'checkout'}<Checkout merchant={screen.merchant} />
-      {:else if screen.name === 'orders'}<Orders />
-      {:else if screen.name === 'order'}<OrderPage orderId={screen.orderId} />
+      {:else if ORDERING && screen.name === 'cart'}<CartScreen />
+      {:else if ORDERING && screen.name === 'checkout'}<Checkout merchant={screen.merchant} />
+      {:else if ORDERING && screen.name === 'orders'}<Orders />
+      {:else if ORDERING && screen.name === 'order'}<OrderPage orderId={screen.orderId} />
       {:else if screen.name === 'settings'}<Settings />
       {/if}
     {/key}
@@ -155,9 +155,10 @@
   {#key top}
     {#if top.kind === 'keyboard'}<KeyboardDialog dialog={top} />
     {:else if top.kind === 'confirm'}<ConfirmDialog dialog={top} />
-    {:else if top.kind === 'pair'}<PairDialog />
+    {:else if ORDERING && top.kind === 'pair'}<PairDialog />
+    {:else if top.kind === 'phone'}<PhoneDialog dialog={top} />
     {:else if top.kind === 'listening'}<ListeningDialog dialog={top} />
-    {:else if top.kind === 'preview'}<PreviewDialog dialog={top} />
+    {:else if ORDERING && top.kind === 'preview'}<PreviewDialog dialog={top} />
     {/if}
   {/key}
 {/if}

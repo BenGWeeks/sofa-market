@@ -14,7 +14,7 @@ const draft = (market: 'gamma' | 'conduit' = 'gamma') => {
 };
 
 function deps(live: boolean) {
-  const dispatcher = new Dispatcher();
+  const dispatcher = new Dispatcher(true);
   if (live) dispatcher.goLive(true);
   const publish = vi.fn(async () => ({ ok: 1, failed: 0 }));
   const d: CheckoutDeps = {

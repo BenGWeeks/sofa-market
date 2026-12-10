@@ -1,11 +1,12 @@
 /**
  * The only place that talks to real relays. Reads are short REQ subscriptions that close at
- * EOSE or after a timeout; publishing is only reachable from the order/share dispatcher in
- * LIVE mode. Tests inject fakes and never import the pool.
+ * EOSE or after a timeout. Publishing is refused unless this build can order (../ordering), and
+ * even then is only reachable from the order/share dispatcher. Tests inject fakes and never import the pool.
  */
 import type { Filter } from 'nostr-tools/filter';
 import type { NostrEvent, VerifiedEvent } from 'nostr-tools/core';
 import { SimplePool } from 'nostr-tools/pool';
+import { ORDERING, OrderingOffError } from '../ordering';
 
 export type Query = (relays: string[], filter: Filter, maxWaitMs?: number) => Promise<NostrEvent[]>;
 export type Publish = (relays: string[], event: VerifiedEvent | NostrEvent) => Promise<{ ok: number; failed: number }>;
@@ -19,6 +20,7 @@ export const queryRelays: Query = async (relays, filter, maxWaitMs = 4000) => {
 };
 
 export const publishToRelays: Publish = async (relays, event) => {
+  if (!ORDERING) throw new OrderingOffError();
   const results = await Promise.allSettled(getPool().publish(relays, event));
   const ok = results.filter((r) => r.status === 'fulfilled').length;
   return { ok, failed: results.length - ok };

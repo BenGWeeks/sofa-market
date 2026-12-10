@@ -3,6 +3,8 @@
  * events are built and shown, but nothing is signed (so the phone is never prompted), nothing
  * is encrypted, and nothing reaches a relay. Going LIVE needs an explicit, confirmed action.
  *
+ * Unless this is a build with ordering switched on (../ordering), it refuses to do anything at all.
+ *
  * Hard rules, enforced here whatever the caller asks:
  *  - an event marked `personal`, or carrying name/address/email/phone tags, is NEVER published
  *    as a public event: it can only leave inside a gift wrap to its recipient;
@@ -12,6 +14,7 @@ import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { createRumor, giftWrap, type WrapDeps } from '../nostr/giftwrap';
 import type { Publish } from '../nostr/relays';
 import type { RemoteSigner } from '../nostr/signer';
+import { ORDERING, OrderingOffError } from '../ordering';
 import type { PlannedEvent } from './adapters/types';
 
 export type Mode = 'dry-run' | 'live';
@@ -68,9 +71,11 @@ export interface SendContext {
 export class Dispatcher {
   mode: Mode = 'dry-run';
 
+  constructor(private readonly ordering: boolean = ORDERING) {}
+
   /** Switch to LIVE. `confirmed` must come from the user answering a confirmation dialog. */
   goLive(confirmed: boolean): boolean {
-    if (confirmed === true) this.mode = 'live';
+    if (this.ordering && confirmed === true) this.mode = 'live';
     return this.mode === 'live';
   }
 
@@ -83,6 +88,7 @@ export class Dispatcher {
    * a public order if the encrypted delivery details could not be delivered).
    */
   async send(planned: PlannedEvent[], ctx: SendContext): Promise<SentEvent[]> {
+    if (!this.ordering) throw new OrderingOffError();
     planned.forEach(assertPublicSafe);
     const out: SentEvent[] = [];
     for (const p of planned) {

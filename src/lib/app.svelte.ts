@@ -18,6 +18,8 @@ import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, t
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
 import { Router } from './nav/router.svelte';
+import { ORDERING } from './ordering';
+import { phoneLink } from './market/phone';
 import { publishToRelays, queryRelays, relaysFromList } from './nostr/relays';
 import { isSavedSession, resumeSession, type RemoteSigner, type SavedSession } from './nostr/signer';
 import { checkSettled, requestInvoice } from './pay/lnurl';
@@ -63,6 +65,8 @@ class AppState {
   #toastId = 0;
 
   constructor() {
+    // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
+    if (!ORDERING) return;
     try {
       const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
       if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false);
@@ -181,6 +185,11 @@ class AppState {
       requestInvoice: (a, s, c) => requestInvoice(a, s, c, f),
       checkSettled: (u) => checkSettled(u, f),
     };
+  }
+
+  /** "Buy on your phone": a QR code for the listing. Nothing is signed or sent. */
+  openOnPhone(p: Product): void {
+    this.router.openDialog({ kind: 'phone', product: p.title, ...phoneLink(p, this.config.readRelays) });
   }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */

@@ -6,14 +6,12 @@ A KnowAll AI app. A 10-foot client for Bitcoin shops on Nostr, for a living-room
 OK, Back). It runs alongside Sofa Launcher as a
 web app on `http://127.0.0.1:8742`.
 
-It reads the open listing data that **Plebeian Market** and **Conduit Market** shops publish,
-so you can browse both in one place, and it sends orders in whichever format the shop's own
-marketplace understands. It is an independent app with its own name and design. It is not
-affiliated with either marketplace.
+It reads the open listing data that **Plebeian Market**, **Conduit Market** and other Nostr shops
+publish, so you can browse them in one place. It is an independent app with its own name and
+design. It is not affiliated with any marketplace.
 
-> **It starts in DRY RUN, every time.** Orders and notes are built and shown, but nothing is
-> signed, encrypted or sent, and no invoice is created. LIVE needs a confirmation (Cancel is
-> the default) and switches off again when the app restarts. Every live order asks once more.
+> **It is for browsing. To buy something, you open it on your phone.** The TV never orders, signs,
+> publishes or pays for anything.
 
 ## What it does (v1)
 
@@ -21,89 +19,15 @@ affiliated with either marketplace.
   shops and their products, categories, and search with an on-screen keyboard. `?q=` deep
   links run a search on open. Big images, prices in sats with a fiat equivalent, and a
   product page with an image gallery.
-- **Cart per shop.** Each shop is a separate order and payment, as the protocol needs.
-- **Checkout.** Pick a shipping option and enter delivery details with the on-screen keyboard.
-  The details live only in the checkout screen's memory. They are wiped when the screen
-  closes, and leave the TV only inside a NIP-44 encrypted gift wrap addressed to the shop.
-  They are never stored in readable form (see "Saved addresses" below).
-- **Saved addresses, locked to your Nostr key.** At checkout you can choose "Save this address
-  on this TV". Next time, "Use a saved address" fills the form after a tap on your phone.
-  Manage them under Settings → Saved addresses.
-- **Sign in only with a NIP-46 remote signer.** Scan a `nostrconnect://` QR code with a signer
-  on your phone (for example Amber), or enter a `bunker://` link. An `nsec`, `ncryptsec` or raw
-  hex key is refused. Browsing works without signing in.
-- **Pay from your phone.** The shop's Lightning invoice is shown as a big QR code to scan with
-  your phone wallet. The TV holds no wallet and never pays anything itself. Payment is detected
-  through the shop's LNURL `verify` URL (LUD-21) where offered, and then the payment proof is
-  sent in the shop's format.
-- **Order status.** "Check for updates" reads the shop's replies: public events for Plebeian
-  shops, and gift wraps that your phone decrypts for Conduit shops.
-- **Buy again.** From Orders or an order's page, put the same items back in that shop's cart
-  and open the cart. Each item is read fresh from the shop's latest listing, so it has today's
-  price. Anything that's gone, out of stock, short or now at a different price is listed first.
-  It only fills the cart: you still check out and confirm as usual.
+- **Buy on your phone.** Every product has a QR code that opens that listing on its own
+  marketplace's website (Plebeian Market, Conduit Market or Shopstr), where you can buy it. If a
+  listing doesn't show where it came from, the code is a standard `nostr:naddr…` link instead,
+  which needs a phone app that shows Nostr listings, such as Amethyst. The site addresses were
+  checked against the live sites (`src/lib/market/phone.ts`).
 - **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
   runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
-- **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
-
-## How the two marketplaces differ
-
-The listing format is shared, so one catalogue reads both. The order format is not, so there
-is one adapter per dialect (`src/lib/market/adapters/`).
-
-| | Plebeian Market (Gamma spec) | Conduit Market |
-|---|---|---|
-| Products 30402, shipping 30406, profile kind 0 | Gamma spec | Gamma spec, plus a few extra tags of its own |
-| Order message | kind 16, `type` `"1"`, data in tags | kind 16, `type` `"order"`, data as JSON content |
-| Is the order public? | Yes. The order and payment request are public signed events with no personal data. Delivery details go in a separate gift wrap. | No. Every message is a NIP-17 gift wrap. |
-| Delivery address | One `address` tag, 5 lines, inside the gift wrap | `shippingAddress` in the JSON content, inside the gift wrap |
-| Payment | Buyer gets an invoice from the shop's `lud16` | The same (pay now), or the shop sends a `payment_request` |
-| Proof of payment | Public kind 17 receipt | Gift-wrapped kind 16 `payment_proof` |
-| Status values | pending / confirmed / processing / completed / cancelled | adds invoiced / paid / accepted / shipped / delivered / … |
-
-Which dialect a shop gets is decided by the NIP-89 `client` tag on its listings: Conduit's
-listings say "Conduit …". Everything else gets the Gamma dialect.
-
-**Privacy note for Plebeian-format orders:** to work with Plebeian's merchant tools, the order
-summary (items, amount, your pubkey) is public, exactly as Plebeian Market publishes it. Your
-name, address, email and phone are never in public events. `Dispatcher` refuses to publish
-any event carrying them.
-
-## Saved addresses: locked, on this TV
-
-Typing an address with a remote is slow, so you can save it. This is how it stays private:
-
-- **Locked to your Nostr key.** When you save an address, the TV sends it to your phone's
-  signer (for example Amber), which encrypts it with NIP-44 *to your own key*. Only that key
-  can open it again. The TV never has your key, so it can't open the address by itself: each
-  time you use it, your phone decrypts it (one tap).
-- **Only the locked copy is stored.** The browser storage holds ciphertext and a random id,
-  under your public key. The nickname ("Home", "Work") is inside the ciphertext too, so the
-  list shows "Saved address 1, 2…" until you unlock it. The exact format is:
-  ```
-  localStorage["sofa-market:addresses:<your pubkey in hex>"] =
-    {"v":1,"entries":[{"id":"<random uuid>","ct":"<NIP-44 v2 ciphertext, base64>"}]}
-  ```
-  If a signer hands back anything that isn't a NIP-44 payload, nothing is stored.
-- **Only on this TV.** Saved addresses are never sent to a shop or published to a relay, and
-  never appear in URLs or logs. (Saving and unlocking are requests to your own phone over the
-  NIP-46 signer channel, which is itself encrypted between the TV and your phone, the same
-  channel that signs your orders.) They don't sync to other devices, and another TV has its own list.
-- **Per account.** Someone signed in with a different Nostr key sees none of yours, and their
-  phone couldn't open them anyway.
-- **If you lose your Nostr key, the saved addresses are lost too.** Nobody can recover them,
-  not even from this TV. Just type the address again.
-- **Opened addresses aren't kept.** An unlocked address lives only in the checkout (or
-  Settings) screen's memory and is wiped when you leave it, like a typed one.
-- **Saving is your choice, every time.** "Save this address on this TV" is off by default.
-  Turning it on asks you to confirm before your phone encrypts anything. Saving works in DRY
-  RUN too, because it sends nothing to a shop or relay.
-- **If your phone says no** (or doesn't answer within two minutes), nothing breaks: you type
-  the address as before.
-- **Delete** one, or all of them, under Settings → Saved addresses.
-
 ## Favourite shops: only on this TV
 
 Favourites are kept in this TV's browser storage (`sofa-market:favourite-shops`) and nowhere
@@ -137,8 +61,8 @@ Sofa Market is a KnowAll AI app, in KnowAll's colours: charcoal surfaces (`#0f12
 type, bundled from `@fontsource/mulish` (no font CDN). **Lime means "you are here":** it is used
 only for the focused item and the logo. A focused card has one 4px outline on its edge; a focused
 button, menu item or key is solid lime. There are no glows, rings or hairline borders, and surfaces
-are told apart by shade. The tokens and both focus rules are in `src/app.css`. DRY RUN is a plain
-amber label. The app has its own mark (a market-stall
+are told apart by shade. The tokens and both focus rules are in `src/app.css`. Warnings are
+amber. The app has its own mark (a market-stall
 awning over a sofa). KnowAll appears only as the "by" credit, in the menu and in Settings.
 
 - `assets/brand/logo.svg`: the app logo, also the favicon. `logo-512.png` is the same at 512 px.
@@ -202,6 +126,104 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
 
 ## Safety
 
+- **Ordering is switched off.** The code that sends events refuses to run (`Dispatcher` and
+  `publishToRelays` both check), no phone signer is connected, and the cart, checkout, orders and
+  account screens aren't in the built app. `tests/ordering.test.ts` covers this.
+- **No keys and no wallet on the TV.**
+- **Relay reads are short subscriptions** that close when the relays have answered or on timeout.
+
+## Ordering is switched off
+
+An independent review found that a live order could be published and then be impossible to pay, or
+be paid without the shop being able to match it. So ordering is locked until that is fixed and
+tested with real shops. There is no setting for it. A developer with test shops and a wallet of
+their own can build it in with `SOFA_MARKET_ORDERING=developer-testing-only npm run build`. Even
+then it only practises: nothing in the interface switches real sending on yet.
+
+The rest of this section describes that code.
+
+- **Cart per shop.** Each shop is a separate order and payment, as the protocol needs.
+- **Checkout.** Pick a shipping option and enter delivery details with the on-screen keyboard.
+  The details live only in the checkout screen's memory. They are wiped when the screen
+  closes, and leave the TV only inside a NIP-44 encrypted gift wrap addressed to the shop.
+  They are never stored in readable form (see "Saved addresses" below).
+- **Saved addresses, locked to your Nostr key.** At checkout you can choose "Save this address
+  on this TV". Next time, "Use a saved address" fills the form after a tap on your phone.
+  Manage them under Settings → Saved addresses.
+- **Sign in only with a NIP-46 remote signer.** Scan a `nostrconnect://` QR code with a signer
+  on your phone (for example Amber), or enter a `bunker://` link. An `nsec`, `ncryptsec` or raw
+  hex key is refused. Browsing works without signing in.
+- **Pay from your phone.** The shop's Lightning invoice is shown as a big QR code to scan with
+  your phone wallet. The TV holds no wallet and never pays anything itself. Payment is detected
+  through the shop's LNURL `verify` URL (LUD-21) where offered, and then the payment proof is
+  sent in the shop's format.
+- **Order status.** "Check for updates" reads the shop's replies: public events for Plebeian
+  shops, and gift wraps that your phone decrypts for Conduit shops.
+- **Buy again.** From Orders or an order's page, put the same items back in that shop's cart
+  and open the cart. Each item is read fresh from the shop's latest listing, so it has today's
+  price. Anything that's gone, out of stock, short or now at a different price is listed first.
+  It only fills the cart: you still check out and confirm as usual.
+- **Share** a product as a public kind 1 note, only when you press Share (dry run applies).
+
+
+### How the two marketplaces differ
+
+The listing format is shared, so one catalogue reads both. The order format is not, so there
+is one adapter per dialect (`src/lib/market/adapters/`).
+
+| | Plebeian Market (Gamma spec) | Conduit Market |
+|---|---|---|
+| Products 30402, shipping 30406, profile kind 0 | Gamma spec | Gamma spec, plus a few extra tags of its own |
+| Order message | kind 16, `type` `"1"`, data in tags | kind 16, `type` `"order"`, data as JSON content |
+| Is the order public? | Yes. The order and payment request are public signed events with no personal data. Delivery details go in a separate gift wrap. | No. Every message is a NIP-17 gift wrap. |
+| Delivery address | One `address` tag, 5 lines, inside the gift wrap | `shippingAddress` in the JSON content, inside the gift wrap |
+| Payment | Buyer gets an invoice from the shop's `lud16` | The same (pay now), or the shop sends a `payment_request` |
+| Proof of payment | Public kind 17 receipt | Gift-wrapped kind 16 `payment_proof` |
+| Status values | pending / confirmed / processing / completed / cancelled | adds invoiced / paid / accepted / shipped / delivered / … |
+
+Which dialect a shop gets is decided by the NIP-89 `client` tag on its listings: Conduit's
+listings say "Conduit …". Everything else gets the Gamma dialect.
+
+**Privacy note for Plebeian-format orders:** to work with Plebeian's merchant tools, the order
+summary (items, amount, your pubkey) is public, exactly as Plebeian Market publishes it. Your
+name, address, email and phone are never in public events. `Dispatcher` refuses to publish
+any event carrying them.
+
+### Saved addresses: locked, on this TV
+
+Typing an address with a remote is slow, so you can save it. This is how it stays private:
+
+- **Locked to your Nostr key.** When you save an address, the TV sends it to your phone's
+  signer (for example Amber), which encrypts it with NIP-44 *to your own key*. Only that key
+  can open it again. The TV never has your key, so it can't open the address by itself: each
+  time you use it, your phone decrypts it (one tap).
+- **Only the locked copy is stored.** The browser storage holds ciphertext and a random id,
+  under your public key. The nickname ("Home", "Work") is inside the ciphertext too, so the
+  list shows "Saved address 1, 2…" until you unlock it. The exact format is:
+  ```
+  localStorage["sofa-market:addresses:<your pubkey in hex>"] =
+    {"v":1,"entries":[{"id":"<random uuid>","ct":"<NIP-44 v2 ciphertext, base64>"}]}
+  ```
+  If a signer hands back anything that isn't a NIP-44 payload, nothing is stored.
+- **Only on this TV.** Saved addresses are never sent to a shop or published to a relay, and
+  never appear in URLs or logs. (Saving and unlocking are requests to your own phone over the
+  NIP-46 signer channel, which is itself encrypted between the TV and your phone, the same
+  channel that signs your orders.) They don't sync to other devices, and another TV has its own list.
+- **Per account.** Someone signed in with a different Nostr key sees none of yours, and their
+  phone couldn't open them anyway.
+- **If you lose your Nostr key, the saved addresses are lost too.** Nobody can recover them,
+  not even from this TV. Just type the address again.
+- **Opened addresses aren't kept.** An unlocked address lives only in the checkout (or
+  Settings) screen's memory and is wiped when you leave it, like a typed one.
+- **Saving is your choice, every time.** "Save this address on this TV" is off by default.
+  Turning it on asks you to confirm before your phone encrypts anything. Saving works in DRY
+  RUN too, because it sends nothing to a shop or relay.
+- **If your phone says no** (or doesn't answer within two minutes), nothing breaks: you type
+  the address as before.
+- **Delete** one, or all of them, under Settings → Saved addresses.
+
+### Rules the ordering code keeps
+
 - **DRY RUN by default, on every start.** Going LIVE takes a confirmation dialog with Cancel
   focused. Each live order asks again, with Cancel focused.
 - **No keys on the TV.** Signing, seal encryption and decryption all happen on your phone
@@ -213,7 +235,6 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
 - **Delivery details** are never logged or put in public events, and never stored in readable
   form: a saved address is kept only as ciphertext locked to your own Nostr key. The order
   history refuses any record carrying an address. Previews show them redacted.
-- **Relay reads are short subscriptions** that close at EOSE or on timeout.
 
 ## Status: what's done, and the gaps
 
