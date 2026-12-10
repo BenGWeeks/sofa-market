@@ -34,6 +34,15 @@
         <button class="all" data-focusable data-key="all-{row.id}" onclick={seeAll}><span>See all</span><span class="small muted">{row.shop ? 'Visit the shop' : row.label}</span></button>
       {/if}
     </div>
+  {:else if row.personal}
+    <!-- Kept, empty, at the same height as when it has cards: so nothing else on Home depends on what was looked at. -->
+    <div class="strip still quiet">
+      {#each [0, 1, 2, 3, 4] as i (i)}
+        {#if row.id === 'suggested'}<div class="cell"><div class="ghost"><div class="art"></div><div class="meta"></div></div><p class="why small">&nbsp;</p><div class="btn ghost-btn">&nbsp;</div></div>
+        {:else}<div class="ghost"><div class="art"></div><div class="meta"></div></div>{/if}
+      {/each}
+      <div class="over"><p class="muted">{row.id === 'suggested' ? (app.looks.on ? 'Suggestions will appear here once you’ve looked at a few things.' : 'Suggestions are off. You can turn them on in Settings.') : app.looks.on ? 'Things you look at will appear here.' : 'Suggestions are off, so what you look at isn’t kept.'}</p></div>
+    </div>
   {:else}
     <!-- The same height as a row of cards, so what is below never moves. -->
     <div class="strip still" class:quiet={!waiting}>
@@ -67,6 +76,6 @@
   .ghost { border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; }
   .ghost .art { aspect-ratio: 3 / 2; background: var(--surface-2); }
   .ghost .meta { height: 11.6rem; }
-  .quiet .ghost { visibility: hidden; }
+  .quiet .ghost, .quiet .ghost-btn { visibility: hidden; }
   .over { position: absolute; inset: 1rem; display: grid; justify-items: start; align-content: center; gap: 1.4rem; font-size: 1.7rem; }
 </style>

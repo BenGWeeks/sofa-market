@@ -64,14 +64,17 @@ for each kind of thing that has at least five to show. "See all" at a row's end 
 - **What Home asks for says nothing about you**, except which shops you saved. It reads the same
   listings, in an order drawn anew each visit, with the delivery options and shop names of all of them,
   and checks everything it kept from last time, shown or not. What you looked at, what is on screen and
-  how far down you went change none of it. The other rows are laid out first, as for somebody with no
-  history; the rows about you then go below them, and take nothing from them.
+  how far down you went change none of it. The other rows are laid out as for somebody with no history,
+  and take nothing from the rows about you. Those two, "Recently viewed" and "Suggested for you", are
+  always there, after the first four others, at the same height, empty or not ("Things you look at will
+  appear here."). So every other row, its pictures, and the point where more rows are read sit in the same
+  place whatever you looked at. Drawing a row about you writes nothing and asks nothing of anyone.
 
 ## Suggested for you
 
 Once you have shown interest in three things, Home gets a row of others like them, each saying why
 ("Because you looked at …"), with one or two that are simply different. If fewer than five are really
-alike, there is no row.
+alike, the row stays empty, in its place.
 
 - **What counts:** looking at something for three seconds or more (longer counts for more), opening its
   phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
@@ -131,7 +134,8 @@ The rule (`src/lib/market/places.ts`, with tests in `tests/wording.test.ts`):
 - **Shop in the UK** comes from the country an option is sent from, then the shop's own words about where
   it is (`wording.ts`). "Based in Paris; UK shipping available" is a shop in France, and "UK customers" or
   "Prices for UK" say nothing about where it is. One listing that says where its shop is speaks for the
-  shop's other listings, too.
+  shop's other listings, too. That is learnt from every listing as a relay sends it (up to 200 a shop, those
+  that say nothing going first), never from what is on screen, so a card can't change it.
 - **Asking relays:** every list in every request (shops, listings, addresses) goes without repeats and in
   the order of its keys, cut to size only after that, and reading a cache never changes what it keeps.
   So what you looked at can't change what a relay is asked, or who is in it.
@@ -438,8 +442,8 @@ Small, and not fixed yet:
   been withdrawn (LOW).
 - "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
   day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
-- Search can miss a UK shop when the only listing that says where the shop is has left the screen, and
-  the option that would say so arrives after that, or 50 of the shop's other listings have been looked at
-  since: until that listing is seen again (MEDIUM).
+- Where shops are is learnt from every listing relays send, Search and shop pages included. So, with
+  "Shop in the UK" on, what you searched for or opened earlier in the same session can change which shops'
+  listings Home reads afterwards. Relays already saw those searches and pages (LOW).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.

@@ -162,17 +162,18 @@ describe('rows', () => {
     expect(row('Clothing & Accessories')!.cards.slice(0, had.length)).toEqual(had);
   });
 
-  it('a row that comes after the end goes below the buttons there, and takes no focus', async () => {
+  it('suggestions that come after the end fill their kept place, and take no focus', async () => {
     await start({ [PLEB]: { after: 10, events: [...set('clothing', 14), ...set('food', 14)] } });
     await pass(12_000);
     for (let i = 0; i < 6; i++) { app.visit().more(); await pass(100); }
-    const button = document.querySelector<HTMLElement>('[data-key="more-categories"]')!;
+    const button = document.querySelector<HTMLElement>('[data-key="more-categories"]')!, before = rows().map((r) => r.label);
+    expect(row('Suggested for you')!.cards).toEqual([]);
     button.focus();
     app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: app.visit().pool().slice(0, 6) });
     await pass(300);
     expect(row('Suggested for you')!.cards.length).toBeGreaterThanOrEqual(5);
+    expect(rows().map((r) => r.label)).toEqual(before);
     expect(document.activeElement).toBe(button);
-    expect(button.compareDocumentPosition(row('Suggested for you')!.el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -390,7 +391,8 @@ describe('suggestions', () => {
     return new Response(JSON.stringify({ vectors: items.map((i) => { const v = new Int8Array(384); v[KINDS.findIndex((k) => i.text.startsWith(k))] = 100; v[10 + (parseInt(i.id.slice(0, 4), 16) % 370)] = 45; return Buffer.from(v.buffer).toString('base64'); }) }));
   });
   const look = async (title: string, shop: number, ms: number) => { app.router.push({ name: 'product', address: `30402:${pk(shop)}:${title}` }); await pass(1500); await pass(ms); await goBack(); };
-  const suggested = () => { for (let i = 0; i < 6; i++) app.visit().more(); return row('Suggested for you'); };
+  /** The row, once it has something in it: its place is there all along. */
+  const suggested = () => { for (let i = 0; i < 6; i++) app.visit().more(); const r = row('Suggested for you'); return r?.cards.length ? r : undefined; };
   beforeEach(() => { asked = forgotten = 0; });
 
   it('appear once three things were looked at, with a reason, and can be refused and undone', async () => {
@@ -449,7 +451,7 @@ describe('suggestions', () => {
     const looked = (list: { pubkey: string; id: string; tags: string[][] }[]) => list.map((e, i) => { const title = e.tags[0]![1]!; return { address: `30402:${e.pubkey}:${title}`, id: e.id, title, text: `${title}. a thing`, at: Date.now() - i * 1000, how: 2 }; });
     const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
 
-    async function visit(looks: object[], shelf: string, scrolls: number) {
+    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, filter = 'filter-to' } = {}) {
       // What each relay is asked, in the order it is asked.
       const by: Record<string, string[]> = {}, relay = (name: string, events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events });
       vi.setSystemTime(NOW * 1000 + 2_000_000);
@@ -458,16 +460,18 @@ describe('suggestions', () => {
       localStorage.setItem('sofa-market:last-visit', shelf);
       if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
       server();
-      await start({ [PLEB]: relay(PLEB, events), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
+      await start({ [PLEB]: relay(PLEB, [...events, ...extra]), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
       await pass(2000);
       const scroll = async () => { for (let i = 0; i < 8; i++) { if (i < scrolls) app.visit().more(); await pass(300); } };
       await scroll(); await pass(30_000); await scroll();
       const pictures = [...new Set([...document.querySelectorAll('.content img')].map((i) => i.getAttribute('src')!))].sort();
       const personal = document.querySelectorAll('.shelf[aria-label="Recently viewed"] img, .shelf[aria-label="Suggested for you"] img').length;
-      const seen = { pictures, personal, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
+      // Everything on Home in its order, and the shape of each row, which sets its height: rows, buttons, and the marker that asks for more.
+      const layout = [...document.querySelector('.home')!.children].map((c) => (c.matches('.shelf') ? `${c.getAttribute('aria-label')} ${c.querySelector('.cell') ? 'cells' : 'cards'} ${c.querySelectorAll('.strip > *').length > 0}` : c.className.replace(/\s*svelte-\S+/g, '')));
+      const seen = { pictures, personal, layout, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
       // Then "Delivers to UK" on, which asks for the shops that deliver here, and off again.
-      click('filter-to'); await pass(9000); click('filter-to'); await pass(3000);
-      return { ...seen, by, asked: Object.values(by).flat() };
+      click(filter); await pass(9000); click(filter); await pass(3000);
+      return { ...seen, by, asked: Object.values(by).flat(), after: localStorage.getItem('sofa-market:last-visit')! };
     }
 
     it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
@@ -484,18 +488,53 @@ describe('suggestions', () => {
       const profiles = none.asked.filter((f) => f.includes('"kinds":[0]'));
       expect(profiles.filter((f) => f.includes(pk(9))).length).toBeGreaterThan(1);
       for (const [name, is] of Object.entries({ a, b, c })) for (const r of Object.keys(none.by)) expect({ name, r, extra: is.by[r]!.filter((f) => !none.by[r]!.includes(f)).map((f) => f.slice(0, 300)), same: is.by[r]!.join('\n') === none.by[r]!.join('\n') }).toEqual({ name, r, extra: [], same: true });
+      // Every row in the same place, the same shape, whatever was looked at: the rows about the viewer are there, empty or not.
+      expect(none.layout.filter((l) => /^(Recently viewed|Suggested for you) /.test(l))).toEqual(['Recently viewed cards true', 'Suggested for you cells true']);
+      expect(none.layout.indexOf('Recently viewed cards true')).toBeGreaterThan(3);
+      expect(a.layout).toEqual(none.layout);
+      expect(c.layout).toEqual(none.layout);
+      expect(a.rows.find((r) => r.label === 'Suggested for you')!.cards.length).toBeGreaterThan(0);
       // The same pictures, from the same servers, whatever was looked at: the rows about the viewer have none.
       expect(a.pictures.length).toBeGreaterThan(40);
       expect([a.personal, b.personal]).toEqual([0, 0]);
       expect(a.pictures).toEqual(none.pictures);
       expect(c.pictures).toEqual(none.pictures);
       // What nobody's visit would have read isn't shown, rather than asked for.
-      expect(c.rows.map((r) => r.label)).not.toContain('Recently viewed');
+      expect(c.rows.find((r) => r.label === 'Recently viewed')?.cards).toEqual([]);
       expect([...a.asked, ...b.asked, ...c.asked].filter((f) => /Rare/.test(f))).toEqual([]);
       // Nor does what is kept for the next visit tell one from another.
       expect([a.shelf, b.shelf, c.shelf].map((x) => JSON.parse(x).products)).toEqual([0, 1, 2].map(() => JSON.parse(none.shelf).products));
       const kept = (JSON.parse(a.shelf) as { products: { address: string }[] }).products.map((p) => p.address);
       expect(kept).toEqual([...kept].sort());
+    });
+
+    it('with a shop whose one listing says Bristol, looked at or not, this visit and the next', { timeout: 120_000 }, async () => {
+      // 85 listings from one shop, all with the same option, which doesn't say where they're sent from; only the oldest says where it is.
+      // The shop is the one in the spotlight, whose listings are asked for, unless what was looked at changes that.
+      const { newSeed } = await import('../src/lib/market/visit.svelte'), { shuffled } = await import('../src/lib/market/rows');
+      vi.setSystemTime(NOW * 1000 + 2_000_000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
+      const seed = newSeed(), others = [...new Set(events.map((e) => e.pubkey))];
+      let key = generateSecretKey();
+      while (shuffled([...others, getPublicKey(key)], `${seed}\nspotlight`, (k) => k)[0] !== getPublicKey(key)) key = generateSecretKey();
+      const post = `30406:${getPublicKey(key)}:post`, spotlight = `{"kinds":[30402],"authors":["${getPublicKey(key)}"]`;
+      const bristol = Array.from({ length: 85 }, (_, i) => signed(key, 30402, [['d', `Bristol ${i}`], ['title', `Bristol ${i}`], ['price', '12', 'GBP'], ['t', 'food'], ['image', `https://bristol.example/${i}.jpg`], ['shipping_option', post], ...(i === 84 ? [['location', 'Bristol']] : [])], '', NOW + 7000 - i));
+      const option = signed(key, 30406, [['d', 'post'], ['title', 'Post'], ['price', '5', 'GBP'], ['service', 'standard'], ['country', 'FR']], '', NOW);
+      const opts = { extra: [...bristol, option], filter: 'filter-from' };
+      const { after: shelf } = await visit([], '', 0, opts);
+      expect(app.visit().seed).toBe(seed);
+      const runs = { none: [] as object[], other: looked(from('art')), it: looked([bristol[84]!, ...from('art').slice(1)]) };
+      const seen: Record<string, { by: Record<string, string[]>; next: Record<string, string[]>; viewed?: string[] }> = {};
+      for (const [name, looks] of Object.entries(runs)) {
+        const now = await visit(looks, shelf, 8, opts), next = await visit([], now.after, 0, opts);
+        seen[name] = { by: now.by, next: next.by, viewed: now.rows.find((r) => r.label === 'Recently viewed')?.cards };
+      }
+      // It is on screen, the listing that says Bristol, for the one who looked at it.
+      expect(seen.it!.viewed).toContain('Bristol 84');
+      expect(Object.values(seen.none!.by).flat().some((f) => f.startsWith(spotlight))).toBe(true);
+      for (const name of ['other', 'it']) for (const r of Object.keys(seen.none!.by)) {
+        expect({ name, r, now: seen[name]!.by[r] }).toEqual({ name, r, now: seen.none!.by[r] });
+        expect({ name, r, next: seen[name]!.next[r] }).toEqual({ name, r, next: seen.none!.next[r] });
+      }
     });
   });
 
@@ -517,6 +556,36 @@ describe('suggestions', () => {
     expect([...viewed.el.querySelectorAll('.card .ph')].map((p) => p.textContent!.length)).toEqual([1, 1, 1, 1, 1]);
     const suggested = row('Suggested for you');
     if (suggested) expect(suggested.el.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('drawing the rows about the viewer writes nothing anywhere, and asks nothing of anyone', async () => {
+    server(false);
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    for (const i of [0, 1, 2, 3, 4]) await look(`food ${i}`, i, 4000);
+    await pass(6000);
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: app.visit().pool().slice(0, 6) });
+    for (let i = 0; i < 8; i++) { app.visit().more(); await pass(300); }
+    await pass(30_000);
+    const personal = app.visit().rows.filter((r) => r.personal);
+    expect(personal.map((r) => [r.id, r.cards.length >= 5])).toEqual([['viewed', true], ['suggested', true]]);
+    app.place.set({ to: true, from: true, unsaid: true }); await pass(300);
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { default: ProductRow } = await import('../src/components/ProductRow.svelte');
+    const { Bounded } = await import('../src/lib/bounded');
+    // Drawn off the page: jsdom's own upkeep for what is on it would count as a timer.
+    const host = document.createElement('div');
+    const writes = vi.spyOn(Bounded.prototype, 'set'), stored = vi.spyOn(Storage.prototype, 'setItem'), sent = vi.spyOn(FakeSocket.prototype, 'send'), timers = vi.getTimerCount();
+    // Listings this visit hasn't read, that say where they are, as one remembered from the last visit would be.
+    const drawn = personal.map((r) => mount(ProductRow, { target: host, props: { row: { ...r, cards: r.cards.map((p) => ({ ...p, address: `${p.address} then`, where: 'Bristol' })) } } }));
+    flushSync();
+    expect(host.querySelectorAll('.card').length).toBeGreaterThanOrEqual(10);
+    expect(host.textContent).toMatch(/Delivers to UK|Delivery not stated|Shop/); // the labels were worked out
+    expect({ cache: writes.mock.calls.length, stored: stored.mock.calls.length, sent: sent.mock.calls.length, timers: vi.getTimerCount() - timers }).toEqual({ cache: 0, stored: 0, sent: 0, timers: 0 });
+    drawn.forEach((c) => void unmount(c));
+    writes.mockRestore(); stored.mockRestore(); sent.mockRestore();
   });
 
   it('stop being worked out when Home is left, and carry on from there', async () => {

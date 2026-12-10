@@ -30,6 +30,9 @@ import { MAX_SAVED, pack, unpack, type ShelfStore } from './saved';
 export const VISIT_MS = 30 * 60_000;
 /** Rows at first, and how many more each time the end comes near. */
 export const ROWS_AT_FIRST = 4, ROWS_MORE = 3;
+const LABELS: Record<string, string> = { viewed: 'Recently viewed', suggested: 'Suggested for you' };
+/** A row about the viewer with nothing in it (yet): its place is kept. */
+const empty = (id: string): Spec => ({ id, label: LABELS[id] ?? id, order: 'given', personal: true, fits: () => false, fed: 'yes' });
 /** How long the favourites' row may hold up the ones below it. */
 const FAVOURITES_FIRST_MS = 1200;
 const READS_AT_ONCE = 2;
@@ -134,8 +137,12 @@ export class Visit {
   #reads: Spec[] = [];
   #shelfAsked = false;
   #over = false;
-  /** Rows about this TV's viewer, still to be laid. They take no row's place and nothing from the others. */
-  #personal: Spec[] = [];
+  /**
+   * The two rows about this TV's viewer. They are always there, in the same place, empty or not, so
+   * that nothing else on Home (rows, pictures, how soon more rows come) depends on what was looked at.
+   */
+  #slots: Spec[] = [];
+  #slotted = false;
   #later: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
   #stop: () => void;
@@ -201,19 +208,22 @@ export class Visit {
 
   /** A row worked out elsewhere (suggestions): it goes in the next free place, once it has enough. */
   offer(row: { id: string; label: string; products: readonly Product[] }): void {
-    if (this.#laid.has(row.id) || !row.products.length) return;
+    if (this.has(row.id) || !row.products.length) return;
     const is = new Map(row.products.map((p, i) => [p.address, i]));
-    this.#personal = this.#personal.filter((s) => s.id !== row.id);
-    this.#extra = this.#extra.filter((s) => s.id !== row.id);
     const spec: Spec = { id: row.id, label: row.label, order: 'given', personal: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
-    this.#extra.push(spec);
-    this.#personal.push(spec);
+    this.#extra = [...this.#extra.filter((s) => s.id !== row.id), spec];
+    this.#fill(spec);
     this.#lay();
   }
 
-  /** Take such a row out of what is still to come. One on screen stays until the rows start over. */
-  withdraw(id: string): void { this.#extra = this.#extra.filter((s) => s.id !== id); this.#personal = this.#personal.filter((s) => s.id !== id); }
-  has(id: string): boolean { return this.#laid.has(id); }
+  /** Take such a row out of what is still to come. One with cards on screen stays until the rows start over. */
+  withdraw(id: string): void { this.#extra = this.#extra.filter((s) => s.id !== id); if (!this.has(id)) this.#fill(empty(id)); }
+  /** Is this row on screen with cards? */
+  has(id: string): boolean { return this.rows.some((r) => r.id === id && r.cards.length > 0); }
+  #fill(spec: Spec): void {
+    this.#slots = this.#slots.map((s) => (s.id === spec.id ? spec : s));
+    if (this.#laid.has(spec.id)) this.#laid.set(spec.id, spec);
+  }
 
   /** What a card stands for now: the newest version we have, else what we remembered. */
   saved(address: string): Product | undefined { return this.#saved.get(address); }
@@ -234,7 +244,8 @@ export class Visit {
     this.rows = [{ id: 'just', label: just.label, cards: [], done: false, early: true }];
     const specs = this.#specs();
     this.#queue = specs.filter((s) => !s.personal);
-    this.#personal = [...specs.filter((s) => s.personal), ...this.#extra];
+    this.#slots = ['viewed', 'suggested'].map((id) => specs.find((s) => s.id === id) ?? this.#extra.find((s) => s.id === id) ?? empty(id));
+    this.#slotted = false;
     this.#reads = [...this.#queue];
     this.#favouritesUntil = Date.now() + FAVOURITES_FIRST_MS;
     if (this.#queue.some((s) => s.id === 'favourites')) setTimeout(() => this.#lay(), FAVOURITES_FIRST_MS + 10);
@@ -409,22 +420,27 @@ export class Visit {
   }
 
   #lay(pool: readonly Product[] = this.#good()): void {
-    const rows = this.rows.map((r) => this.#refresh(r, pool)).filter((r) => r.cards.length || r.id === 'just');
-    // The other rows come first, and are the same whatever was looked at; then the rows about the viewer, at the end.
+    const rows = this.rows.map((r) => this.#refresh(r, pool)).filter((r) => r.cards.length || r.id === 'just' || this.#laid.get(r.id)?.personal);
+    // The rows about the viewer go after the first few others, as soon as there are those (or all there will be),
+    // empty or not: so where everything else is, and when, is the same whatever was looked at.
+    const slot = () => {
+      if (this.#slotted || (this.#ordinary(rows) < ROWS_AT_FIRST && !this.#allRead())) return;
+      this.#slotted = true;
+      for (const spec of this.#slots) {
+        this.#laid.set(spec.id, spec);
+        rows.push({ id: spec.id, label: spec.label, cards: this.#mine(spec, [], pool), done: false, early: false, personal: true });
+      }
+    };
+    slot();
     while (this.#ordinary(rows) < this.#wanted) {
       const row = this.#next(this.#ordinary(rows), pool);
       if (!row) break;
       rows.push(row);
+      slot();
     }
-    for (const spec of [...this.#personal]) {
-      const cards = this.#mine(spec, [], pool);
-      if (!cards.length) continue;
-      this.#personal = this.#personal.filter((s) => s !== spec);
-      this.#laid.set(spec.id, spec);
-      rows.push({ id: spec.id, label: spec.label, cards, done: false, early: false, personal: true });
-    }
+    slot();
     for (const [i, r] of rows.entries()) {
-      const spec = this.#laid.get(r.id)!, done = r.cards.length >= ROW_LENGTH || (spec.personal ? this.#allRead() : this.ended && spec.fed === 'yes');
+      const spec = this.#laid.get(r.id)!, done = r.cards.length >= ROW_LENGTH || (!spec.personal && this.ended && spec.fed === 'yes');
       if (done !== r.done && !r.done) rows[i] = { ...r, done };
     }
     if (rows.length !== this.rows.length || rows.some((r, i) => r !== this.rows[i])) this.rows = rows;
