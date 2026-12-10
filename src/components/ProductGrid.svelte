@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { Product } from '../lib/market/model';
   import ProductCard from './ProductCard.svelte';
-  let { products, names = new Map(), columns = 5 }: { products: Product[]; names?: Map<string, string>; columns?: number } = $props();
+  let { products, names = new Map(), columns = 5, autofocus = false }: { products: Product[]; names?: Map<string, string>; columns?: number; autofocus?: boolean } = $props();
 </script>
 
 <div class="grid" style:--cols={columns}>
-  {#each products as p (p.address)}
-    <ProductCard product={p} shopName={names.get(p.pubkey) ?? ''} />
+  {#each products as p, i (p.address)}
+    <ProductCard product={p} shopName={names.size ? (names.get(p.pubkey) ?? '') : undefined} autofocus={autofocus && i === 0} />
   {/each}
 </div>
 
