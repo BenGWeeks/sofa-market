@@ -22,12 +22,15 @@ design. It is not affiliated with any marketplace.
 - **Buy on your phone.** Every product has a QR code that opens that listing on its own
   marketplace's website (Plebeian Market, Conduit Market or Shopstr), where you can buy it. If a
   listing doesn't show where it came from, the code is a standard `nostr:naddr…` link instead,
-  which needs a phone app that shows Nostr listings, such as Amethyst. The site addresses were
+  which needs a phone app that shows Nostr listings, such as Amethyst. The listing is checked again
+  just before the code shows. A few listings have an id that can't be put in a link exactly; their
+  code points to that exact version of the listing (`nostr:nevent…`). The site addresses were
   checked against the live sites (`src/lib/market/phone.ts`).
 - **Fresh, and quick to show.** The first listings show as soon as one relay has sent its own, and
   shops' names are remembered on this TV, so they show at once and refresh quietly. Listings that are
   sold, expired, closed or deleted are marked or left out, and sizes and colours are one card, not
-  many. If the relays don't answer, the app says so and offers "Try again".
+  many. If the relays don't answer, the app says so and offers "Try again". If only a marketplace's
+  own relay is missing, the list says it may be incomplete.
 - **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
@@ -38,10 +41,19 @@ Favourites are kept in this TV's browser storage (`sofa-market:favourite-shops`)
 else. **Nothing is published to Nostr, on purpose:** a follow list there is public, so it would
 show everyone where you shop. That also means they don't follow you to another device.
 
-Each one is a shop's public key on one marketplace, with its last known name and picture link,
-so the row shows at once, and a shop that can't be reached still shows and can be removed. To
-keep names fresh the app asks the relays for those shops' profiles, the same kind of read as
-opening a shop, so a relay's operator can see that this TV asked.
+Each one is a seller's public key, whichever marketplace you saved it from, with its last known
+name and picture link, so the row shows at once, and a shop that can't be reached still shows and
+can be removed. To keep names fresh the app asks the relays for those shops' profiles, the same kind
+of read as opening a shop, so a relay's operator can see that this TV asked.
+
+## Test listings are left out
+
+Developers try out their marketplaces on the same relays that real shops use: in December 2026 about
+half of the shops with live listings were somebody's automated tests. Home, Shops, Categories and
+Search leave those out, by one rule (`src/lib/market/testing.ts`): the listing is marked as a test
+("[TEST] …", "… (test)", a `["test", "true"]` tag), is called nothing but a test ("Test mug",
+"journey widget"), or says it is one. The word alone isn't enough, so a "Bitcoin test kit" still
+shows, and some tests get through. A shop's own page shows everything it has.
 
 ## Shop names
 
@@ -49,6 +61,10 @@ Names and pictures come from each seller's Nostr profile. The app asks the marke
 `purplepag.es`, a public directory of profiles, which has far more of them. The last known ones are
 kept in this TV's browser storage (`sofa-market:shop-faces`, up to 800 shops). A shop that has no name
 shows as "Shop npub1…", from its public key.
+
+A seller chooses their own name and picture, so one shop can look like another. The product page and
+the phone code therefore also show a piece of the seller's public key, which can't be copied, and
+"Saved shop" if that exact key is one of your favourites.
 
 ## Voice search: Sofa listens, not this page
 
@@ -62,6 +78,8 @@ stop listening.
   the page is passed on.
 - Only our own page can ask: loopback only, exact `Host` and `Origin`, and a custom header, one
   request at a time. So another web page open on the TV can't switch on the microphone.
+- Other people with their own account on the same PC aren't kept out: any program on it can reach
+  a loopback address and send the same headers. That is fine for a TV PC with one account.
 - The button shows only when Sofa's socket is there. If the TV is locked, Sofa is busy or it is
   too old to dictate, a short message says so and the keyboard still works.
 
@@ -143,6 +161,10 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
 - **No keys and no wallet on the TV.**
 - **Strangers' addresses.** Pictures are loaded only over https from public names, never from an IP
   address or a home-network name. A Content-Security-Policy lets only the app's own scripts run.
+  **Known limit:** only the name is checked. A public name whose DNS record, or a redirect, points
+  into your home network would still be requested (as a picture, with no cookies or page access).
+- **Limits.** How big a listing can be, how many pictures and details are read from it, how much one
+  relay may send for one question, and how much is kept in memory are all capped.
 - **Relay reads are short subscriptions** that close when the relays have answered or on timeout.
 
 ## Ordering is switched off
