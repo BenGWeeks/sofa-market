@@ -22,6 +22,9 @@ export function focusables(scope: HTMLElement): HTMLElement[] {
   });
 }
 
+/** The `data-key` of what has the focus, or ''. */
+export const focusedKey = (): string => (document.activeElement as HTMLElement | null)?.dataset?.key ?? '';
+
 /** What scrolls around an element: the open dialog, or the page's content. The menu has none. */
 const paneOf = (el: HTMLElement): HTMLElement | null => el.closest<HTMLElement>('[data-focus-scope], [data-focus-home]');
 
@@ -111,14 +114,34 @@ export function bringBack(): boolean {
  * page opens on its first listing or main button, not on the menu. (Something marked
  * data-focus-last, such as a notice above the listings, only if there is nothing else.)
  */
-export function preferred(list: HTMLElement[]): HTMLElement | undefined {
+export function preferred(all: HTMLElement[]): HTMLElement | undefined {
+  const list = all.filter(chosen);
   return list.find((el) => el.hasAttribute('data-autofocus')) ?? list.find((el) => el.closest('[data-focus-home]') && !el.hasAttribute('data-focus-last')) ?? list.find((el) => el.closest('[data-focus-home]')) ?? list[0];
 }
+
+/** Coming back to a page: everything scrolled as it was, and focus on what it was on. */
+export function focusAgain(el: HTMLElement, view: { top: number; strips: Record<string, number> }): void {
+  const pane = paneOf(el);
+  if (pane) {
+    heading.delete(pane);
+    pane.scrollTop = view.top;
+    pane.querySelectorAll<HTMLElement>('[data-strip]').forEach((s) => { s.scrollLeft = view.strips[s.dataset.strip!] ?? 0; });
+  }
+  el.focus({ preventScroll: true });
+  if (pane && outOfSight(el, pane)) focusEl(el, true);
+}
+
+/**
+ * May focus be put here without the viewer moving it there? Not in a row about the viewer
+ * (data-personal): which of those is first depends on what was looked at, and one OK on it would
+ * then ask for different things. The viewer reaches them only by pressing a direction into them.
+ */
+export const chosen = (el: HTMLElement): boolean => !el.closest('[data-personal]');
 
 /** Focus the element with this key, else the preferred one. */
 export function focusInitial(scope = topScope(), key?: string | null): void {
   const list = focusables(scope);
-  const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
+  const byKey = key ? list.find((el) => el.dataset.key === key && chosen(el)) : undefined;
   focusEl(byKey ?? preferred(list));
 }
 
@@ -143,6 +166,15 @@ export function moveFocus(key: string): boolean {
   const pane = paneOf(current);
   if (dir === 'left' || dir === 'right') {
     if (bringBack()) return true;
+    // A row keeps Left and Right to itself: Left from its first card is the menu, Right from its last does nothing.
+    const strip = current.closest<HTMLElement>('[data-strip]');
+    if (strip) {
+      const beside = next(list.filter((el) => strip.contains(el)));
+      if (beside) return focusEl(beside);
+      if (dir === 'right') return true;
+      leftFrom = current;
+      return focusEl(next(list.filter((el) => !paneOf(el))));
+    }
     // From the menu into the page: back to where you were, or the page's main item if it's new.
     const page = !pane && dir === 'right' ? list.filter((el) => paneOf(el)) : [];
     const to = page.length ? (leftFrom && page.includes(leftFrom) ? leftFrom : preferred(page)) : next(list);

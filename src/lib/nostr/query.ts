@@ -66,9 +66,22 @@ export function sizeOf(ev: Pick<NostrEvent, 'content' | 'tags'>): number {
   return n > MAX_EVENT_CHARS ? Infinity : n;
 }
 
-export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone } = {}) =>
+/**
+ * Every list in a filter without repeats and in a fixed order: who is asked about, and in what order,
+ * then depends only on what is asked, never on the order things happened to be seen or read in.
+ */
+export function tidy(filter: Filter): Filter {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(filter)) {
+    out[k] = !Array.isArray(v) ? v : [...new Set<string | number>(v)].sort((a, b) => (typeof a === 'number' && typeof b === 'number' ? a - b : String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0));
+  }
+  return out as Filter;
+}
+
+export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone } = {}) =>
   new Promise((resolve, reject) => {
     if (!relays.length) { onDone?.([], []); resolve([]); return; }
+    const filter = tidy(asked);
     const found = new Map<string, NostrEvent>();
     const subs: { close(): void }[] = [];
     // Key relays that haven't sent everything (yet).

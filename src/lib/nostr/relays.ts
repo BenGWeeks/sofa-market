@@ -9,6 +9,7 @@ import { SimplePool } from 'nostr-tools/pool';
 import { verifyEvent } from 'nostr-tools/pure';
 import { ORDERING, OrderingOffError } from '../ordering';
 import { makeQuery, sizeOf } from './query';
+import { checkedOnce } from './verify';
 
 export type { Query } from './query';
 export type Publish = (relays: string[], event: VerifiedEvent | NostrEvent) => Promise<{ ok: number; failed: number }>;
@@ -18,7 +19,7 @@ const getPool = (): SimplePool => {
   if (!pool) {
     pool = new SimplePool();
     // An absurdly big event is dropped before the slow part, checking its signature.
-    pool.verifyEvent = ((ev) => sizeOf(ev) !== Infinity && verifyEvent(ev)) as typeof verifyEvent;
+    pool.verifyEvent = checkedOnce((ev) => sizeOf(ev) !== Infinity && verifyEvent(ev)) as typeof verifyEvent;
   }
   return pool;
 };

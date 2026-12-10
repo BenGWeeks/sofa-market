@@ -364,7 +364,7 @@
             <button class="opt" class:on={shipping === o.coord} data-focusable data-key="ship-{o.coord}" onclick={() => (shipping = o.coord)}>
               <span>{[o.title, o.duration].filter(Boolean).join(' · ')}</span><span class="price">{formatListed(o.price)}</span>
             </button>
-            {#if o.service.includes('pickup')}<p class="small muted">You pick it up at: {o.location}</p>{/if}
+            {#if o.service.includes('pickup')}<p class="small muted">You pick it up at: {o.place || 'not stated'}</p>{/if}
             {#if coverNote(o)}<p class="small muted">{coverNote(o)}</p>{/if}
           {/each}
 

@@ -3,6 +3,9 @@
   import { app, shortKey } from '../lib/app.svelte';
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
+  import { onMount } from 'svelte';
+  import { canSuggest } from '../lib/suggest/suggestions';
+  import { countryName, shortCountry } from '../lib/market/places';
   import { ORDERING } from '../lib/ordering';
   import logoUrl from '../../assets/brand/logo.svg';
   import knowallUrl from '../../assets/brand/knowall-ai-light.png';
@@ -57,6 +60,12 @@
   function toggleFiat() {
     app.fiat = app.fiat ? '' : app.config.fiatCurrency || 'GBP';
   }
+  onMount(() => void canSuggest((input, init) => fetch(input, init)).then((yes) => { app.canSuggest = yes; }));
+  const clearLooks = () => app.router.openDialog({
+    kind: 'confirm', title: 'Clear viewing history?', danger: true, confirmLabel: 'Clear it',
+    body: 'This TV forgets everything you looked at, everything you said you weren’t interested in, and what it worked out from that. Home starts afresh. Your saved shops stay.',
+    onConfirm: () => app.clearLooks(),
+  });
 </script>
 
 <section class="screen">
@@ -109,6 +118,29 @@
     <div class="row"><button class="btn" data-focusable onclick={toggleFiat}>{app.fiat ? 'Hide fiat' : 'Show fiat'}</button><button class="btn" data-focusable onclick={() => app.refreshRates()}>Refresh rates</button></div>
   </div>
 
+  <div class="panel stack">
+    <h2>Delivery</h2>
+    <p>You are in <strong>{countryName(app.place.country)}</strong>. <span class="muted">“Delivers to {shortCountry(app.place.country)}” and delivery prices go by this.</span></p>
+    <div class="row"><button class="btn" data-focusable data-key="country" onclick={() => app.router.openDialog({ kind: 'country' })}>Change country</button></div>
+  </div>
+
+  <div class="panel stack">
+    <h2>Suggestions</h2>
+    <p>This TV can remember what you look at, to suggest more like it on Home. <span class="muted">That stays on this TV, for 90 days at most. It is never published or sent anywhere, and health, adult, drug and weapon listings are never remembered.</span></p>
+    {#if app.remembering && !app.canSuggest}<p class="small muted">“Suggested for you” also needs its model on this TV (<code>npm run model</code>). Until then, only “Recently viewed” uses this.</p>{/if}
+    <!-- Not until it is known what is kept (a moment at start): a change made before then would be undone when it comes. -->
+    {#if app.looksStore === 'session' || !app.looksSaved}<p class="small warn">This TV’s storage isn’t available right now, so a change here lasts for this session only.</p>{/if}
+    <div class="row">
+      {#if app.looksStore === 'loading'}
+        <button class="btn" data-focusable data-key="suggestions" disabled>Loading…</button>
+        <button class="btn" data-focusable data-key="clear-looks" disabled>Loading…</button>
+      {:else}
+        <button class="btn" data-focusable data-key="suggestions" aria-pressed={app.remembering} onclick={() => app.setSuggestions(!app.looks.on)}>Suggestions: {app.remembering ? 'on' : 'off'}{app.looksStore === 'session' || !app.looksSaved ? ' (this session only)' : ''}</button>
+        <button class="btn" data-focusable data-key="clear-looks" onclick={clearLooks}>Clear viewing history</button>
+      {/if}
+    </div>
+  </div>
+
   <div class="panel about">
     <img class="app-logo" src={logoUrl} alt="" />
     <div class="stack">
@@ -131,6 +163,7 @@
 </section>
 
 <style>
+  .warn { color: var(--warn); }
   .addr { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1.2rem 1.6rem; border-radius: var(--radius); background: var(--surface-2); }
   .what { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; align-items: baseline; }
   .about { display: grid; grid-template-columns: auto 1fr auto; gap: 2.4rem; align-items: center; }

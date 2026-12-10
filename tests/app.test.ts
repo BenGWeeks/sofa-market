@@ -13,6 +13,7 @@ async function start(url = '/') {
   const { default: App } = await import('../src/App.svelte');
   app.start();
   const running = mount(App, { target: document.getElementById('app')! });
+  void app.remember(); // alongside, as main.ts does
   stop = () => void unmount(running);
   (flush = () => flushSync())();
   await new Promise((r) => setTimeout(r, 50));

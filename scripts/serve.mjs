@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. No dependencies: Node 18+.
+ * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. Node 18+, and no dependencies
+ * (suggestions need two, loaded in a process of their own, and only if they are there).
  *
  * Loopback only, nothing outside dist/ (links inside it aren't followed). index.html is sent with "no-cache" so a rebuild shows up
  * on the next load; Vite's hashed files under /assets/ are cached for good.
  *
  * It also lets the page search by voice without ever touching the microphone (./dictate.mjs):
- *   GET  /api/capabilities   {"dictation": true|false}
+ *   GET  /api/capabilities   {"dictation": true|false, "suggestions": true|false}
  *   POST /api/dictate        asks Sofa to listen; answers with the words
+ *
+ * And it compares listings for "Suggested for you", on this computer only (./vectors.mjs):
+ *   POST /api/vectors        {items: [{id, text}]} -> {ok, vectors: [base64]}
  *
  *   node scripts/serve.mjs [--port 8742] [--dir dist]
  */
@@ -17,8 +21,20 @@ import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { controlSocketPath, dictate, dictationAvailable } from './dictate.mjs';
+import { MAX_ITEMS, readItems, Vectors } from './vectors.mjs';
 
 const HOST = '127.0.0.1';
+const MAX_BODY = MAX_ITEMS * 4096;
+/** Questions waiting for the model. */
+const MAX_WAITING = 4;
+
+/** The whole body, or null if it is longer than anything we expect. */
+async function read(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) { size += c.length; if (size > MAX_BODY) return null; chunks.push(c); }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 /**
  * What the page may load. Only our own scripts, and nothing may be embedded or embed us. Pictures
@@ -87,22 +103,24 @@ async function file(root, path) {
   }
 }
 
-export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs }) {
+export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs, vectors = new Vectors() }) {
   const json = (res, status, body) => {
     if (res.headersSent || res.destroyed) return;
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
   };
-  let listening = false;
+  let listening = false, waiting = 0;
 
   async function api(req, res, pathname) {
-    const acts = pathname === '/api/dictate';
+    const acts = ['/api/dictate', '/api/vectors', '/api/vectors/forget'].includes(pathname);
     const method = acts ? 'POST' : 'GET';
     if (!acts && pathname !== '/api/capabilities') return json(res, 404, { ok: false, error: 'invalid', message: 'Not found' });
     if (req.method !== method) { res.setHeader('Allow', method); return json(res, 405, { ok: false, error: 'invalid', message: `Use ${method}` }); }
     const no = refusal(req, server.address()?.port ?? port, acts);
     if (no) return json(res, 403, { ok: false, error: 'invalid', message: no });
+    if (pathname === '/api/vectors') return compare(req, res);
     req.resume(); // a body, if any, is thrown away: nothing from the page reaches Sofa
-    if (!acts) return json(res, 200, { dictation: await dictationAvailable(socketPath) });
+    if (pathname === '/api/vectors/forget') return vectors.forget().then(() => json(res, 200, { ok: true }));
+    if (!acts) return json(res, 200, { dictation: await dictationAvailable(socketPath), suggestions: await vectors.available() });
 
     if (listening) return json(res, 409, { ok: false, error: 'busy', message: 'Already listening' });
     listening = true;
@@ -114,6 +132,18 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     } finally {
       listening = false;
     }
+  }
+
+  async function compare(req, res) {
+    const body = await read(req), items = body === null ? null : readItems(body);
+    if (!items) { res.setHeader('Connection', 'close'); return json(res, 400, { ok: false, error: 'invalid', message: 'Not a list of texts' }); }
+    if (waiting >= MAX_WAITING) return json(res, 409, { ok: false, error: 'busy', message: 'Already working' });
+    waiting++;
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    try {
+      json(res, 200, { ok: true, vectors: (await vectors.of(items, abort.signal)).map((v) => Buffer.from(v.buffer, v.byteOffset, v.length).toString('base64')) });
+    } catch { json(res, 503, { ok: false, error: 'unavailable', message: 'No suggestions just now' }); } finally { waiting--; }
   }
 
   async function page(req, res, name) {
@@ -151,6 +181,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     (pathname.startsWith('/api/') ? api(req, res, pathname) : page(req, res, pathname))
       .catch(() => { if (res.headersSent) res.destroy(); else res.writeHead(500).end(); });
   });
+  server.on('close', () => void vectors.close());
   return server;
 }
 

@@ -1,14 +1,14 @@
-/** A Map that forgets its least recently used entries, so a TV left on for weeks stays small. */
+/**
+ * A Map that forgets its oldest entries, so a TV left on for weeks stays small. Only writing counts:
+ * reading never changes what is kept or the order of `entries`, so nothing shown on screen (what was
+ * looked at, say) can change what is later asked of a relay.
+ */
 export class Bounded<K, V> {
   #map = new Map<K, V>();
   constructor(readonly max: number) {}
   get size(): number { return this.#map.size; }
   has(key: K): boolean { return this.#map.has(key); }
-  get(key: K): V | undefined {
-    const value = this.#map.get(key);
-    if (value !== undefined) { this.#map.delete(key); this.#map.set(key, value); }
-    return value;
-  }
+  get(key: K): V | undefined { return this.#map.get(key); }
   set(key: K, value: V): void {
     this.#map.delete(key);
     this.#map.set(key, value);

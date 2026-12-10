@@ -1,7 +1,8 @@
 import type { NostrEvent } from 'nostr-tools/core';
 import type { Filter } from 'nostr-tools/filter';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GRACE_MS, KEY_WAIT_MS, MAX_EVENT_CHARS, MAX_PER_RELAY, MAX_WAIT_MS, RelaysDownError, makeQuery, sizeOf, type Connect } from '../src/lib/nostr/query';
+import { GRACE_MS, KEY_WAIT_MS, MAX_EVENT_CHARS, MAX_PER_RELAY, MAX_WAIT_MS, RelaysDownError, makeQuery, sizeOf, tidy, type Connect } from '../src/lib/nostr/query';
+import { Bounded } from '../src/lib/bounded';
 
 const ev = (id: string): NostrEvent => ({ id, kind: 1, pubkey: 'p', created_at: 1, tags: [], content: '', sig: '' });
 /** Each relay: [delay before it answers, what it has], 'down' (refuses) or 'silent' (never answers). */
@@ -127,5 +128,21 @@ describe('reading from several relays', () => {
     // But whatever did arrive is always worth showing.
     expect(await run({ a: [10, ['1']], b: 'down', c: 'down' })).toMatchObject({ ids: ['1'] });
     expect(await run({})).toMatchObject({ ids: [] });
+  });
+});
+
+describe('what relays are asked never depends on the order things were seen in', () => {
+  it('sends every list in a filter without repeats, in one order', () => {
+    expect(tidy({ kinds: [30402, 0, 30402], authors: ['c', 'a', 'b', 'a'], ids: ['2', '1'], '#a': ['z', 'y'], '#d': ['q', 'p', 'q'], limit: 5 }))
+      .toEqual({ kinds: [0, 30402], authors: ['a', 'b', 'c'], ids: ['1', '2'], '#a': ['y', 'z'], '#d': ['p', 'q'], limit: 5 });
+  });
+
+  it('a cache read changes nothing: not what is kept, nor the order', () => {
+    const b = new Bounded<string, number>(2);
+    b.set('a', 1); b.set('b', 2);
+    b.get('a');
+    expect(b.entries()).toEqual([['a', 1], ['b', 2]]);
+    b.set('c', 3);
+    expect(b.entries()).toEqual([['b', 2], ['c', 3]]);
   });
 });

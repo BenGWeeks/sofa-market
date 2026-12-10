@@ -1,6 +1,7 @@
 # systemd *user* unit: serves the built app (dist/) on http://127.0.0.1:8742 for Sofa.
 # Loopback only, so nothing else on the network can reach it. (8740 is sofa-tidal.)
-# scripts/serve.mjs has no dependencies (Node 18+). If node isn't on systemd's PATH (for
+# scripts/serve.mjs needs Node 18+. For suggestions it also starts a low-priority helper now and then
+# (about 520 MB while it works) and writes to ~/.cache/sofa-market. If node isn't on systemd's PATH (for
 # example it comes from fnm or nvm), put its full path here instead: see `command -v node`.
 # Voice search reaches Sofa through $XDG_RUNTIME_DIR/sofa-launcher/control.sock. systemd sets
 # XDG_RUNTIME_DIR for user services; if you add sandboxing here, keep AF_UNIX and that folder open.

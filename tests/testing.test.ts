@@ -17,10 +17,11 @@ describe('test listings', () => {
     'PCB test fixture kit', 'Live at Leeds (Demo)', 'E2E encryption course',
     'Bitcoin test kit', 'Bitcoin Webhook Replay & Idempotency Test Kit v1', 'Test kit for aquarium water', 'Test strips, 50 pack', 'Test equipment bench supply', 'Pregnancy test', 'Rapid antigen test', 'DNA test', 'Garmin fēnix 7 – difettoso, per test o riparazione',
     'Testosterone booster', 'Contest entry', 'Crash Test Dummies — vinyl LP', 'The Electric Kool-Aid Acid Test', 'Don\'t Buy Bitcoin T-shirt', 'Not for Sale: a memoir', 'Demo tape, 1994', 'Space probe model', 'Oscilloscope probe', 'probe', 'Smoke from a ferry in the Eemshaven',
+    'Automotive relay probe', 'Test pattern generator TG4001', 'Test socket for STM32F', 'Radon test', 'Saltwater salinity test',
     'Playwright E2E tests for your site', '48-Hour Browser QA Audit — Reproduction Steps', 'QA for agents — pay per confirmed finding (225 sats)', 'One-page website QA report', 'CSV data-cleaning script with tests — 15 USD', 'Bug reproduction with failing test (Node/Python) — by an AI agent', 'Verification Art Book', 'Widget', 'Mock turtleneck sweater', 'Laptop (test)',
   ])('keeps “%s”, even with a test hashtag for the real ones', (title) => {
     expect(is(title)).toBe(false);
-    if (!/laptop/i.test(title)) expect(is(title, { tags: ['testing', 'qa', 'demo', 'synthetic'] })).toBe(false);
+    if (!/laptop/i.test(title)) expect(is(title, { tags: ['test', 'testing', 'qa', 'demo', 'synthetic'] })).toBe(false);
   });
 
   it('needs a second sign when the only one is a word', () => {

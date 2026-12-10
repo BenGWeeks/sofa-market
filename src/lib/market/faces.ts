@@ -88,7 +88,7 @@ export class Faces {
 
   async #flush(): Promise<void> {
     this.#gather = undefined;
-    const all = [...this.#queue];
+    const all = [...this.#queue].sort();
     this.#queue.clear();
     const batches: string[][] = [];
     for (let i = 0; i < all.length; i += BATCH) batches.push(all.slice(i, i + BATCH));

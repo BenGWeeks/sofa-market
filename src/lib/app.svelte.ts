@@ -7,19 +7,26 @@ import { readConfig } from './config';
 import { canDictate } from './dictation';
 import { AddressBook, localAddressStore } from './market/addresses';
 import { Cart, localCartStore } from './market/cart';
-import { Catalog } from './market/catalog';
+import { Catalog, merged, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
-import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
+import { inStock, KIND, type Market, type MerchantProfile, type Product } from './market/model';
 import { Orders } from './market/orders';
+import { localPlaceStore, type Filters } from './market/filters';
+import { Place } from './market/place.svelte';
+import { localShelfStore } from './market/saved';
+import { Looks, memoryHistory, openHistory } from './suggest/history';
+import { canSuggest, PLENTY, Suggester } from './suggest/suggestions';
+import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
 import { shareNote } from './market/share';
 import { localSkipStore } from './market/updates';
+import { focusedKey } from './nav/focus';
 import { Router } from './nav/router.svelte';
 import { ORDERING } from './ordering';
 import { phoneLink } from './market/phone';
@@ -41,6 +48,10 @@ export class AppState {
   router = new Router();
   catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
 
+  /** Where they are, and which delivery filters are on. */
+  place = new Place(this.catalog, localPlaceStore(), this.config.country);
+  #visit: Visit | null = null;
+
   cart = new Cart(localCartStore());
   /** Bumped on every cart change so screens re-read `cart`. */
   cartTick = $state(0);
@@ -60,6 +71,9 @@ export class AppState {
   /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
   faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
   faceTick = $state(0);
+  /** Bumped (at most every tenth of a second) when there is news of listings or deletions. */
+  newsTick = $state(0);
+  #newsTimer: ReturnType<typeof setTimeout> | undefined;
   #faceFrame = 0;
 
   dispatcher = new Dispatcher();
@@ -104,6 +118,7 @@ export class AppState {
   #toastId = 0;
 
   constructor() {
+    this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
     // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
     // A note store from a test build that was never given out: one open order at a time made it unneeded.
     try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
@@ -152,6 +167,7 @@ export class AppState {
     const { rates, at } = await fetchRates();
     this.rates = rates;
     this.ratesAt = at;
+    this.#visit?.changed();
   }
 
   toast(text: string, tone: Toast['tone'] = 'info'): void {
@@ -167,6 +183,11 @@ export class AppState {
   priceMain(p: Pick<Product, 'price'> & { per?: string }): string {
     const s = this.sats(p);
     return `${s === null ? formatListed(p.price) : formatSats(s)}${p.per === 'recurring' ? ', recurring' : p.per ? ` / ${p.per}` : ''}`;
+  }
+  /** The same on a card, where it has one line whatever it is: from 1 BTC up, in BTC. */
+  priceCard(p: Pick<Product, 'price'> & { per?: string }): { amount: string; per: string } {
+    const s = this.sats(p), main = this.priceMain({ price: p.price });
+    return { amount: s !== null && s >= 1e8 ? `${(s / 1e8).toLocaleString('en', { maximumFractionDigits: 4 })} BTC` : main, per: this.priceMain(p).slice(main.length) };
   }
   /** Secondary line: the fiat equivalent (or the listed fiat price). */
   priceSub(p: Pick<Product, 'price'>): string {
@@ -203,6 +224,129 @@ export class AppState {
     } catch (e) {
       this.toast(`Not saved: ${(e as Error).message}`, 'error');
     }
+  }
+
+  /** A card on screen as it is now: its newest version, or gone. It keeps its place either way. */
+  latest(p: Product): { product: Product; gone: boolean } {
+    void this.newsTick;
+    const now = this.catalog.cached(p.address);
+    return { product: now ?? p, gone: this.catalog.withdrawn(p.address) || (!now && !!this.#visit?.gone.has(p.address)) };
+  }
+
+  // --- Home, and the delivery filters -------------------------------------------------------
+  /** This visit's shelves: the same ones until Home has been left alone for half an hour. */
+  visit(now = Date.now()): Visit {
+    if (this.#visit && !(this.#visit.leftAt && now - this.#visit.leftAt > VISIT_MS)) return this.#visit;
+    this.#visit?.end();
+    return (this.#visit = new Visit({
+      catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
+      favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
+      names: (pubkeys) => this.faces.want(pubkeys), focused: focusedKey,
+      ...(this.config.curatorPubkey ? { featured: () => this.catalog.featured() } : {}),
+    }, newSeed(), now));
+  }
+  /** On Home: the half hour only counts from leaving it. */
+  enterHome(): Visit {
+    const v = this.visit(); v.leftAt = 0; this.#onHome = true;
+    // What was looked at came while Home wasn't showing: "Recently viewed" fills now.
+    if (this.#recallFor === v) v.recall();
+    this.#recallFor = null;
+    return v;
+  }
+  /** Suggestions are only worked out while Home is open. What is done by then is kept. */
+  leaveHome(): void { if (this.#visit) this.#visit.leftAt = Date.now(); this.#onHome = false; this.#stopSuggesting(); }
+  /** Home is showing. (A list opened first makes a visit too, but isn't Home.) */
+  #onHome = false;
+  /** A visit whose "Recently viewed" is to be filled when Home next shows it. */
+  #recallFor: Visit | null = null;
+  setFilters(change: Partial<Filters>): void { this.place.set(change); this.#startOver(); }
+  setCountry(code: string): void { this.place.move(code); this.#startOver(); }
+  #startOver(): void { this.#stopSuggesting(); this.#visit?.withdraw('suggested'); this.#visit?.refilter(); }
+
+  // --- suggestions ----------------------------------------------------------------------------
+  /** What was looked at, on this TV only. */
+  /** Until `remember` has read what is kept, nothing. */
+  looks = new Looks(memoryHistory());
+  /**
+   * What was looked at, as kept on this TV (in IndexedDB). Read alongside everything else, never
+   * before it: Home's first requests, its seed and its shelf are the same however long this takes.
+   * When it comes, the rows about the viewer fill their places, and nothing else changes.
+   */
+  async remember(): Promise<void> {
+    const store = await openHistory();
+    store.heard?.((ok) => { this.looksSaved = ok; });
+    this.looks = new Looks(store);
+    this.looksStore = store.kept ? 'kept' : 'session';
+    this.looksTick++;
+    const visit = this.#visit;
+    if (visit && this.#onHome) { visit.recall(); void this.suggest(visit); }
+    else if (visit) this.#recallFor = visit;
+  }
+  /** Where what was looked at is kept: not read yet, on this TV, or (its storage unavailable) for this session only. */
+  looksStore = $state<'loading' | 'kept' | 'session'>('loading');
+  /** Bumped when that, or the setting, changes. */
+  looksTick = $state(0);
+  get remembering(): boolean { void this.looksTick; return this.looks.on; }
+  /** The server has a model to compare things with. */
+  canSuggest = $state(false);
+  #suggester = new Suggester((input, init) => fetch(input, init));
+  #suggesting: { visit: Visit; stop: AbortController } | null = null;
+  #stopSuggesting(): void { this.#suggesting?.stop.abort(); this.#suggesting = null; }
+  /** Why each suggested card is there. */
+  because = $state.raw<ReadonlyMap<string, string>>(new Map());
+
+  /** Work out the row for this visit, if it has none yet. Home is usable all along. */
+  async suggest(visit: Visit): Promise<void> {
+    // Only on Home, and only once whether suggestions are wanted is known.
+    if (this.looksStore === 'loading' || !this.#onHome || visit !== this.#visit) return;
+    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops)) return;
+    this.#stopSuggesting();
+    const mine = this.#suggesting = { visit, stop: new AbortController() }, { signal } = mine.stop;
+    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { signal });
+    try {
+      this.canSuggest = await canSuggest((input, init) => fetch(input, init));
+      if (!this.canSuggest || signal.aborted) return;
+      // What is here already may do, above all when the last visit's shelf has some. If not, wait for the rest.
+      let picks = await pick();
+      if (picks.length < PLENTY && !signal.aborted) { await visit.whenRead(); if (!signal.aborted) picks = await pick(); }
+      if (!picks.length || signal.aborted || !this.looks.on) return;
+      this.because = new Map(picks.map((p) => [p.product.address, p.because]));
+      visit.offer({ id: 'suggested', label: 'Suggested for you', products: picks.map((p) => p.product) });
+    } finally { if (this.#suggesting === mine) this.#suggesting = null; }
+  }
+  looked(p: Product, ms: number): void { this.looks.looked(p, ms); this.looksTick++; }
+  isRefused(p: Product): boolean { void this.looksTick; return this.looks.refused.some((r) => r.address === p.address); }
+  toggleRefused(p: Product): void { if (this.isRefused(p)) this.looks.unrefuse(p.address); else this.looks.refuse(p); this.looksTick++; }
+  setSuggestions(on: boolean): void {
+    if (this.looksStore === 'loading') return;
+    this.looks.set(on); this.looksTick++; this.#forgetSuggested();
+    const looks = this.looks;
+    void looks.saved().then((ok) => {
+      if (!ok && looks === this.looks && this.looksStore === 'kept') this.toast('Couldn’t save this; it lasts for this session only.', 'error');
+    });
+  }
+  /** What is kept on this TV is what is here: the newest write of any kind worked. (False: for this session only, until one does.) */
+  looksSaved = $state(true);
+  /** Also what was worked out from it, and last time's shelf, which is made anew from what is read next. */
+  async clearLooks(): Promise<void> {
+    if (this.looksStore === 'loading') return;
+    const session = this.looksStore === 'session', kept = this.looks.clear(); this.looksTick++; localShelfStore().clear(); this.#forgetSuggested();
+    // Said only once both are done: the history's own store, and what the model worked out from it.
+    const [gone, forgotten] = await Promise.all([kept, this.#suggester.forget()]);
+    if (session) this.toast('This TV’s storage isn’t available right now, so nothing was cleared from it.', 'error');
+    else if (!gone) this.toast('Viewing history couldn’t be cleared from this TV’s storage. Try again.', 'error');
+    else if (!forgotten) this.toast('Viewing history cleared, but what was worked out from it couldn’t be deleted. Try again.', 'error');
+    else this.toast('Viewing history cleared.');
+  }
+  /** Rows made from what was looked at go at once, not at the next visit. */
+  #forgetSuggested(): void {
+    this.because = new Map();
+    this.#startOver();
+  }
+  /** With a filter on, also what the shops that fit it sell: the newest listings alone hold few. */
+  fitting(list: Promise<Listings>, is: (p: Product) => boolean): Promise<Listings> {
+    if (!this.place.on) return list;
+    return merged([list, this.place.reaching()], ([own, more]) => { const have = new Set(own!.map((p) => p.address)); return [...own!, ...more!.filter((p) => is(p) && !have.has(p.address))]; });
   }
 
   // --- shops' names and pictures ------------------------------------------------------------
@@ -283,14 +427,15 @@ export class AppState {
   }
 
   /**
-   * "Buy on your phone": a QR code for the listing, as it is now. It is checked first, so a code
-   * never leads to something the shop has since taken down. Nothing is signed or sent.
+   * "Buy on your phone": a QR code for the listing, as it is now. It is checked first, afresh
+   * (the page's own check may be a minute old), so a code never leads to something the shop has since
+   * taken down. Nothing is signed or sent.
    */
   async openOnPhone(p: Product): Promise<void> {
     const here = this.router.current;
     let now: Product | null, unchecked = true;
     try {
-      const c = await Promise.race([this.catalog.check(p.address), new Promise<never>((_, no) => setTimeout(no, 4000))]);
+      const c = await Promise.race([this.catalog.check(p.address, Date.now(), 0), new Promise<never>((_, no) => setTimeout(no, 4000))]);
       now = c.product;
       unchecked = !c.sure;
     } catch {
@@ -300,8 +445,12 @@ export class AppState {
     // They went elsewhere while it was being checked.
     if (this.router.current !== here || this.router.dialogs.length) return;
     if (!now) { this.toast('The shop has taken this listing down.', 'error'); return; }
-    this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, ...phoneLink(now, this.config.readRelays) });
+    this.looks.wanted(now);
+    this.looksTick++;
+    this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, soldOut: !inStock(now), ...this.phoneLink(now) });
   }
+
+  phoneLink(p: Product): ReturnType<typeof phoneLink> { return phoneLink(p, this.config.readRelays); }
 
   /** Share a product as a kind 1 note: only from the Share button. Dry run shows it instead. */
   async share(p: Product): Promise<{ mode: Mode; ok: number; note: EventTemplate }> {

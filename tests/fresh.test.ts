@@ -56,6 +56,16 @@ describe('listing freshness', () => {
     expect((await c.check(address('a'))).product).toBeNull();
   });
 
+  it('an older copy holds back a withdrawal only in the check it came with', async () => {
+    const events = [listing('a')];
+    const c = new Catalog({ relays: ['wss://r.example'], query: (...a) => fakeQuery(events)(...a) });
+    c.remember([parseProduct(listing('a', [], NOW + 10))!]);
+    expect(await c.check(address('a'), Date.now(), 0)).toMatchObject({ product: { createdAt: NOW + 10 }, sure: false });
+    events.length = 0; // and then nobody has it at all
+    expect(await c.check(address('a'), Date.now(), 0)).toEqual({ product: null, sure: true });
+    expect(c.withdrawn(address('a'))).toBe(true);
+  });
+
   it('picks the same one of two versions made in the same second, whatever order they come in', async () => {
     const two = [listing('a', [['summary', 'one']]), listing('a', [['summary', 'two']])];
     const want = [...two].sort((a, b) => (a.id < b.id ? -1 : 1))[0]!.tags.at(-1)![1];
@@ -322,7 +332,7 @@ describe('shop names', () => {
     faces.want([A, B]);
     await wait();
     expect(ask).toHaveBeenCalledOnce();
-    expect(ask.mock.calls[0]![0]).toEqual([A, B]);
+    expect(ask.mock.calls[0]![0]).toEqual([A, B].sort()); // in key order, whatever order they were seen in
   });
 
   it('remembers names between visits, shows them at once and still refreshes them', async () => {
@@ -362,7 +372,7 @@ describe('shop names', () => {
     await vi.advanceTimersByTimeAsync(RETRY_MS[0]! - 100);
     faces.want([A, B]); // on another page meanwhile: too soon
     await vi.advanceTimersByTimeAsync(50);
-    expect(asked).toEqual([[A, B]]);
+    expect(asked).toEqual([[A, B].sort()]);
     await vi.advanceTimersByTimeAsync(RETRY_MS[0]! + RETRY_MS[1]! + RETRY_MS[2]!);
     expect(asked.slice(1)).toEqual([[B], [B], [B]]);
     await vi.advanceTimersByTimeAsync(RETRY_MS[3]! * 3);

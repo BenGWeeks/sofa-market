@@ -3,6 +3,7 @@
   import { app } from '../lib/app.svelte';
   import { Catalog, type Shop } from '../lib/market/catalog';
   import { inOrder, listOf } from '../lib/market/live.svelte';
+  import FilterBar from '../components/FilterBar.svelte';
   import Heart from '../components/Heart.svelte';
   import Loading from '../components/Loading.svelte';
   import ShopAvatar from '../components/ShopAvatar.svelte';
@@ -11,14 +12,18 @@
   import Unreachable from '../components/Unreachable.svelte';
 
   const live = listOf(app.router.current);
-  const ask = () => app.catalog.recent(500);
+  const ask = () => app.fitting(app.catalog.recent(500), () => true);
   const load = () => live.read(ask);
-  const shops = $derived(inOrder<Shop>(live, Catalog.shops, (s) => s.pubkey, 40));
-  const counts = $derived(new Map(shops.map((s) => [s.pubkey, s.count])));
+  $effect.pre(() => live.fit(app.place));
+  $effect(() => { if (app.place.on) app.place.want(live.products); });
+  const shops = $derived(inOrder<Shop>({ products: live.shown, placed: live.placed }, `shops ${app.place.about}`, Catalog.shops, (s) => s.pubkey, 40));
+  /** From every listing, so a favourite that isn't among the busiest still has its number. */
+  const counts = $derived(new Map(Catalog.shops(live.shown).map((s) => [s.pubkey, s.count])));
   /** Favourites first, from what this TV remembers (so they show at once), then the busiest. */
   const cards = $derived.by(() => {
     void app.favouriteTick;
-    const favourites = app.favourites.shops.map((f) => ({ key: `${f.market}-${f.pubkey}`, pubkey: f.pubkey, market: f.market, name: f.name, picture: f.picture, favourite: true }));
+    // With a filter on, only those known to have something that fits.
+    const favourites = app.favourites.shops.filter((f) => !app.place.on || counts.has(f.pubkey)).map((f) => ({ key: `${f.market}-${f.pubkey}`, pubkey: f.pubkey, market: f.market, name: f.name, picture: f.picture, favourite: true }));
     const saved = new Set(favourites.map((f) => f.pubkey));
     const rest = shops.filter((s) => !saved.has(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: '', picture: '', favourite: false }));
     return [...favourites, ...rest].map((s) => { const f = app.face(s.pubkey); return { ...s, known: s.name, name: f.name || s.name, picture: f.picture || s.picture }; });
@@ -28,11 +33,12 @@
     return !counts.size || (!n && !live.ended) ? '\u00a0' : n ? `${n} recent listing${n === 1 ? '' : 's'}` : 'Nothing listed recently';
   };
 
-  onMount(() => void live.open(ask, (l) => app.catalog.standing(l)));
+  onMount(() => void live.open(ask, (l) => app.catalog.standing(l), app.place.about));
 </script>
 
 <section class="screen">
   <div class="headline"><h1>Shops</h1>{#if live.ended && !live.down}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
+  <FilterBar onchange={() => void live.read(ask, app.place.about)} />
   {#if cards.length}
     <div class="grid">
       {#each cards as s (s.key)}
@@ -45,9 +51,9 @@
       {/each}
     </div>
   {/if}
-  {#if live.loading}<Loading />
+  {#if live.loading || (!cards.length && !live.ended) || (app.place.on && (!live.ended || app.place.asking > 0))}<Loading text={cards.length ? 'Looking for more…' : undefined} />
   {:else if live.down}<Unreachable onretry={load} />
-  {:else if !cards.length}<p class="empty">No shops found.</p>{/if}
+  {:else if !cards.length}<p class="empty">{app.place.on ? 'No shop here is known to fit your filters.' : 'No shops found.'}</p>{/if}
 </section>
 
 <style>

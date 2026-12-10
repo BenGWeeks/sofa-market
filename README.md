@@ -15,7 +15,7 @@ design. It is not affiliated with any marketplace.
 
 ## What it does (v1)
 
-- **Browse with the remote.** Featured (from an optional curator list) or the newest listings,
+- **Browse with the remote.** Home is rows of things to look through (see below), with
   shops and their products, categories, and search with an on-screen keyboard. `?q=` deep
   links run a search on open. Big images, prices in sats with a fiat equivalent, and a
   product page with an image gallery.
@@ -38,6 +38,128 @@ design. It is not affiliated with any marketplace.
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
   runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
+## Home: something new each time
+
+Home is rows: your favourite shops, "Just listed", one shop in the spotlight, "Under £10", and one row
+for each kind of thing that has at least five to show. "See all" at a row's end opens the rest.
+
+- **The order changes each visit**: a new shuffle when the app opens, and after Home has been left for
+  half an hour. Until then it stays put, so Back finds the same card in the same place. The shuffle leans
+  a little towards things with good pictures that were listed lately. "Just listed" is never shuffled.
+- **No shop takes over.** At most two things from one shop in a row (more in a row about that shop), and
+  no product in more than two rows, not counting the rows about you. There is no "Popular" or "Best sellers": nobody publishes that.
+- **It shows things as they come.** A row appears, below those already there, once it has enough. The
+  last visit's listings (up to 300, for two weeks, kept on this TV) fill the rows at once. Each is
+  checked with the marketplaces: until then its page says so and won't open a phone code, and one that
+  has been taken down says "No longer listed". "Just listed" only ever shows what a relay sent this time.
+- **Kinds of things** come from a small list of tags and title words, in the languages the shops use
+  (`src/lib/market/curate.ts`). Tags that don't say what a thing is ("bitcoin", "italia") are ignored.
+  Home leaves out things without a picture or a believable price.
+- **Fit for a living room.** Home also leaves out anything adult, drugs and weapons, judged by the
+  title, tags, description and details in six languages, and titles with swearing, prize draws, 18-rated
+  games and the like (`src/lib/market/unfit.ts`). It would rather miss a harmless listing than show a
+  doubtful one. A card whose newer version fails this says only "No longer shown here", in its place.
+  Nobody looks at the pictures, though: one whose words are innocent still gets through.
+  All of these are only left off Home. Search and the shop's own page still have them.
+- **What Home asks for says nothing about you**, except which shops you saved. It reads the same
+  listings, in an order drawn anew each visit, with the delivery options and shop names of all of them,
+  and checks everything it kept from last time, shown or not. What you looked at, what is on screen and
+  how far down you went change none of it. The other rows are laid out as for somebody with no history,
+  and take nothing from the rows about you. Those two, "Recently viewed" and "Suggested for you", are
+  always there, after the first four others, at the same height, empty or not ("Things you look at will
+  appear here."). So every other row, its pictures, and the point where more rows are read sit in the same
+  place whatever you looked at. Drawing a row about you writes nothing and asks nothing of anyone.
+
+## Suggested for you
+
+Once you have shown interest in three things, Home gets a row of others like them, each saying why
+("Because you looked at …"), with one or two that are simply different. If fewer than five are really
+alike, the row stays empty, in its place.
+
+- **What counts:** looking at something for three seconds or more (longer counts for more), opening its
+  phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
+- **It stays on this TV**, in the browser's IndexedDB (database `sofa-market`, key `looked-at`), with
+  "Not interested": at most 200 of each, for 90 days. Not in localStorage, so however much was looked at,
+  it never takes the room last time's shelf, the filters, saved shops or shop names need. (Only
+  development builds ever kept it in localStorage; anything they left there is deleted unread.) Home never
+  waits for it: it is read alongside, and "Recently viewed" fills its place when it comes. Suggestions are
+  worked out only once it has been read (so a saved "off" is known) and only while Home is showing;
+  leaving Home stops them. If IndexedDB doesn't answer within 1.5 s, what you look at is kept for that
+  session only, and Settings says so. It says so too if a change made there couldn't be saved, until
+  a later write (of anything) is: each writes the whole record as it is then, newest last. "Clear viewing history" says it is done only once IndexedDB and the
+  model's helper both have it so.
+- **Focus never goes into these rows by itself.** When a page opens, comes back, or loses the card it
+  was on, focus goes to something everybody's Home has, never to a card about you: you reach these rows
+  only by pressing towards them. So one OK does the same whatever was looked at. It is never published or sent anywhere, and has nothing to do with orders. Relays see which listings
+  and shops this TV opens, as they must to answer, but nothing is asked of them because of what you looked
+  at earlier. So "Recently viewed" has only what is among the listings Home reads for everybody: something
+  older shows again once you open it.
+- **Never remembered or suggested:** health, adult, drug, weapon and content-warning listings, judged by
+  everything they say, the description included.
+- **No pictures** in these two rows: each card shows the first letter of the shop's name instead. A
+  picture comes from wherever the shop keeps it, often its own server, so loading one here could tell the
+  shop what you looked at. Home loads the same pictures whatever you looked at.
+- **Suggestions** are worked out from the newest 500 of the listings Home read for everybody, the same
+  whatever was looked at; only what you looked at among those counts. Nothing else about you reaches
+  the model.
+- **You decide:** "Not interested" under each card, and in Settings (once what is kept has been read;
+  until then both say "Loading…") "Suggestions: on/off" (off means nothing
+  is recorded, and "Recently viewed" goes too) and "Clear viewing history". Clearing also deletes the
+  listings kept for next time and everything the model worked out, and says so if that couldn't be done.
+  Anything worked out from before the clear is thrown away. After an update from an earlier version,
+  what that version kept (the listings for next time, and the model's file) is deleted before anything is asked.
+- **How:** a small language model turns each listing's text into numbers, and alike numbers mean alike
+  things, across languages. It is
+  [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)
+  (Apache-2.0, 118 MB). `scripts/serve.mjs` runs it on this computer's processor, never the graphics
+  card, in a helper process at the lowest priority with two threads. The helper uses about 520 MB while it
+  works, stops as soon as Home is left, and otherwise a few seconds after it is done. It makes no network
+  connection: the model runtime's own reporting to Microsoft is switched off. Each listing is worked out once
+  and kept in `~/.cache/sofa-market` (at most 12,000, about 5 MB), in the order of their ids, so the file
+  doesn't show what was looked at.
+- **To get the model:** `npm run model`, once. It fetches that exact version and checks each file's SHA-256.
+  Nothing is downloaded later. Without it, or if it fails, there is no such row and the rest works as before.
+
+The numbers that say how alike is alike enough (`SCALE` in `src/lib/suggest/rank.ts`) belong to this model.
+
+## Delivers to UK
+
+Home, categories, Search and Shops have two filters, remembered on this TV: **Delivers to UK** and
+**Shop in the UK**. Change the country in Settings, or its starting value with `VITE_COUNTRY`.
+
+"Delivers to UK" is a promise to you on the shop's behalf, so it comes only from what a shop has filled
+in, never from what it writes. **Most listings don't say**, and that is never counted as a yes. "Include
+shops that don't say" adds them, and each says "Delivery not stated". There is no distance filter,
+because shops don't publish where exactly they are. The product page shows the listing's own words
+about delivery for you to read, what delivery costs, and "Collect in person" with the town, when the
+shop gives them.
+
+The rule (`src/lib/market/places.ts`, with tests in `tests/wording.test.ts`):
+
+- **Yes:** a shipping option whose list of countries includes the UK, or a download.
+- **No:** the listing's options are all known, all list countries, and none of them is the UK. An option
+  whose service is `pickup` is collected in person, and delivers nowhere.
+- **Doesn't say:** everything else: no options, an option without countries (such as "Worldwide"), or an
+  option that can't be found. What the description says, either way, doesn't count.
+- **An option's name never counts**, only its countries and its service. "USA only" or "No UK delivery"
+  listing the UK is the shop's mistake, and is taken at its word: the countries.
+- **Shop in the UK** comes from the country an option is sent from, then the shop's own words about where
+  it is (`wording.ts`). "Based in Paris; UK shipping available" is a shop in France, and "UK customers" or
+  "Prices for UK" say nothing about where it is. One listing that says where its shop is speaks for the
+  shop's other listings, too. That is learnt from every listing as a relay sends it, never from what is on
+  screen, so a card can't change it. Only listings Home could show count: not tests, nor those with a
+  content warning or unfit for Home. Only the verdict is kept, not the listing: a few bytes each, for up
+  to 100 listings a shop (those that say nothing go first) and 300 shops, about 4 MiB at most.
+- **Asking relays:** every list in every request (shops, listings, addresses) goes without repeats and in
+  the order of its keys, cut to size only after that, and reading a cache never changes what it keeps.
+  So what you looked at can't change what a relay is asked, or who is in it.
+
+A listing that turns out not to fit, whenever its delivery options arrive, leaves the list, unless it has
+the focus: then it stays and its label says why. Only what relays have sent on this visit counts: a listing
+or option kept from an earlier day says nothing, for either filter, until it is sent again, and one that
+every relay now answers without has been retired. When an option changes, the listings that have it
+are judged again, and the shop's place with them, whether they are on screen or not.
+
 ## Favourite shops: only on this TV
 
 Favourites are kept in this TV's browser storage (`sofa-market:favourite-shops`) and nowhere
@@ -62,7 +184,8 @@ letting a test through, so a listing is hidden only if:
   "do not buy", a price of a few sats, or a description that says it's a test listing.
 
 A word like "test", "demo" or "synthetic" alone never hides anything, so a "PCB test fixture kit"
-shows, and so do some tests. A shop's own page shows everything it has.
+shows, and so do some tests. Home, which has thousands to choose from, also skips titles that start or
+end with "test". A shop's own page shows everything it has.
 
 ## Shop names
 
@@ -120,7 +243,7 @@ npm run check:relays # optional, read-only: parse real listings from the marketp
 ```
 
 Settings are optional, in `.env` (see `.env.example`): relays, an optional curator pubkey for
-"Featured", and the fiat currency (default GBP, or `off`).
+"Featured", the country, and the fiat currency (default GBP, or `off`).
 
 Tests use fakes only. `tests/setup.ts` makes every `fetch` and `WebSocket` throw, so no test
 can reach a relay, a wallet server or a price API.
@@ -130,9 +253,10 @@ can reach a relay, a wallet server or a price API.
 1. Copy the repo to the TV PC (for example `~/GitHub/sofa-market`), then build it:
    ```sh
    npm install && npm run build
+   npm run model   # optional, once (127 MB): for "Suggested for you"
    ```
 2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
-   server with no dependencies (Node 18+), which also passes voice searches to Sofa. It sends `index.html` with `no-cache`, so a
+   server (Node 18+), which also passes voice searches to Sofa and compares listings for suggestions. It sends `index.html` with `no-cache`, so a
    rebuild shows on the next load instead of a stale page pointing at deleted files:
    ```sh
    mkdir -p ~/.config/systemd/user
@@ -529,8 +653,7 @@ Gaps and next steps:
    weight-table shipping policy isn't supported either. Asking the shop for a price first isn't built.
 7. **Labels**: Plebeian's NIP-32 "test" labels aren't applied, so a few test listings still show.
 8. **Reviews** (kind 31555): no marketplace shows them yet, so neither does this app.
-9. **Featured** uses a curator list only if you set `VITE_CURATOR_PUBKEY`. Otherwise it shows
-   the newest listings.
+9. **Featured** is a row on Home only if you set `VITE_CURATOR_PUBKEY`.
 10. **Saved addresses need a signer that encrypts to your own key.** They use the
     `nip44_encrypt` / `nip44_decrypt` permissions with your own pubkey as the other party.
     NIP-44 allows this, and the app asks for both permissions at pairing. A signer that refuses
@@ -556,5 +679,22 @@ Small, and not fixed yet:
 - A shop whose profile has no name isn't asked about again, so it keeps its stand-in name.
 - If a listing changes while its page is open, the old shipping or sizes can stay on screen. If
   reading the sizes fails, there is no "Try again" for them.
+- While a saved listing is being checked, opening its page starts a second check. The two share what they
+  heard of older copies, so with relays answering differently the page can call it unchecked when it has
+  been withdrawn (LOW).
+- "Recently viewed" is in order of looking, but on a first screen made from listings kept from an earlier
+  day, one that arrives sooner can come ahead of more recent ones that arrive later (NIT).
+- Moving the focus into or through your own rows (Recently viewed, Suggested for you) can change which
+  pictures in the other rows load, and when: what you do differs, so what loads can too (LOW).
+- Working out suggestions takes a little time on the TV, which can shift when other things happen by tens
+  of milliseconds (LOW).
+- A listing without a picture, which Home doesn't show, still counts for where its shop is (LOW).
+- When a listing's new version is unfit for Home, what its earlier version said about where the shop is
+  stays known until the shop's listings are sent again (LOW).
+- Where a shop is follows changes to the first 26 delivery options its listings use. A change to any
+  after those counts only once a listing that uses it is sent again (LOW).
+- Where shops are is learnt from every listing relays send, Search and shop pages included. So, with
+  "Shop in the UK" on, what you searched for or opened earlier in the same session can change which shops'
+  listings Home reads afterwards. Relays already saw those searches and pages (LOW).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.

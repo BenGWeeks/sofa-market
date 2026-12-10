@@ -19,6 +19,7 @@
   const whose = () => void app.catalog.profile(pubkey).then((p) => { profile = p; }, () => {});
   const load = () => { whose(); void live.read(ask); };
   onMount(() => { whose(); void live.open(ask, (l) => app.catalog.standing(l)); });
+  $effect(() => app.place.want(live.products.slice(0, 100)));
   // What this TV remembers about a favourite stands in until (or unless) the shop answers.
   const favourite = $derived((app.favouriteTick, app.favourites.find(pubkey)));
   const market = $derived(opened ?? favourite?.market ?? live.products[0]?.market ?? (live.loading ? undefined : 'gamma'));

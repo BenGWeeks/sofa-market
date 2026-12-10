@@ -25,6 +25,7 @@ export interface CatalogOptions {
 
 /** How long listings wait for news of deletions. */
 export const DELETIONS_WAIT_MS = 1300;
+const DELETIONS_FRESH_MS = 60_000;
 
 /** How often a listing whose phone code is on screen is checked again. */
 export const WATCH_MS = 20_000;
@@ -41,7 +42,7 @@ export const QUICK_LOOKUP_MS = 1000;
  * did, so there may be more. An empty list that still has a `later` doesn't mean there is nothing.
  */
 export type Listings = Product[] & { partial?: Promise<boolean>; later?: Promise<Listings> };
-const listed = (list: Product[], partial: Promise<boolean> = Promise.resolve(false), later?: Promise<Listings>): Listings => Object.assign(list, { partial, ...(later ? { later } : {}) });
+export const listed = (list: Product[], partial: Promise<boolean> = Promise.resolve(false), later?: Promise<Listings>): Listings => Object.assign(list, { partial, ...(later ? { later } : {}) });
 
 /** Not other people's test listings. A shop's own page still shows all it has. */
 const real = (p: Product): boolean => !p.test;
@@ -56,7 +57,7 @@ export function extend(shown: readonly Product[], later: readonly Product[]): Pr
 }
 
 /** Several lists as one, which shows as soon as any of them has something for it. Fails only if they all do. */
-async function merged(reads: Promise<Listings>[], pick: (parts: Product[][]) => Product[]): Promise<Listings> {
+export async function merged(reads: Promise<Listings>[], pick: (parts: Product[][]) => Product[]): Promise<Listings> {
   const parts = reads.map((): Product[] => []);
   const firsts = reads.map((r, i) => r.then((l) => { parts[i] = l; }));
   const ends = reads.map((r, i) => r.then((l) => l.later).then((l) => { if (l) parts[i] = l; }));
@@ -80,10 +81,15 @@ export class Catalog {
   private products = new Bounded<string, Product>(4000);
   /** The newest version seen of every listing, including ones that are closed, hidden or can't be read. */
   private versions = new Bounded<string, { at: number; id: string; gone?: boolean }>(10_000);
+  /** From an earlier day, by address: the newest version this TV has seen, until a relay sends it again or a newer one. */
+  private remembered = new Bounded<string, Product>(1000);
+  /** Of those: where a relay only had an older version, which proves nothing either way. */
+  private behind = new Bounded<string, true>(1000);
   private deletions = new Deletions();
   private profiles = new Bounded<string, MerchantProfile>(500);
   private checks = new Bounded<string, { at: number; now: Promise<Checked> }>(200);
   private watchers = new Set<() => void>();
+  private arrivals = new Set<(products: readonly Product[]) => void>();
   private muted: { pubkeys: Set<string>; addresses: Set<string> } = { pubkeys: new Set(), addresses: new Set() };
   private mutedLoaded = false;
   private recents = new Map<number, { at: number; gaps: boolean; list: Promise<Listings> }>();
@@ -121,12 +127,28 @@ export class Catalog {
         const p = this.products.get(address)?.id === ev.id ? this.products.get(address) : parseProduct(ev);
         this.versions.set(address, p ? version : { ...version, gone: true });
         if (p) this.products.set(address, p); else this.products.delete(address);
-      }
+      } else if (this.remembered.get(address)?.id === seen.id) this.behind.set(address, true);
       const p = this.current(address);
       if (p) out.push(p);
     }
+    this.arrivals.forEach((hear) => hear(out));
     this.watchers.forEach((look) => look());
     return out.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** What was kept from an earlier day. A relay that still has an older version than that can't bring it back. */
+  remember(products: readonly Product[]): void {
+    for (const p of products) {
+      const seen = this.versions.get(p.address), version = { at: p.createdAt, id: p.id };
+      if (seen && !supersedes(version, seen)) continue;
+      this.versions.set(p.address, version);
+      this.remembered.set(p.address, p);
+    }
+  }
+  /** The kept version, while no relay has sent that one or a newer one. */
+  private kept(address: string): Product | undefined {
+    const p = this.remembered.get(address), v = this.versions.get(address);
+    return p && v?.id === p.id && !v.gone && !this.products.has(address) ? p : undefined;
   }
 
   /** May this version be shown right now? */
@@ -160,7 +182,7 @@ export class Catalog {
    */
   private async listings(filter: Parameters<Query>[1], keep: (p: Product) => boolean = () => true): Promise<Listings> {
     await this.loadMuted().catch(() => {});
-    const deletions = this.learnDeletions([{ ...(filter.authors ? { authors: filter.authors } : {}), '#k': [String(KIND.PRODUCT)], limit: 300 }]);
+    const deletions = filter.authors ? this.learnDeletions([{ authors: filter.authors, '#k': [String(KIND.PRODUCT)], limit: 300 }]) : this.recentDeletions();
     const shown = (events: NostrEvent[]) => this.accept(events).filter(keep);
     let end!: (done: { all: NostrEvent[]; missing: string[] }) => void;
     const ended = new Promise<{ all: NostrEvent[]; missing: string[] }>((r) => { end = r; });
@@ -169,6 +191,13 @@ export class Catalog {
     const partial = ended.then((e) => e.missing.length > 0);
     const later = ended.then(async ({ all }) => { await deletions.all; return this.collapse(listed(shown(all), partial)); });
     return this.collapse(listed(shown(events), partial, later), true);
+  }
+
+  #lately: { at: number; read: { soon: Promise<void>; all: Promise<boolean> } } | null = null;
+  /** The latest deletions by anyone: one read serves every list that opens within a minute. */
+  private recentDeletions(now = Date.now()): { soon: Promise<void>; all: Promise<boolean> } {
+    if (!this.#lately || now - this.#lately.at > DELETIONS_FRESH_MS) this.#lately = { at: now, read: this.learnDeletions([{ '#k': [String(KIND.PRODUCT)], limit: 300 }]) };
+    return this.#lately.read;
   }
 
   /** `soon`: after a moment, not the slowest relay; later ones still count from then on. `all`: how it went, `sure` if every marketplace's relay answered. */
@@ -191,7 +220,7 @@ export class Catalog {
    */
   private async collapse(products: Listings, quick = false): Promise<Listings> {
     const have = new Set(products.map((p) => p.address));
-    const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].slice(0, 100);
+    const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].sort().slice(0, 100);
     const parents = new Map((missing.length ? await this.byAddresses(missing, undefined, { key: [], ...(quick ? { maxWaitMs: QUICK_LOOKUP_MS } : {}) }).catch(() => []) : []).map((p) => [p.address, p]));
     const shown = new Set<string>(), out: Product[] = [];
     for (const p of products) {
@@ -224,6 +253,7 @@ export class Catalog {
 
   /** "Try again" on a list with gaps: ask the relays, don't show the same list. */
   forgetGaps(): void {
+    this.#lately = null;
     for (const [limit, r] of this.recents) if (r.gaps) this.recents.delete(limit);
   }
 
@@ -269,7 +299,7 @@ export class Catalog {
       mine.now.then((r) => { if (!r.sure) forget(); }, forget);
     }
     const { product, sure } = await c.now;
-    return { product: product && (this.current(address) ?? null), sure };
+    return { product: product && (this.current(address) ?? (this.kept(address) === product && this.showable(product) ? product : null)), sure };
   }
 
   private async look(address: string): Promise<Checked> {
@@ -278,9 +308,18 @@ export class Catalog {
     const byId = (id: string) => this.learnDeletions([{ authors: [pubkey], '#e': [id] }], answered).all, known = this.versions.get(address)?.id;
     const deletions = [this.learnDeletions([{ authors: [pubkey], '#a': [address] }], answered).all, ...(known ? [byId(known)] : [])];
     let sure = true;
+    // Only an older copy sent for this check holds back a withdrawal; one from earlier doesn't.
+    this.behind.delete(address);
     const found = (await this.byAddresses([address], () => { sure = false; }, { patient: true }, answered.enough))[0];
+    const kept = this.kept(address);
+    if (!found && kept && this.behind.has(address)) {
+      await Promise.all(deletions);
+      return this.showable(kept) ? { product: kept, sure: false } : { product: null, sure: true };
+    }
     if (!found) {
       if (!sure && !this.withdrawn(address)) throw new RelaysDownError();
+      // Cards that still show it must know. The same version coming back, or a newer one, undoes this.
+      this.versions.set(address, { at: 0, id: '', ...this.versions.get(address), gone: true });
       this.products.delete(address);
       return { product: null, sure: true };
     }
@@ -290,20 +329,43 @@ export class Catalog {
     return { product, sure: !product || (sure && all.every(Boolean)) };
   }
 
+  /**
+   * For listings remembered from an earlier day: which of them are no longer for sale. One that
+   * can't be found only counts if every marketplace's relay answered.
+   */
+  async confirm(listings: readonly Pick<Product, 'address' | 'id' | 'pubkey'>[]): Promise<string[]> {
+    if (!listings.length) return [];
+    const authors = [...new Set(listings.map((p) => p.pubkey))], addresses = listings.map((p) => p.address);
+    const patient: QueryOptions = this.opts.marketRelays?.length ? { enough: (open) => open === 0, patient: true } : {};
+    const deletions = this.learnDeletions([{ authors, '#a': addresses }, { authors, '#e': listings.map((p) => p.id) }], patient);
+    let sure = true;
+    for (const a of addresses) this.behind.delete(a);
+    await this.byAddresses(addresses, () => { sure = false; }, patient, (open) => !this.opts.marketRelays?.length || open === 0).catch(() => { sure = false; });
+    await deletions.all;
+    return addresses.filter((a) => this.withdrawn(a) || (sure && !this.current(a) && !this.behind.has(a)));
+  }
+
+  /** Called whenever there is news of a listing or a deletion. Returns how to stop. */
+  listen(look: () => void): () => void {
+    this.watchers.add(look);
+    return () => { this.watchers.delete(look); };
+  }
+
   /** We have heard that it is closed, deleted or past its time. Not just that we no longer remember it. */
   withdrawn(address: string): boolean {
-    const p = this.products.get(address);
+    const p = this.products.get(address) ?? this.kept(address);
     return p ? !this.showable(p) : !!this.versions.get(address)?.gone;
   }
 
   /**
    * Keeps an eye on a listing while something about it is on screen. `tell` gets each new finding:
-   * at once if word of a withdrawal comes in, and from asking again every so often.
+   * at once if word of a withdrawal comes in, and from asking again every so often. Null: nobody
+   * could say this time.
    */
-  watch(address: string, tell: (c: Checked) => void): () => void {
+  watch(address: string, tell: (c: Checked | null) => void): () => void {
     let over = false;
     const look = () => { if (!over && this.withdrawn(address)) tell({ product: null, sure: true }); };
-    const ask = () => void this.check(address, Date.now(), WATCH_MS / 2).then((c) => { if (!over) tell(c); }, () => {});
+    const ask = () => void this.check(address, Date.now(), WATCH_MS / 2).then((c) => { if (!over) tell(c); }, () => { if (!over) tell(null); });
     this.watchers.add(look);
     const timer = setInterval(ask, WATCH_MS);
     ask();
@@ -316,12 +378,26 @@ export class Catalog {
     return this.accept(events).filter((o) => o.parent === p.address);
   }
 
+  /** The listings held now that may be shown, newest version of each: what `arrived` would have been told. */
+  held(): Product[] { return this.products.entries().map(([, p]) => p).filter((p) => this.showable(p)); }
+  /** Listings as relays send them, whoever asked: for what is learnt from all of them. Returns how to stop. */
+  arrived(hear: (products: readonly Product[]) => void): () => void { this.arrivals.add(hear); return () => { this.arrivals.delete(hear); }; }
+
   cached(address: string): Product | undefined {
     return this.current(address);
   }
 
   byMerchant(pubkey: string, limit = 200): Promise<Listings> {
     return this.listings({ authors: [pubkey], limit });
+  }
+
+  byShops(pubkeys: readonly string[], limit = 300): Promise<Listings> {
+    return this.listings({ authors: [...new Set(pubkeys)].sort().slice(0, 150), limit }, real);
+  }
+
+  /** `tags` exactly as they might be written: relays match them letter for letter. */
+  byTags(tags: readonly string[], limit = 200): Promise<Listings> {
+    return this.listings({ '#t': [...new Set(tags)].sort().slice(0, 100), limit }, real);
   }
 
   byTag(tag: string, limit = 120): Promise<Listings> {
@@ -364,7 +440,7 @@ export class Catalog {
   }
 
   async profilesFor(pubkeys: string[]): Promise<Map<string, MerchantProfile>> {
-    const missing = [...new Set(pubkeys)].filter((p) => !this.profiles.has(p));
+    const missing = [...new Set(pubkeys)].filter((p) => !this.profiles.has(p)).sort();
     if (missing.length) {
       const events = await this.q({ kinds: [KIND.PROFILE], authors: missing.slice(0, 150) });
       const newest = new Map<string, NostrEvent>();
@@ -397,5 +473,23 @@ export class Catalog {
       if (!prev || prev.ev.created_at < ev.created_at) best.set(opt.coord, { ev, opt });
     }
     return coords.map((c) => best.get(c)?.opt).filter((o): o is ShippingOption => !!o);
+  }
+
+  /** Every shop's shipping options, as far as the relays have them: who delivers where. */
+  async allShipping(limit = 1000): Promise<ShippingOption[]> {
+    const best = new Map<string, { at: number; opt: ShippingOption }>();
+    for (const ev of await this.q({ kinds: [KIND.SHIPPING], limit })) {
+      const opt = parseShippingOption(ev);
+      if (opt && (best.get(opt.coord)?.at ?? -1) < ev.created_at) best.set(opt.coord, { at: ev.created_at, opt });
+    }
+    return [...best.values()].map((b) => b.opt);
+  }
+
+  /** Where a Conduit merchant reads private messages: kind 10050, else NIP-65 read relays. */
+  async inboxRelayEvents(pubkey: string): Promise<{ dm?: NostrEvent; nip65?: NostrEvent }> {
+    const events = await this.q({ kinds: [KIND.DM_RELAYS, KIND.RELAY_LIST], authors: [pubkey] });
+    const newest = (k: number) => events.filter((e) => e.kind === k).sort((a, b) => b.created_at - a.created_at)[0];
+    const dm = newest(KIND.DM_RELAYS), nip65 = newest(KIND.RELAY_LIST);
+    return { ...(dm ? { dm } : {}), ...(nip65 ? { nip65 } : {}) };
   }
 }

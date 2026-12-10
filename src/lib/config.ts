@@ -3,6 +3,7 @@
  * the relays the two marketplaces themselves read (PlebeianApp/market src/lib/constants.ts and
  * Conduit-BTC/core-commerce conduit/shop/shop.config.ts).
  */
+import { countryCode } from './market/places';
 import { parseRelays } from './nostr/relays';
 
 export interface AppConfig {
@@ -24,6 +25,8 @@ export interface AppConfig {
    * mute list are honoured, as Plebeian Market does with its app key. Empty = latest products.
    */
   curatorPubkey: string;
+  /** Where the viewer is (alpha-2), for "Delivers to …", until they choose another in Settings. */
+  country: string;
   /** Fiat currency to show beside sats ('' = off). */
   fiatCurrency: string;
 }
@@ -54,6 +57,7 @@ export function readConfig(env: Env): AppConfig {
     signerRelays: parseRelays(s(env, 'VITE_SIGNER_RELAYS') || 'wss://relay.nsec.app,wss://relay.primal.net'),
     noteRelays: parseRelays(s(env, 'VITE_NOTE_RELAYS') || 'wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net'),
     curatorPubkey: /^[0-9a-f]{64}$/.test(curator) ? curator : '',
+    country: countryCode(s(env, 'VITE_COUNTRY')) || 'GB',
     fiatCurrency: fiat === 'OFF' ? '' : /^[A-Z]{3}$/.test(fiat) ? fiat : 'GBP',
   };
 }

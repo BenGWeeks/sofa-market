@@ -1424,13 +1424,16 @@ describe('no order without a known total', () => {
   it('pickup with a place is an option like any other, and says where', async () => {
     const w = new World();
     w.publish(READ, signed(MERCHANT_SK, 30406, [['d', 'post'], ['title', 'Pickup'], ['price', '0', 'SATS'], ['country', 'GB'], ['service', 'pickup'], ['location', 'Stall 4, Testville']], '', NOW));
-    expect((await w.checkUp()).options).toMatchObject([{ service: 'pickup', location: 'Stall 4, Testville' }]);
+    expect((await w.checkUp()).options).toMatchObject([{ service: 'pickup', place: 'Stall 4, Testville' }]);
     expect((await w.place()).state).toBe('placed');
   });
-  it('a country the option may or may not cover is a no', async () => {
+  it('a country the option may or may not cover is a no; a country’s name this TV knows counts as its code', async () => {
     const w = new World();
-    w.publish(READ, shippingEvent([['country', 'United Kingdom']]));
+    w.publish(READ, shippingEvent([['country', 'FR', 'Ruritania']]));
     await expect(w.draft()).rejects.toThrow(/doesn’t say clearly whether it delivers to GB/);
+    const x = new World();
+    x.publish(READ, shippingEvent([['country', 'United Kingdom']]));
+    await expect(x.draft()).resolves.toMatchObject({ shipping: { coord: SHIP } });
   });
 });
 

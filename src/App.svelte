@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { app, shortKey } from './lib/app.svelte';
-  import type { Tab } from './lib/nav/router.svelte';
+  import type { Tab, View } from './lib/nav/router.svelte';
   import { ORDERING } from './lib/ordering';
   import { OkPress } from './lib/typing';
-  import { bringBack, focusEl, focusables, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
+  import { bringBack, chosen, focusEl, focusables, focusAgain, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
+  import CountryDialog from './components/CountryDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
   import ListeningDialog from './components/ListeningDialog.svelte';
   import PairDialog from './components/PairDialog.svelte';
@@ -13,6 +14,7 @@
   import PreviewDialog from './components/PreviewDialog.svelte';
   import Toasts from './components/Toasts.svelte';
   import Home from './screens/Home.svelte';
+  import List from './screens/List.svelte';
   import Shops from './screens/Shops.svelte';
   import ShopPage from './screens/ShopPage.svelte';
   import Categories from './screens/Categories.svelte';
@@ -49,7 +51,7 @@
   // open, so for a while (relays can be slow) content that arrives later can still take it: the item we came
   // back to, a page's data-autofocus button, or else its first listing. Any key press ends it.
   const FOCUS_WAIT_MS = 30_000;
-  let pending: { key: string | null; until: number; placed: HTMLElement | null } | null = null;
+  let pending: { key: string | null; view?: View | null; until: number; placed: HTMLElement | null } | null = null;
 
   function settle(): void {
     if (!pending || !content) return;
@@ -58,10 +60,14 @@
     if (active && active !== document.body && active !== pending.placed && active.isConnected) { pending = null; return; }
     const list = focusables(content);
     const key = pending.key;
-    const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
+    // Never back onto a card about the viewer, nor first onto one: see `chosen`.
+    const byKey = key ? list.find((el) => el.dataset.key === key && chosen(el)) : undefined;
     const target = byKey ?? preferred(list);
     if (!target) return;
-    if (target !== active) focusEl(target, true);
+    // Already on one of the page's own things? Rows that fill in above it don't take the focus from it.
+    if (!key && active && active === pending.placed && !active.hasAttribute('data-focus-last') && content.contains(active) && !target.hasAttribute('data-autofocus')) return;
+    if (byKey && pending.view) focusAgain(byKey, pending.view);
+    else if (target !== active) focusEl(target, true);
     pending.placed = target;
     if (byKey) pending = null;
   }
@@ -76,8 +82,8 @@
   $effect(() => {
     void app.router.current;
     void app.router.dialogs.length;
-    const key = app.router.restoreKey;
-    app.router.restoreKey = null;
+    const key = app.router.restoreKey, view = app.router.restoreView;
+    app.router.restoreKey = app.router.restoreView = null;
     void tick().then(() => {
       const active = document.activeElement as HTMLElement | null;
       const scope = topScope();
@@ -90,7 +96,7 @@
       // Still on something the user chose (say, moving along the menu)? Leave it there.
       if (!opened && active && active !== document.body && active.isConnected && active !== pending?.placed && scope.contains(active)) return;
       // (If we placed the current focus ourselves, it's still ours to move.)
-      pending = { key, until: Date.now() + FOCUS_WAIT_MS, placed: active && (opened || active === pending?.placed) ? active : null };
+      pending = { key, view, until: Date.now() + FOCUS_WAIT_MS, placed: active && (opened || active === pending?.placed) ? active : null };
       settle();
     });
   });
@@ -149,6 +155,7 @@
       {:else if screen.name === 'shop'}<ShopPage pubkey={screen.pubkey} market={screen.market} />
       {:else if screen.name === 'categories'}<Categories />
       {:else if screen.name === 'category'}<Category tag={screen.tag} />
+      {:else if screen.name === 'list'}<List id={screen.id} />
       {:else if screen.name === 'search'}<Search initial={screen.query ?? ''} />
       {:else if screen.name === 'product'}<ProductPage address={screen.address} />
       {:else if ORDERING && elsewhere}<AlreadyOpen />
@@ -167,6 +174,7 @@
     {#if top.kind === 'keyboard'}<KeyboardDialog dialog={top} />
     {:else if top.kind === 'confirm'}<ConfirmDialog dialog={top} />
     {:else if ORDERING && top.kind === 'pair'}<PairDialog />
+    {:else if top.kind === 'country'}<CountryDialog />
     {:else if top.kind === 'phone'}<PhoneDialog dialog={top} />
     {:else if top.kind === 'listening'}<ListeningDialog dialog={top} />
     {:else if ORDERING && top.kind === 'preview'}<PreviewDialog dialog={top} />

@@ -90,6 +90,14 @@ export interface Product {
   contentWarning: boolean;
   /** Somebody trying out their software, not something for sale (see ./testing). */
   test: boolean;
+  /** Kept without its description, which had something in it that is nobody else's business (see ./unfit). */
+  delicate?: boolean;
+  /** Read back from the TV's own shelf: what it says about delivery waits until a relay has sent it again. */
+  shelved?: boolean;
+  /** Where the item or shop is, in the shop's own words ('' or missing = it doesn't say). */
+  where?: string;
+  /** What its own delivery tags say, if anything: 'pickup', 'digital', or free text about shipping. */
+  handover?: string;
 }
 
 export interface ShippingOption {
@@ -101,9 +109,11 @@ export interface ShippingOption {
   /** Country codes as published (Plebeian writes alpha-3, Conduit and the spec alpha-2). Empty = anywhere. */
   countries: string[];
   service: string;
-  /** Where to pick things up, for a pickup option. */
-  location: string;
   duration: string;
+  /** The country it is sent or collected from (alpha-2), if it says. */
+  from?: string;
+  /** For collection in person: the town or address, in the shop's words. */
+  place?: string;
 }
 
 export interface MerchantProfile {

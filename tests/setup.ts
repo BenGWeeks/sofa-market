@@ -3,6 +3,9 @@
 // before any test file loads, and again before each test. The real ones are only for helpers/servers,
 // which connect to this machine (127.0.0.1) and nowhere else.
 import { beforeEach } from 'vitest';
+import { installFakeIndexedDB } from './helpers/idb';
+
+installFakeIndexedDB();
 
 class NoNetworkWebSocket {
   constructor(url: string) {

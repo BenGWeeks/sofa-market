@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { inStock, type MerchantProfile, type Product, type ShippingOption } from '../lib/market/model';
+  import { countryName } from '../lib/market/places';
   import { formatListed } from '../lib/market/price';
   import { ORDERING } from '../lib/ordering';
   import Seller from '../components/Seller.svelte';
@@ -17,6 +18,7 @@
   /** 'some': it answered, but not everywhere, so there may be more. */
   let shippingState = $state<'loading' | 'done' | 'some' | 'failed'>('loading');
   let checking = $state(false);
+  let unsure = $state<'' | 'checking' | 'failed'>('');
   let options = $state<Product[]>([]);
   let loading = $state(true);
   let down = $state(false);
@@ -26,19 +28,28 @@
     loading = true;
     down = false;
     try {
-      const remembered = app.catalog.cached(address);
-      product = remembered ?? (await app.catalog.check(address)).product;
+      // Only remembered from an earlier visit? It is shown, but nobody has said yet that it is still for sale.
+      const heard = app.catalog.cached(address), remembered = heard ?? app.visit().saved(address);
+      unsure = heard || !remembered ? '' : 'checking';
+      if (remembered) product = remembered;
+      else {
+        const first = await app.catalog.check(address);
+        product = first.product;
+        unsure = first.sure ? '' : 'failed';
+      }
       loading = false;
       if (!product) return;
       void app.catalog.profile(product.pubkey).then((r) => { profile = r; }, () => {});
       details(product);
       if (!remembered) return;
       // Shown from memory: check it hasn't been sold, changed or taken down since.
-      const now = (await app.catalog.check(address)).product;
-      if (now && now.id !== product.id) details(now);
+      const { product: now, sure } = await app.catalog.check(address);
+      if (now && (now.id !== product.id || !heard)) details(now);
       product = now;
+      unsure = sure ? '' : 'failed';
     } catch {
       if (!product) down = true;
+      else unsure = 'failed';
     } finally {
       loading = false;
     }
@@ -60,20 +71,32 @@
       const found = await app.catalog.shippingOptions(p.shipping.map((s) => s.coord), () => { missing = true; });
       if (version !== mine) return;
       shipping = found;
+      app.place.learn(found);
       shippingState = !missing ? 'done' : found.length ? 'some' : 'failed';
     } catch { if (version === mine) shippingState = 'failed'; }
   }
 
   async function phone() {
-    if (!product || checking) return;
+    if (!product || checking || unsure === 'checking') return;
     checking = true;
     try { await app.openOnPhone(product); } finally { checking = false; }
   }
   onMount(load);
+  // How long it was looked at, for suggestions (only on this TV, and only if they are on).
+  let since = 0;
+  $effect(() => { if (product && !unsure) since ||= Date.now(); });
+  onMount(() => () => { if (since && product) app.looked(product, Date.now() - since); });
   /** "Small", "Blue, Large": what makes an option different, from its specs or the end of its title. */
   const optionNames = $derived([...new Set(options.filter(inStock).map((o) => o.specs.filter(([k]) => !/^sku$/i.test(k)).map(([, v]) => v).join(', ') || o.title.replace(product?.title ?? '', '').replace(/^[\s\-–—:·]+/, '') || o.title))]);
 
   const image = $derived(product?.images[shown]?.url ?? product?.images[0]?.url ?? '');
+  const reach = $derived(product && shippingState !== 'loading' ? app.place.reach(product) : null);
+  /** The shop's price for it, with what this item adds. */
+  const cost = (o: ShippingOption) => {
+    const extra = product!.shipping.find((s) => s.coord === o.coord)?.extraCost ?? 0;
+    if (!extra) return o.price.amount ? formatListed(o.price) : 'free';
+    return product!.price.currency === o.price.currency ? formatListed({ ...o.price, amount: o.price.amount + extra }) : `${formatListed(o.price)} + ${formatListed({ ...product!.price, amount: extra })}`;
+  };
   const available = $derived(product ? inStock(product) : false);
 
   function add(goToCart: boolean) {
@@ -131,6 +154,7 @@
       <div>
         <p class="price big">{app.priceMain(product)}</p>
         {#if app.priceSub(product)}<p class="muted">{app.priceSub(product)}</p>{/if}
+        {#if unsure === 'failed'}<p class="warn">We couldn’t check whether this is still for sale.</p>{/if}
       </div>
       <div class="row">
         {#if ORDERING}
@@ -141,7 +165,7 @@
           {/if}
           <button class="btn" data-focusable onclick={share}>Share</button>
         {:else}
-          <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={phone}>{checking ? 'Checking it’s still there…' : available ? 'Buy on your phone' : 'See it on your phone'}</button>
+          <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={phone}>{checking || unsure === 'checking' ? 'Checking it’s still there…' : available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {/if}
         <button class="btn" data-focusable data-key="shop" onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
         <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name || app.shopName(product.pubkey)} picture={profile?.picture || app.face(product.pubkey).picture} />
@@ -167,6 +191,10 @@
       {#if product.format === 'physical'}
         <div class="stack ship">
           <h3>Shipping</h3>
+          {#if reach && reach.to === 'yes'}
+            <p>Delivers to {countryName(app.place.country)}{#if reach.by[0]}: <span class="price">{cost(reach.by[0])}</span>{/if}</p>
+          {:else if reach && reach.to === 'no'}<p class="warn">The shop doesn’t list delivery to {countryName(app.place.country)}.</p>{/if}
+          {#each reach?.collect.filter(Boolean) ?? [] as town (town)}<p>Collect in person: {town}</p>{/each}
           {#if shippingState === 'failed'}
             <p class="muted">We couldn’t load this shop’s shipping options.</p>
             <div class="row"><button class="btn" data-focusable data-key="shipping-retry" onclick={() => loadShipping(product!)}>Try again</button></div>
@@ -201,6 +229,7 @@
   .title { gap: 0.8rem; }
   .info h1 { font-size: 2.8rem; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .big { font-size: 3rem; }
+  .warn { color: var(--warn); }
   .summary { font-size: 1.8rem; }
   .desc { white-space: pre-line; overflow-wrap: anywhere; }
   .specs { display: grid; grid-template-columns: auto 1fr; gap: 0.6rem 2rem; margin: 0; }
