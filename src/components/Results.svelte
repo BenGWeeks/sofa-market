@@ -3,11 +3,12 @@
   import { app } from '../lib/app.svelte';
   import type { LiveList } from '../lib/market/live.svelte';
   import { countryName } from '../lib/market/places';
+  import { focusedKey } from '../lib/nav/focus';
   import Loading from './Loading.svelte';
   import ProductGrid from './ProductGrid.svelte';
   import Unreachable from './Unreachable.svelte';
   let { live, onretry, empty, autofocus = false }: { live: LiveList; onretry: () => void; empty: string; autofocus?: boolean } = $props();
-  $effect.pre(() => live.fit(app.place));
+  $effect.pre(() => live.fit(app.place, focusedKey()));
   $effect(() => app.place.want(app.place.on ? live.products : live.shown.slice(0, 60)));
   const waiting = $derived(live.loading || !live.ended || (app.place.on && app.place.asking > 0));
   const asked = $derived([app.place.filters.to && `deliver to ${countryName(app.place.country)}`, app.place.filters.from && `come from ${countryName(app.place.country)}`].filter(Boolean).join(' and '));

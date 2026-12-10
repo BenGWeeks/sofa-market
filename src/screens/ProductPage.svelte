@@ -31,17 +31,22 @@
       // Only remembered from an earlier visit? It is shown, but nobody has said yet that it is still for sale.
       const heard = app.catalog.cached(address), remembered = heard ?? app.visit().saved(address);
       unsure = heard || !remembered ? '' : 'checking';
-      product = remembered ?? (await app.catalog.check(address)).product;
+      if (remembered) product = remembered;
+      else {
+        const first = await app.catalog.check(address);
+        product = first.product;
+        unsure = first.sure ? '' : 'failed';
+      }
       loading = false;
       if (!product) return;
       void app.catalog.profile(product.pubkey).then((r) => { profile = r; }, () => {});
       details(product);
       if (!remembered) return;
       // Shown from memory: check it hasn't been sold, changed or taken down since.
-      const now = (await app.catalog.check(address)).product;
+      const { product: now, sure } = await app.catalog.check(address);
       if (now && (now.id !== product.id || !heard)) details(now);
       product = now;
-      unsure = '';
+      unsure = sure ? '' : 'failed';
     } catch {
       if (!product) down = true;
       else if (unsure) unsure = 'failed';
@@ -190,7 +195,7 @@
           {:else if shippingState === 'loading' && !shipping.length}<p class="muted">Looking up the shop’s shipping options…</p>
           {:else if shipping.length}
             {#each shipping as s (s.coord)}
-              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{:else} · anywhere{/if}</p>
+              <p>{s.title} · <span class="price">{formatListed(s.price)}</span>{#if s.duration} · {s.duration}{/if}{#if s.countries.length} · {s.countries.slice(0, 8).join(', ')}{s.countries.length > 8 ? '…' : ''}{/if}</p>
             {/each}
             {#if shippingState === 'some'}<p class="small muted">There may be more: part of the marketplace didn’t answer.</p>{/if}
           {:else if product.shipping.length}<p class="muted">This item’s shipping options couldn’t be found.</p>

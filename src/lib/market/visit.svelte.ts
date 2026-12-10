@@ -10,14 +10,18 @@
  *    since an old list of new things would be wrong.
  *  - The order comes from one seed (see ./rows), so Back finds everything where it was. Half an
  *    hour away from Home, and it is a new visit.
- *  - Rows further down are only read for as they come near.
+ *  - What is asked of relays is the same whatever was looked at on this TV: last time's shelf, the
+ *    newest listings, every category in this visit's order, and then who sells and who delivers all
+ *    of those. "Recently viewed" and "Suggested for you" are picked from that here, and something
+ *    looked at that isn't in it is simply not shown. So nothing about which rows are on screen may
+ *    decide what is read.
  */
 import { Bounded } from '../bounded';
 import { extend, listed, merged, type Catalog, type Listings } from './catalog';
 import { CATEGORIES, categoryLabel, categoryOf, homeworthy, tagsFor, type CategoryId } from './curate';
 import { unsuitableShops } from './unfit';
 import type { Place } from './place.svelte';
-import type { Product, ShippingOption } from './model';
+import type { Product } from './model';
 import { toSats, type Rates } from './price';
 import { Arranger, chance, MIN_ROW, plan, ROW_LENGTH, shuffled, type Shape } from './rows';
 import { MAX_SAVED, pack, unpack, type ShelfStore } from './saved';
@@ -32,6 +36,10 @@ const READS_AT_ONCE = 2;
 /** Asked of each relay for a category's row, which shows twelve. "See all" asks for more. */
 const ROW_READ = 60;
 const REST_AFTER_MS = 1500;
+/** Remembered listings asked about at once. */
+const SHELF_BATCH = 100;
+/** A picture's server is nobody's in particular if this many shops use it. */
+const SHARED_BY = 3;
 const SAVE_AFTER_MS = 2500;
 /** "See all" stops here. */
 export const MAX_ALL = 120;
@@ -45,6 +53,8 @@ export interface Row {
   /** No more can come: time for "See all". */
   done: boolean;
   early: boolean;
+  /** Made from what was looked at here: there is no "See all", and these cards stay without their picture. */
+  bare?: ReadonlySet<string>;
 }
 interface Spec extends Shape {
   label: string;
@@ -55,12 +65,15 @@ interface Spec extends Shape {
   /** More listings for it than the newest ones. */
   read?: (full?: boolean) => Promise<Listings>;
   fed: 'no' | 'reading' | 'yes';
+  /** Somebody didn't answer, so there may be more. */
+  gaps?: boolean;
+  personal?: boolean;
   /** Only if nothing else is left to show. */
   last?: boolean;
 }
 
 export interface VisitDeps {
-  catalog: Pick<Catalog, 'recent' | 'byTags' | 'byShops' | 'byMerchant' | 'cached' | 'confirm' | 'listen' | 'withdrawn' | 'forgetGaps'>;
+  catalog: Pick<Catalog, 'recent' | 'byTags' | 'byShops' | 'byMerchant' | 'cached' | 'confirm' | 'listen' | 'withdrawn' | 'forgetGaps' | 'remember'>;
   place: Place;
   store: ShelfStore;
   favourites: () => readonly string[];
@@ -68,6 +81,10 @@ export interface VisitDeps {
   viewed: () => readonly string[];
   /** A curator's picks, in their order, if this TV has a curator. */
   featured?: () => Promise<Product[]>;
+  /** Look up these shops' names and pictures. */
+  names: (pubkeys: string[]) => void;
+  /** The `data-key` of what has the focus. */
+  focused: () => string;
   rates: () => Rates;
   fiat: () => string;
 }
@@ -103,17 +120,21 @@ export class Visit {
   #queue: Spec[] = [];
   #laid = new Map<string, Spec>();
   #pool = new Bounded<string, Product>(3500);
-  #all = false;
   /** The newest listings have begun to come in, or have had their chance. */
   #heard = false;
-  #whenAll: (() => void)[] = [];
+  /** The main read has had its turn: time for who sells and who delivers, and for last time's shelf. */
+  #open = false;
+  #whenRead: (() => void)[] = [];
   #saved = new Bounded<string, Product>(MAX_SAVED);
-  #options: ShippingOption[] = [];
   #bad = { size: -1, shops: new Set<string>() };
   #wanted = ROWS_AT_FIRST;
   #reading = 0;
   #run = 0;
-  #asked = new Bounded<string, true>(1000);
+  /** In this order, whichever of them are on screen. */
+  #reads: Spec[] = [];
+  #shelfAsked = false;
+  #over = false;
+  #hosts = { size: -1, shared: new Set<string>() };
   #later: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
   #stop: () => void;
@@ -125,8 +146,9 @@ export class Visit {
     this.#arranger = new Arranger(seed, now / 1000);
     const last = unpack(deps.store.load(), now);
     for (const p of last.products) this.#saved.set(p.address, p);
-    this.#options = last.options;
-    deps.place.learn(last.options);
+    if (!last.products.length) deps.store.clear(); // too old, or kept in some earlier way
+    deps.catalog.remember(last.products);
+    deps.place.learn(last.options, true);
     this.#stop = deps.catalog.listen(() => this.#soon());
     this.#begin();
   }
@@ -134,7 +156,9 @@ export class Visit {
   /** Stop listening: there is a newer visit. */
   end(): void {
     this.#run++;
+    this.#over = true;
     this.#stop();
+    this.#tellRead();
     clearTimeout(this.#later);
     clearTimeout(this.#saving);
   }
@@ -145,27 +169,29 @@ export class Visit {
     this.#begin();
   }
 
+  /** Ask again for whatever didn't come: rows with gaps fill up where they are. */
   retry(): void {
     this.#d.catalog.forgetGaps();
+    for (const s of this.#reads) if (s.read && s.gaps && s.fed === 'yes') s.fed = 'no';
+    this.rows = this.rows.map((r) => (r.done && r.cards.length < ROW_LENGTH ? { ...r, done: false } : r));
+    this.complete = this.#shelfAsked = false;
     this.#read();
     this.#lay();
   }
 
-  /** The end of the page is coming near. */
+  /** The end of the page is coming near. This only shows more: everything is read for anyway. */
   more(): void {
     if (this.complete || this.rows.length < this.#wanted) return;
     this.#wanted = this.rows.length + ROWS_MORE;
     this.#lay();
   }
 
-  /**
-   * Read every row's listings now, not when it comes near, so there is enough to suggest from. It
-   * asks for the same things whoever is watching: nobody can tell from it what they like.
-   */
-  readAll(): Promise<void> {
-    this.#all = true;
-    return new Promise((done) => { this.#whenAll.push(done); this.#lay(); });
+  /** When every row's listings have been read for, so there is enough to suggest from. */
+  whenRead(): Promise<void> {
+    return new Promise((done) => { this.#whenRead.push(done); if (this.#allRead()) this.#tellRead(); });
   }
+  #allRead(): boolean { return this.ended && !this.#reading && !this.#reads.some((s) => s.read && s.fed !== 'yes'); }
+  #tellRead(): void { for (const done of this.#whenRead.splice(0)) done(); }
 
   /** Rates, names and the like came in. */
   changed(): void { this.#soon(); }
@@ -174,10 +200,9 @@ export class Visit {
   offer(row: { id: string; label: string; products: readonly Product[] }): void {
     if (this.#laid.has(row.id) || !row.products.length) return;
     const is = new Map(row.products.map((p, i) => [p.address, i]));
-    for (const p of row.products) this.#pool.set(p.address, p);
     this.#queue = this.#queue.filter((s) => s.id !== row.id);
     this.#extra = this.#extra.filter((s) => s.id !== row.id);
-    const spec: Spec = { id: row.id, label: row.label, order: 'given', perShop: ROW_LENGTH, held: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
+    const spec: Spec = { id: row.id, label: row.label, order: 'given', perShop: ROW_LENGTH, held: true, personal: true, at: is, fits: (p) => is.has(p.address), fed: 'yes' };
     this.#arranger.hold(row.products);
     this.#extra.push(spec);
     this.#queue.unshift(spec);
@@ -190,24 +215,33 @@ export class Visit {
 
   /** What a card stands for now: the newest version we have, else what we remembered. */
   saved(address: string): Product | undefined { return this.#saved.get(address); }
-  /** Everything good enough for Home that we hold and that may go in one more row, for suggestions. */
-  pool(): Product[] { return this.#good().filter((p) => this.#arranger.room(p)); }
+  /**
+   * Everything good enough for Home that we hold and that may go in one more row, for suggestions.
+   * Not those with a picture on a server of the shop's own, which would learn of the suggestion.
+   */
+  pool(): Product[] { return this.#good().filter((p) => this.#arranger.room(p) && this.#shared(p)); }
 
   // --- building -------------------------------------------------------------------------------
 
   #begin(): void {
     this.#run++;
+    this.#reading = 0;
+    this.#tellRead();
     this.#laid = new Map();
     this.#wanted = ROWS_AT_FIRST;
     this.complete = false;
     const just: Spec = { id: 'just', label: 'Just listed', order: 'newest', min: 1, fits: (p) => !!this.#d.catalog.cached(p.address), fed: 'yes' };
     this.#laid.set('just', just);
     this.rows = [{ id: 'just', label: just.label, cards: [], done: false, early: true }];
-    this.#queue = [...this.#extra, ...this.#specs()];
+    this.#queue = this.#specs();
+    this.#reads = [...this.#queue];
+    this.#queue.unshift(...this.#extra);
     this.#favouritesUntil = Date.now() + FAVOURITES_FIRST_MS;
     if (this.#queue.some((s) => s.id === 'favourites')) setTimeout(() => this.#lay(), FAVOURITES_FIRST_MS + 10);
     this.#read();
-    this.#lay();
+    const pool = this.#good();
+    this.#choose(pool);
+    this.#lay(pool);
   }
 
   #specs(): Spec[] {
@@ -216,10 +250,10 @@ export class Visit {
       const own = new Set(favourites);
       out.push({ id: 'favourites', label: 'From your favourite shops', perShop: Math.max(3, Math.ceil(ROW_LENGTH / favourites.length)), fits: (p) => own.has(p.pubkey), read: () => d.catalog.byShops(favourites), fed: 'no' });
     }
-    // Only from what this TV holds: asking for just these would tell the relays what was looked at.
+    // Only from what everybody's visit reads: asking for these would tell the relays what was looked at.
     if (viewed.length >= MIN_ROW) {
       const at = new Map(viewed.map((a, i) => [a, i]));
-      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, at, fits: (p) => at.has(p.address), fed: 'yes' });
+      out.push({ id: 'viewed', label: 'Recently viewed', order: 'given', perShop: ROW_LENGTH, personal: true, at, fits: (p) => at.has(p.address), fed: 'yes' });
     }
     if (d.featured) {
       const spec: Spec = { id: 'featured', label: 'Featured', order: 'given', min: 1, perShop: ROW_LENGTH, fits: () => false, fed: 'no', read: async () => {
@@ -252,23 +286,28 @@ export class Visit {
       if (count.size < 5) { spec.fits = () => false; return; }
       const rare = new Set([...count].filter(([id]) => id !== 'other').sort((a, b) => a[1] - b[1]).slice(0, Math.max(4, Math.floor(count.size / 2))).map(([id]) => id)).add('other');
       spec.fits = (p) => rare.has(categoryOf(p));
-    } else if (spec.id === 'spotlight' && !spec.shop) {
-      const by = new Map<string, number>();
-      for (const p of pool) by.set(p.pubkey, (by.get(p.pubkey) ?? 0) + 1);
-      const shop = shuffled([...by].filter(([, n]) => n >= MIN_ROW + 1).map(([k]) => k), `${this.seed}\nspotlight`, (k) => k)[0];
-      if (!shop) return;
-      spec.shop = shop;
-      spec.fits = (p) => p.pubkey === shop;
-      spec.read = () => this.#d.catalog.byShops([shop]);
-      spec.fed = 'no';
     }
+  }
+
+  /** The shop in the spotlight, as soon as one has enough. What it sells is read in its turn. */
+  #choose(pool: readonly Product[]): void {
+    const spec = this.#reads.find((s) => s.id === 'spotlight');
+    if (!spec || spec.shop) return;
+    const by = new Map<string, number>();
+    for (const p of pool) by.set(p.pubkey, (by.get(p.pubkey) ?? 0) + 1);
+    const shop = shuffled([...by].filter(([, n]) => n >= MIN_ROW + 1).map(([k]) => k), `${this.seed}\nspotlight`, (k) => k)[0];
+    if (!shop) return;
+    spec.shop = shop;
+    spec.fits = (p) => p.pubkey === shop;
+    spec.read = () => this.#d.catalog.byShops([shop]);
+    spec.fed = 'no';
   }
 
   // --- reading --------------------------------------------------------------------------------
 
   #read(): void {
     const run = this.#run, d = this.#d;
-    this.ended = this.down = false;
+    this.ended = this.down = this.#heard = this.#open = false;
     void (async () => {
       let failed = 0;
       const reads: (() => Promise<Listings>)[] = [() => d.catalog.recent(120), () => d.catalog.recent(500)];
@@ -276,81 +315,141 @@ export class Visit {
         try {
           let list: Listings | undefined = await read();
           if (first) this.partial = list.partial;
-          for (; list; list = list.later ? await list.later : undefined) { if (run !== this.#run) return; if (list.length) this.#heard = true; this.#take(list); }
+          for (; list; list = list.later ? await list.later : undefined) { if (run !== this.#run) return; if (list.length) this.#heard = true; if (!first) this.#open = true; this.#take(list); }
         } catch { failed++; }
       };
       // The small read first, so something shows soon; the big one once that has begun to answer, or has had its chance.
       const newest = reads[0]!();
-      setTimeout(() => { if (run === this.#run && !this.#heard) { this.#heard = true; this.#lay(); } }, REST_AFTER_MS);
+      setTimeout(() => { if (run === this.#run && !this.#heard) { this.#heard = true; this.#feed(); } }, REST_AFTER_MS);
       const rest = Promise.race([newest.catch(() => {}), new Promise((r) => setTimeout(r, REST_AFTER_MS))]).then(() => follow(reads[1]!));
       await Promise.all([follow(() => newest, true), rest, ...(d.place.on ? [follow(() => d.place.reaching())] : [])]);
       if (run !== this.#run) return;
       this.down = failed >= 2 && !this.rows[0]!.cards.length;
-      this.ended = true;
-      this.#lay();
+      this.ended = this.#heard = this.#open = true;
+      this.#take([]);
     })();
   }
 
-  #feed(spec: Spec): void {
-    if (!spec.read || spec.fed !== 'no' || this.#reading >= (this.#all ? READS_AT_ONCE * 2 : READS_AT_ONCE)) return;
-    const run = this.#run;
-    spec.fed = 'reading';
-    this.#reading++;
-    void (async () => {
-      try { for (let list: Listings | undefined = await spec.read!(); list && run === this.#run; list = list.later ? await list.later : undefined) this.#take(list); } catch { /* the row shows what there is, or not at all */ }
-      spec.fed = 'yes';
-      this.#reading--;
-      if (run === this.#run) this.#lay(); else this.#soon();
-    })();
+  /** Read for every row, a few at a time and always in the same order: never by what is on screen. */
+  #feed(): void {
+    // The newest listings first: on the same connections, anything else asked now would slow them down.
+    while (this.#heard && this.#reading < READS_AT_ONCE) {
+      const spec = this.#reads.find((s) => s.read && s.fed === 'no'), run = this.#run;
+      if (!spec) break;
+      spec.fed = 'reading';
+      spec.gaps = false;
+      this.#reading++;
+      void (async () => {
+        try {
+          for (let list: Listings | undefined = await spec.read!(); list && run === this.#run; list = list.later ? await list.later : undefined) {
+            void list.partial?.then((gaps) => { if (gaps) spec.gaps = true; });
+            this.#take(list);
+          }
+        } catch { spec.gaps = true; /* the row shows what there is, or not at all */ }
+        if (run !== this.#run) return;
+        spec.fed = 'yes';
+        this.#reading--;
+        this.#feed();
+        this.#lay();
+      })();
+    }
+    if (this.#allRead()) this.#tellRead();
   }
 
   #take(list: readonly Product[]): void {
     for (const p of list) this.#pool.set(p.address, p);
-    if (this.#d.place.on) this.#d.place.want(list);
-    this.#lay();
+    const pool = this.#good();
+    this.#choose(pool);
+    this.#feed();
+    this.#about(list);
+    this.#lay(pool);
     this.#saving ??= setTimeout(() => { this.#saving = undefined; this.#save(); }, SAVE_AFTER_MS);
+  }
+
+  #unasked: Product[] = [];
+  /** Who sells and who delivers these: asked for all that was read, so it can't tell what is on screen, or why. */
+  #about(list: readonly Product[]): void {
+    this.#d.names(list.map((p) => p.pubkey));
+    this.#unasked.push(...list);
+    if (!this.#open) return;
+    if (!this.#shelfAsked) { this.#shelfAsked = true; this.#unasked.push(...this.#askShelf()); }
+    this.#d.place.all(this.#unasked.splice(0));
+  }
+
+  /** Is what we remembered still for sale? All of it is asked about, shown or not. */
+  #askShelf(): Product[] {
+    const all = this.#saved.entries().map(([, p]) => p), ask = all.filter((p) => !this.#d.catalog.cached(p.address) && !this.#d.catalog.withdrawn(p.address));
+    this.#d.names(all.map((p) => p.pubkey));
+    const next = async (): Promise<void> => {
+      const some = ask.splice(0, SHELF_BATCH);
+      if (!some.length || this.#over) return;
+      const gone = await this.#d.catalog.confirm(some).catch(() => []);
+      if (this.#over) return;
+      if (gone.length) this.gone = new Set([...this.gone, ...gone]);
+      this.#lay();
+      return next();
+    };
+    void next(); void next();
+    return all;
   }
 
   // --- laying out -----------------------------------------------------------------------------
 
   #soon(): void { this.#later ??= setTimeout(() => { this.#later = undefined; this.#lay(); }, 80); }
 
-  /** Good enough for Home, and fitting the filters. This visit's, then what last time's adds. */
-  #good(): Product[] {
+  /** Good enough for Home, and fitting the filters. This visit's, then what last time's adds. `more`: for one list only. */
+  #good(more: readonly Product[] = []): Product[] {
     const all = new Map<string, Product>();
-    for (const [a, p] of this.#saved.entries()) if (!this.gone.has(a) && !this.#d.catalog.withdrawn(a)) all.set(a, p);
-    for (const [a] of this.#pool.entries()) { const p = this.#d.catalog.cached(a); if (p) all.set(a, p); else all.delete(a); }
+    for (const [a, p] of this.#saved.entries()) if (!this.gone.has(a) && !this.#d.catalog.withdrawn(a)) all.set(a, this.#d.catalog.cached(a) ?? p);
+    for (const a of [...this.#pool.entries().map(([x]) => x), ...more.map((p) => p.address)]) { const p = this.#d.catalog.cached(a); if (p) all.set(a, p); else all.delete(a); }
     const list = [...all.values()];
     if (this.#bad.size !== list.length) this.#bad = { size: list.length, shops: unsuitableShops(list) };
     const rates = this.#d.rates();
     return this.#d.place.pick(list.filter((p) => !this.#bad.shops.has(p.pubkey) && homeworthy(p, rates))).shown;
   }
 
-  #lay(): void {
-    const pool = this.#good();
-    const rows = this.rows.map((r) => this.#refresh(r, pool));
+  /** Is its picture somewhere that many shops use, so that asking for it tells the shop nothing? */
+  #shared(p: Product): boolean {
+    const size = this.#pool.size + this.#saved.size, host = (x: Product) => { try { return new URL(x.images[0]!.url).host; } catch { return ''; } };
+    if (this.#hosts.size !== size) {
+      const by = new Map<string, Set<string>>();
+      for (const [, x] of [...this.#saved.entries(), ...this.#pool.entries()]) { const h = host(x); if (h) (by.get(h) ?? by.set(h, new Set()).get(h)!).add(x.pubkey); }
+      this.#hosts = { size, shared: new Set([...by].filter(([, shops]) => shops.size >= SHARED_BY).map(([h]) => h)) };
+    }
+    return this.#hosts.shared.has(host(p));
+  }
+
+  #lay(pool: readonly Product[] = this.#good()): void {
+    const rows = this.rows.map((r) => this.#refresh(r, pool)).filter((r) => r.cards.length || r.id === 'just');
     while (rows.length < this.#wanted) {
       const row = this.#next(rows.length, pool);
       if (!row) break;
       rows.push(row);
     }
-    this.#feedAhead(rows.length);
     for (const [i, r] of rows.entries()) {
       const spec = this.#laid.get(r.id)!, done = r.cards.length >= ROW_LENGTH || (this.ended && spec.fed === 'yes');
       if (done !== r.done && !r.done) rows[i] = { ...r, done };
     }
     if (rows.length !== this.rows.length || rows.some((r, i) => r !== this.rows[i])) this.rows = rows;
-    this.complete = this.ended && rows.length < this.#wanted && !this.#reading && this.#queue.every((s) => s.fed === 'yes');
-    this.#check();
+    this.complete = this.#allRead() && rows.length < this.#wanted;
+    const news = rows.flatMap((r) => r.cards).filter((p) => !this.gone.has(p.address) && this.#d.catalog.withdrawn(p.address)).map((p) => p.address);
+    if (news.length) this.gone = new Set([...this.gone, ...news]);
   }
 
-  /** A row's cards as they are now, each in its place, with any new ones at the end. */
+  /**
+   * A row's cards as they are now, each in its place, with any new ones at the end. One that turns
+   * out not to fit the filters leaves, unless it has the focus: then it stays and its label says why.
+   */
   #refresh(r: Row, pool: readonly Product[]): Row {
     const spec = this.#laid.get(r.id)!;
     let changed = false;
-    const cards = r.cards.map((p) => { const now = this.#d.catalog.cached(p.address); if (now && now !== p) { changed = true; return now; } return p; });
+    const cards = r.cards.map((p) => { const now = this.#d.catalog.cached(p.address); if (now && now !== p) { changed = true; return now; } return p; })
+      .filter((p) => { const stays = this.gone.has(p.address) || this.#d.place.fits(p) || this.#d.focused().endsWith(p.address); changed ||= !stays; return stays; });
     const extra = r.done || cards.length >= ROW_LENGTH ? [] : this.#arranger.add(cards, this.#candidates(spec, pool), spec, r.early);
-    return changed || extra.length ? { ...r, cards: [...cards, ...extra] } : r;
+    return changed || extra.length ? this.#made(spec, { ...r, cards: [...cards, ...extra] }) : r;
+  }
+  #made(spec: Spec, row: Row): Row {
+    return spec.personal ? { ...row, bare: new Set([...(row.bare ?? []), ...row.cards.filter((p) => !this.#shared(p)).map((p) => p.address)]) } : row;
   }
 
   #candidates(spec: Spec, pool: readonly Product[]): Product[] {
@@ -368,48 +467,21 @@ export class Visit {
       if (!cards.length) continue;
       this.#queue = this.#queue.filter((s) => s !== spec);
       this.#laid.set(spec.id, spec);
-      return { id: spec.id, label: spec.label, ...(spec.shop ? { shop: spec.shop } : {}), cards, done: false, early };
+      return this.#made(spec, { id: spec.id, label: spec.label, ...(spec.shop ? { shop: spec.shop } : {}), cards, done: false, early });
     }
     return null;
   }
 
-  /** Read for the rows on screen that aren't full, then for the next ones. */
-  #feedAhead(shown: number): void {
-    // The newest listings first: on the same connections, anything else asked now would slow them down.
-    if (!this.#heard) return;
-    const short = this.rows.filter((r) => r.cards.length < ROW_LENGTH).map((r) => this.#laid.get(r.id)).filter((s): s is Spec => !!s);
-    const missing = Math.max(0, this.#wanted - shown) + 1;
-    for (const spec of [...this.#queue.filter((s) => s.id === 'favourites' || s.id === 'viewed'), ...short, ...this.#queue.filter((s) => s.read && s.fed === 'no').slice(0, this.#all ? Infinity : missing)]) this.#feed(spec);
-    if (this.#all && this.ended && !this.#reading && !this.#queue.some((s) => s.read && s.fed !== 'yes')) for (const done of this.#whenAll.splice(0)) done();
-  }
-
-  /** For what is on screen: who delivers it, and whether what we remembered is still for sale. */
-  #check(): void {
-    const cards = this.rows.flatMap((r) => r.cards);
-    this.#d.place.want(cards);
-    const news = cards.filter((p) => !this.gone.has(p.address) && this.#d.catalog.withdrawn(p.address)).map((p) => p.address);
-    if (news.length) this.gone = new Set([...this.gone, ...news]);
-    // Once the first answer is in, so it doesn't slow that down.
-    if (!this.rows[0]?.cards.length && !this.ended) return;
-    const unsure = cards.filter((p) => !this.#d.catalog.cached(p.address) && !this.gone.has(p.address) && !this.#asked.has(p.address)).slice(0, 80);
-    if (!unsure.length) return;
-    for (const p of unsure) this.#asked.set(p.address, true);
-    const run = this.#run;
-    void this.#d.catalog.confirm(unsure).then((gone) => {
-      if (run !== this.#run) return;
-      if (gone.length) this.gone = new Set([...this.gone, ...gone]);
-      this.#lay();
-    }, () => {});
-  }
-
-  /** For the next visit: what is on screen now, then some of everything else. */
+  /**
+   * For the next visit: some of everything that was read. Neither what is kept nor its order has
+   * anything to do with what was looked at, or suggested.
+   */
   #save(): void {
-    const sure = (p: Product) => !!this.#d.catalog.cached(p.address);
-    const viewed = this.#d.viewed().slice(0, ROW_LENGTH * 2).map((a) => this.#d.catalog.cached(a)).filter((p): p is Product => !!p);
-    const shown = [...viewed, ...this.rows.flatMap((r) => r.cards).filter(sure)], by = new Map<string, number>();
-    const rest = shuffled(this.#good().filter(sure), `${this.seed}\nsave`, (p) => p.address).filter((p) => { const k = categoryOf(p), n = by.get(k) ?? 0; by.set(k, n + 1); return n < 30; });
-    const keep = extend([...new Map(shown.map((p) => [p.address, p])).values()], rest);
-    if (keep.length) this.#d.store.save(pack(keep, this.#options = this.#d.place.optionsFor(keep.slice(0, MAX_SAVED))));
+    const by = new Map<string, number>();
+    const keep = shuffled(this.#good().filter((p) => !!this.#d.catalog.cached(p.address)), `${this.seed}\nsave`, (p) => p.address)
+      .filter((p) => { const k = categoryOf(p), n = by.get(k) ?? 0; by.set(k, n + 1); return n < 30; })
+      .slice(0, MAX_SAVED).sort((a, b) => (a.address < b.address ? -1 : 1));
+    if (keep.length) this.#d.store.save(pack(keep, this.#d.place.optionsFor(keep)));
   }
 
   // --- "See all" ------------------------------------------------------------------------------
@@ -421,8 +493,8 @@ export class Visit {
     if (!spec) return listed([]);
     this.#settle(spec, this.#good());
     const pick = (parts: Product[][]): Product[] => {
-      for (const p of parts.flat()) this.#pool.set(p.address, p);
-      const rest = this.#arranger.order(this.#candidates(spec, this.#good()), spec);
+      // Only for this list: what somebody opens has no say in what Home reads or keeps.
+      const rest = this.#arranger.order(this.#candidates(spec, this.#good(parts.flat())), spec);
       return extend(row?.cards.filter((p) => !this.gone.has(p.address)) ?? [], rest).slice(0, MAX_ALL);
     };
     const now = pick([]), reads = [d.catalog.recent(500), ...(spec.read ? [spec.read(true)] : []), ...(d.place.on ? [d.place.reaching()] : [])];

@@ -2,11 +2,11 @@
   import { app } from '../lib/app.svelte';
   import { inStock, type Product } from '../lib/market/model';
   import ShopName from './ShopName.svelte';
-  let { product: given, shops = true, autofocus = false, name = '' }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string } = $props();
+  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Without its picture, which would have to come from the shop's own server. */ bare?: boolean } = $props();
   const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone);
   const open = () => (gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
   const delivery = $derived(app.place.label(product));
-  const image = $derived(product.images[0]?.url ?? '');
+  const image = $derived(bare ? '' : product.images[0]?.url ?? '');
   const price = $derived(app.priceCard(product));
   let broken = $state('');
 </script>
@@ -22,7 +22,7 @@
     <p class="title">{product.title}</p>
     <p class="price" class:long={(price.amount + price.per).length > 12}><span>{price.amount}</span>{price.per}</p>
     <p class="small muted line">{app.priceSub(product) || '\u00a0'}</p>
-    {#if shops}<p class="small muted line"><ShopName pubkey={product.pubkey} /></p>{/if}
+    {#if shops}<p class="small muted line"><ShopName pubkey={product.pubkey} {ask} /></p>{/if}
   </div>
 </button>
 

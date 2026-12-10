@@ -22,6 +22,9 @@ export function focusables(scope: HTMLElement): HTMLElement[] {
   });
 }
 
+/** The `data-key` of what has the focus, or ''. */
+export const focusedKey = (): string => (document.activeElement as HTMLElement | null)?.dataset?.key ?? '';
+
 /** What scrolls around an element: the open dialog, or the page's content. The menu has none. */
 const paneOf = (el: HTMLElement): HTMLElement | null => el.closest<HTMLElement>('[data-focus-scope], [data-focus-home]');
 

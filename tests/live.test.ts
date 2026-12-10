@@ -127,6 +127,16 @@ describe('listings that arrive late', () => {
     expect(texts('.words .cat .name')).toEqual(['kitchen', 'clothing']);
   });
 
+  it('Categories: a flood of new tags doesn’t push out one on screen', async () => {
+    const flood = Array.from({ length: 30 }, (_, n) => item(`Thing ${n}`, 1, NOW, Array.from({ length: 40 }, (_x, i) => ['t', `a-${n}-${i}`])));
+    await start({ [GENERAL]: { after: 10, events: [item('Old mug')] }, [PLEB]: { after: 2500, events: [...flood, ...flood.slice(0, 2)] } }, { name: 'categories' });
+    await pass(1800);
+    expect(texts('.words .cat .name')).toEqual(['kitchen']);
+    await pass(6000);
+    expect(texts('.words .cat .name')[0]).toBe('kitchen');
+    expect(texts('.words .cat .name')).toHaveLength(120);
+  });
+
 });
 
 describe('what is on screen stays', () => {
@@ -140,6 +150,18 @@ describe('what is on screen stays', () => {
     document.querySelector<HTMLElement>('.card.gone')!.click();
     await pass(50);
     expect(app.router.current.screen.name).toBe('category');
+  });
+
+  it('one found gone, and then back on sale, can be opened again', async () => {
+    await start({ [GENERAL]: { after: 10, events: [item('Bowl')] } }, { name: 'category', tag: 'kitchen' });
+    await pass(3000);
+    const card = app.catalog.cached(addressOf('Bowl'))!;
+    // A check earlier in the visit didn't find it; the relays have it again since.
+    app.visit().gone = new Set([card.address]);
+    expect(app.latest(card)).toEqual({ product: card, gone: false });
+    const never = { ...card, address: addressOf('Cup') };
+    app.visit().gone = new Set([never.address]);
+    expect(app.latest(never).gone).toBe(true);
   });
 
   it('Shops: eighty shops on screen, and a late one doesn’t push any of them out', async () => {

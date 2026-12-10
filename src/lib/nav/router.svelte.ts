@@ -15,7 +15,7 @@ export type Dialog =
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void>; cancelLabel?: string; onCancel?: () => void | Promise<void> }
   | { kind: 'pair' }
   | { kind: 'country' }
-  | { kind: 'phone'; product: string; address: string; pubkey: string; unchecked: boolean; text: string; marketplace: string | null }
+  | { kind: 'phone'; product: string; address: string; pubkey: string; unchecked: boolean; /** There is none left: only to look at. */ soldOut: boolean; text: string; marketplace: string | null }
   | { kind: 'listening'; onText: (text: string) => void }
   | { kind: 'preview'; title: string; body: string; json: string };
 

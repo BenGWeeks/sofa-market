@@ -21,7 +21,7 @@ export class LiveList {
   ended = $state(false);
   down = $state(false);
   partial = $state.raw<Promise<boolean>>();
-  /** Those that fit the delivery filters. The same rule: what is on screen stays, new ones go after. */
+  /** Those that fit the delivery filters, the same way: new ones go after. One that turns out not to fit leaves, unless it has the focus. */
   shown = $state.raw<Product[]>([]);
   /** How many were left out only because they don't say. */
   unsaid = $state(0);
@@ -33,11 +33,11 @@ export class LiveList {
   #about = '';
 
   /** Call from an effect: it looks again whenever there are more listings, or more is known about them. */
-  fit(place: Place): void {
+  fit(place: Place, focused = ''): void {
     const { shown, unsaid } = place.pick(this.products), about = `${this.#run}\n${place.about}`, products = this.products;
     untrack(() => {
-      const here = new Set(products.map((p) => p.address));
-      const next = about === this.#fitted ? extend(this.shown.filter((p) => here.has(p.address)), shown) : shown;
+      const here = new Set(products.map((p) => p.address)), fits = new Set(shown.map((p) => p.address));
+      const next = about === this.#fitted ? extend(this.shown.filter((p) => here.has(p.address) && (fits.has(p.address) || focused.endsWith(p.address))), shown) : shown;
       this.#fitted = about;
       if (next.length !== this.shown.length || next.some((p, i) => p !== this.shown[i])) this.shown = next;
       this.unsaid = Math.max(0, unsaid);

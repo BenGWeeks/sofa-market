@@ -81,6 +81,10 @@ export class Catalog {
   private products = new Bounded<string, Product>(4000);
   /** The newest version seen of every listing, including ones that are closed, hidden or can't be read. */
   private versions = new Bounded<string, { at: number; id: string; gone?: boolean }>(10_000);
+  /** From an earlier day, by address: the newest version this TV has seen, until a relay sends it again or a newer one. */
+  private remembered = new Bounded<string, Product>(1000);
+  /** Of those: where a relay only had an older version, which proves nothing either way. */
+  private behind = new Bounded<string, true>(1000);
   private deletions = new Deletions();
   private profiles = new Bounded<string, MerchantProfile>(500);
   private checks = new Bounded<string, { at: number; now: Promise<Checked> }>(200);
@@ -122,12 +126,27 @@ export class Catalog {
         const p = this.products.get(address)?.id === ev.id ? this.products.get(address) : parseProduct(ev);
         this.versions.set(address, p ? version : { ...version, gone: true });
         if (p) this.products.set(address, p); else this.products.delete(address);
-      }
+      } else if (this.remembered.get(address)?.id === seen.id) this.behind.set(address, true);
       const p = this.current(address);
       if (p) out.push(p);
     }
     this.watchers.forEach((look) => look());
     return out.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** What was kept from an earlier day. A relay that still has an older version than that can't bring it back. */
+  remember(products: readonly Product[]): void {
+    for (const p of products) {
+      const seen = this.versions.get(p.address), version = { at: p.createdAt, id: p.id };
+      if (seen && !supersedes(version, seen)) continue;
+      this.versions.set(p.address, version);
+      this.remembered.set(p.address, p);
+    }
+  }
+  /** The kept version, while no relay has sent that one or a newer one. */
+  private kept(address: string): Product | undefined {
+    const p = this.remembered.get(address);
+    return p && this.versions.get(address)?.id === p.id && !this.products.has(address) ? p : undefined;
   }
 
   /** May this version be shown right now? */
@@ -278,7 +297,7 @@ export class Catalog {
       mine.now.then((r) => { if (!r.sure) forget(); }, forget);
     }
     const { product, sure } = await c.now;
-    return { product: product && (this.current(address) ?? null), sure };
+    return { product: product && (this.current(address) ?? (this.kept(address) === product && this.showable(product) ? product : null)), sure };
   }
 
   private async look(address: string): Promise<Checked> {
@@ -288,8 +307,15 @@ export class Catalog {
     const deletions = [this.learnDeletions([{ authors: [pubkey], '#a': [address] }], answered).all, ...(known ? [byId(known)] : [])];
     let sure = true;
     const found = (await this.byAddresses([address], () => { sure = false; }, { patient: true }, answered.enough))[0];
+    const kept = this.kept(address);
+    if (!found && kept && this.behind.has(address)) {
+      await Promise.all(deletions);
+      return this.showable(kept) ? { product: kept, sure: false } : { product: null, sure: true };
+    }
     if (!found) {
       if (!sure && !this.withdrawn(address)) throw new RelaysDownError();
+      // Cards that still show it must know. The same version coming back, or a newer one, undoes this.
+      this.versions.set(address, { at: 0, id: '', ...this.versions.get(address), gone: true });
       this.products.delete(address);
       return { product: null, sure: true };
     }
@@ -311,7 +337,7 @@ export class Catalog {
     let sure = true;
     await this.byAddresses(addresses, () => { sure = false; }, patient, (open) => !this.opts.marketRelays?.length || open === 0).catch(() => { sure = false; });
     await deletions.all;
-    return addresses.filter((a) => this.withdrawn(a) || (sure && !this.current(a)));
+    return addresses.filter((a) => this.withdrawn(a) || (sure && !this.current(a) && !this.behind.has(a)));
   }
 
   /** Called whenever there is news of a listing or a deletion. Returns how to stop. */
@@ -322,7 +348,7 @@ export class Catalog {
 
   /** We have heard that it is closed, deleted or past its time. Not just that we no longer remember it. */
   withdrawn(address: string): boolean {
-    const p = this.products.get(address);
+    const p = this.products.get(address) ?? this.kept(address);
     return p ? !this.showable(p) : !!this.versions.get(address)?.gone;
   }
 

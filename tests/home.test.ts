@@ -46,7 +46,7 @@ beforeEach(() => {
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
   Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
 });
-afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('rows', () => {
   it('appear as each has enough, below the ones there; nothing moves when slower relays answer', async () => {
@@ -139,6 +139,40 @@ describe('rows', () => {
     await pass(9000);
     expect(page()).toMatch(/Can’t reach the marketplaces/);
     expect(focused()).toBe('retry');
+    // The connection is back: "Try again" fills every row, in the same place.
+    setRelays({ [PLEB]: { after: 10, events: [...set('clothing', 14), ...set('food', 14)] } });
+    click('retry'); await pass(12_000);
+    expect(row('Just listed')!.cards).toHaveLength(12);
+    expect(rows().map((r) => r.label)).toEqual(expect.arrayContaining(['Clothing & Accessories', 'Food & Drink']));
+  });
+
+  it('"Try again" also fills a row whose own read failed, without moving what it has', { timeout: 20_000 }, async () => {
+    let fails = true;
+    const after = (f: { '#t'?: string[] }) => (fails && f['#t']?.includes('clothing') ? 'silent' : 10);
+    const filler = Array.from({ length: 520 }, (_, i) => item(`Thing ${i}`, i % 12, NOW + 1000 - i));
+    await start({ [PLEB]: { after: after as never, events: [...filler, ...Array.from({ length: 6 }, (_, i) => item(`Early ${i}`, i, NOW + 2000, [['t', 'clothing']])), ...set('clothing', 14)] } });
+    await pass(15_000);
+    for (let i = 0; i < 6; i++) { app.visit().more(); await pass(100); }
+    const had = row('Clothing & Accessories')!.cards;
+    expect(had.length).toBeGreaterThan(5);
+    expect(had.length).toBeLessThan(12);
+    fails = false;
+    app.visit().retry(); flush(); await pass(12_000);
+    expect(row('Clothing & Accessories')!.cards).toHaveLength(12);
+    expect(row('Clothing & Accessories')!.cards.slice(0, had.length)).toEqual(had);
+  });
+
+  it('a row that comes after the end goes below the buttons there, and takes no focus', async () => {
+    await start({ [PLEB]: { after: 10, events: [...set('clothing', 14), ...set('food', 14)] } });
+    await pass(12_000);
+    for (let i = 0; i < 6; i++) { app.visit().more(); await pass(100); }
+    const button = document.querySelector<HTMLElement>('[data-key="more-categories"]')!;
+    button.focus();
+    app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: app.visit().pool().slice(0, 6) });
+    await pass(300);
+    expect(row('Suggested for you')!.cards.length).toBeGreaterThanOrEqual(5);
+    expect(document.activeElement).toBe(button);
+    expect(button.compareDocumentPosition(row('Suggested for you')!.el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -179,6 +213,21 @@ describe('the last visit’s shelf', () => {
     await goBack(); await pass(9000);
     const again = document.querySelector<HTMLElement>(`[data-key="${key}"]`);
     if (again) { expect(again.classList.contains('gone')).toBe(true); again.click(); await pass(50); expect(app.router.current.screen.name).toBe('home'); }
+  });
+
+  it('an older copy on a relay doesn’t undo the newer one kept here, and nothing vouches for it', async () => {
+    await firstVisit();
+    const old = everything().map((e) => signed(shops[shops.findIndex((k) => getPublicKey(k) === e.pubkey)]!, 30402, e.tags.map((t) => (t[0] === 'price' ? ['price', '1', 'SATS'] : t)), '', e.created_at - 5000));
+    await start({ [PLEB]: { after: 10, events: old }, [CONDUIT]: { after: 10, events: old } });
+    await pass(12_000);
+    const cards = [...document.querySelectorAll<HTMLElement>('.content .card')];
+    expect(cards.length).toBeGreaterThan(10);
+    expect(cards.filter((c) => !/15,000 sats/.test(c.textContent!) || c.classList.contains('gone'))).toEqual([]);
+    cards[0]!.click(); await pass(9000);
+    expect(page()).toMatch(/15,000 sats/);
+    expect(page()).toMatch(/couldn’t check whether this is still for sale/);
+    click('phone'); await pass(5000);
+    expect(app.router.dialogs[0]!.dialog).toMatchObject({ kind: 'phone', unchecked: true });
   });
 
   it('says it couldn’t check when nobody answers', async () => {
@@ -223,6 +272,29 @@ describe('the delivery filters', () => {
     expect(page()).not.toMatch(/Italian mug/);
   });
 
+  describe('when a shop’s delivery is only known later', () => {
+    const late = (f: { kinds?: number[] }) => (f.kinds?.[0] === 30406 ? 1500 : 10);
+    const began = async () => {
+      localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
+      await start({ [PLEB]: { after: late as never, events } });
+    };
+    const italian = () => [...document.querySelectorAll<HTMLElement>('.content .card')].filter((c) => /^Italian/.test(c.querySelector('.title')!.textContent!));
+    const check = async () => {
+      await pass(600);
+      expect(italian().length).toBeGreaterThan(1);
+      const held = italian()[1]!;
+      held.focus(); await pass(9000);
+      // The others have gone. This one is where the viewer is, so it stays and says why it wouldn't fit.
+      expect(italian().every((c) => c.dataset.key === held.dataset.key || c.querySelector('.title')!.textContent === held.querySelector('.title')!.textContent)).toBe(true);
+      expect(held.isConnected).toBe(true);
+      expect(document.activeElement).toBe(held);
+      expect(held.querySelector('.where')!.textContent).toBe('Doesn’t deliver to UK');
+      expect(page()).toMatch(/British mug/);
+    };
+    it('listings that don’t fit after all leave Home', async () => { await began(); await check(); });
+    it('and a list', async () => { await began(); app.router.push({ name: 'category', tag: 'kitchen' }); await check(); expect(italian()).toHaveLength(1); });
+  });
+
   it.each([['category', { name: 'category', tag: 'kitchen' }], ['list', { name: 'list', id: 'home' }], ['search', { name: 'search', query: 'mug' }]] as const)('work on a %s page', async (_n, screen) => {
     localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true } }));
     await start({ [PLEB]: { after: 10, events } });
@@ -248,6 +320,25 @@ describe('the delivery filters', () => {
   });
 });
 
+it('the phone code of something that has just sold out doesn’t tell anyone to buy it', async () => {
+  const mug = (at: number, extra: string[][] = []) => item('Mug', 0, at, [['client', 'Plebeian Market'], ...extra]), pleb: FakeRelay = { after: 10, events: [mug(NOW)] };
+  await start({ [PLEB]: pleb });
+  await pass(5000);
+  app.router.push({ name: 'product', address: `30402:${pk(0)}:Mug` }); await pass(3000);
+  click('phone'); await pass(3000);
+  const says = () => document.querySelector('[role="dialog"]')!.textContent!;
+  expect(says()).not.toMatch(/sold out/);
+  pleb.events = [mug(NOW + 5, [['stock', '0']])]; // sold while the code is up
+  await pass(25_000);
+  expect(says()).toMatch(/sold out, so for now you can only look at it/);
+  expect(says()).not.toMatch(/buy it/);
+  app.router.back(); await pass(100);
+  await goBack(); app.router.push({ name: 'product', address: `30402:${pk(0)}:Mug` }); await pass(3000);
+  click('phone'); await pass(3000);
+  expect(says()).toMatch(/sold out/);
+  expect(says()).not.toMatch(/buy it/);
+});
+
 it('a card’s price fits its one line, so nothing moves when exchange rates arrive', async () => {
   await start({});
   const card = (amount: number, currency = 'SATS', per = '') => app.priceCard({ price: { amount, currency }, per });
@@ -259,10 +350,11 @@ it('a card’s price fits its one line, so nothing moves when exchange rates arr
 describe('suggestions', () => {
   const events = [...set('clothing', 20), ...set('food', 20), ...set('art', 20), ...set('electronics', 20), ...set('books', 20)];
   const KINDS = ['clothing', 'food', 'art', 'electronics', 'books'];
-  let asked = 0;
+  let asked = 0, forgotten = 0;
   /** Our own little server, with a made-up model: alike means the same kind. */
   const server = (can = true) => vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/capabilities') return new Response(JSON.stringify({ dictation: false, suggestions: can }));
+    if (url === '/api/vectors/forget') { forgotten++; return new Response('{"ok":true}'); }
     if (url !== '/api/vectors') throw new Error('offline');
     asked++;
     const { items } = JSON.parse(String(init!.body)) as { items: { id: string; text: string }[] };
@@ -270,7 +362,7 @@ describe('suggestions', () => {
   });
   const look = async (title: string, shop: number, ms: number) => { app.router.push({ name: 'product', address: `30402:${pk(shop)}:${title}` }); await pass(1500); await pass(ms); await goBack(); };
   const suggested = () => { for (let i = 0; i < 6; i++) app.visit().more(); return row('Suggested for you'); };
-  beforeEach(() => { asked = 0; });
+  beforeEach(() => { asked = forgotten = 0; });
 
   it('appear once three things were looked at, with a reason, and can be refused and undone', async () => {
     server();
@@ -311,18 +403,85 @@ describe('suggestions', () => {
     expect(rows().length).toBeGreaterThan(4);
   });
 
-  it('"Recently viewed" shows the latest first, without asking relays for just those', async () => {
+  describe('asks the same of every relay, whatever was looked at', () => {
+    /** So many newer things that what was looked at isn't among the newest, only in its category, on last time's shelf, or nowhere. */
+    const newer = Array.from({ length: 520 }, (_, i) => item(`Thing ${i}`, i % 12, NOW + 5000 - i));
+    const ships = (shop: number, n: number) => signed(shops[shop]!, 30406, [['d', `post-${n}`], ['title', 'Post'], ['price', '4', 'GBP'], ['service', 'standard'], ['country', 'GBR']], '', NOW);
+    const deep = KINDS.flatMap((k) => Array.from({ length: 20 }, (_, i) => item(`${k} ${i}`, i % 12, NOW - i, [['t', k], ['shipping_option', `30406:${pk(i % 12)}:post-${i}`]])));
+    const gone = Array.from({ length: 5 }, (_, i) => item(`Rare ${i}`, i, NOW - 90_000));
+    const who = shops.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `Shop ${i}` }), NOW));
+    const events = [...newer, ...deep, ...who, ...Array.from({ length: 20 }, (_, i) => ships(i % 12, i))];
+    const looked = (list: { pubkey: string; id: string; tags: string[][] }[]) => list.map((e, i) => { const title = e.tags[0]![1]!; return { address: `30402:${e.pubkey}:${title}`, id: e.id, title, text: `${title}. a thing`, at: Date.now() - i * 1000, how: 2 }; });
+    const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
+
+    async function visit(looks: object[], shelf: string, scrolls: number) {
+      const asked: string[] = [], relay = (events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { asked.push(JSON.stringify(f)); return 10; }) as never, events });
+      vi.setSystemTime(NOW * 1000 + 2_000_000);
+      vi.spyOn(Math, 'random').mockReturnValue(0.4);
+      localStorage.clear();
+      localStorage.setItem('sofa-market:last-visit', shelf);
+      if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
+      server();
+      await start({ [PLEB]: relay(events), [CONDUIT]: relay([]), [GENERAL]: relay([...events.slice(0, 560), ...who]), 'nos.lol': relay([]), 'relay.damus.io': relay([]), 'relay.primal.net': relay([]) });
+      await pass(2000);
+      const scroll = async () => { for (let i = 0; i < 8; i++) { if (i < scrolls) app.visit().more(); await pass(300); } };
+      await scroll(); await pass(30_000); await scroll();
+      return { asked, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
+    }
+
+    it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
+      const { shelf } = await visit([], '', 0);
+      expect((JSON.parse(shelf) as { products: unknown[] }).products.length).toBeGreaterThan(80);
+      const none = await visit([], shelf, 0), a = await visit(looked(from('food')), shelf, 8), b = await visit(looked([...from('art'), ...gone]), shelf, 2), c = await visit(looked(gone), shelf, 8);
+      expect(a.rows.find((r) => r.label === 'Recently viewed')?.cards).toEqual(from('food').map((e) => e.tags[0]![1]));
+      expect(a.rows.map((r) => r.label)).toContain('Suggested for you');
+      expect(a.asked.length).toBeGreaterThan(40);
+      for (const [name, is] of Object.entries({ a, b, c })) expect({ name, extra: is.asked.filter((f) => !none.asked.includes(f)).map((f) => f.slice(0, 200)), same: is.asked.join() === none.asked.join() }).toEqual({ name, extra: [], same: true });
+      // What nobody's visit would have read isn't shown, rather than asked for.
+      expect(c.rows.map((r) => r.label)).not.toContain('Recently viewed');
+      expect([...a.asked, ...b.asked, ...c.asked].filter((f) => /Rare/.test(f))).toEqual([]);
+      // Nor does what is kept for the next visit tell one from another.
+      expect([a.shelf, b.shelf, c.shelf].map((x) => JSON.parse(x).products)).toEqual([0, 1, 2].map(() => JSON.parse(none.shelf).products));
+      const kept = (JSON.parse(a.shelf) as { products: { address: string }[] }).products.map((p) => p.address);
+      expect(kept).toEqual([...kept].sort());
+    });
+  });
+
+  it('"Recently viewed" shows the latest first, and no picture that only the shop’s own server has', async () => {
     server(false);
+    const own = item('food 0', 0, NOW + 1, [['t', 'food']]), mine = signed(shops[0]!, 30402, own.tags.map((t) => (t[0] === 'image' ? ['image', 'https://shop-zero.example/a.jpg'] : t)), '', NOW + 2);
+    await start({ [PLEB]: { after: 10, events: [...events, mine] } });
+    await pass(9000);
+    for (const i of [0, 1, 2, 3, 4]) await look(`food ${i}`, i, 4000);
+    await pass(6000);
+    await start({ [PLEB]: { after: 10, events: [...events, mine] } });
+    await pass(9000);
+    for (let i = 0; i < 8; i++) { app.visit().more(); await pass(300); }
+    const viewed = row('Recently viewed')!;
+    expect(viewed.cards).toEqual(['food 4', 'food 3', 'food 2', 'food 1', 'food 0']);
+    expect(viewed.all).toBe(false); // there is no more of it
+    expect([...viewed.el.querySelectorAll('.card')].map((c) => !!c.querySelector('img'))).toEqual([true, true, true, true, false]);
+  });
+
+  it('stop being worked out when Home is left, and carry on from there', async () => {
+    const signals: AbortSignal[] = [];
+    server();
+    const answer = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url !== '/api/vectors') return answer(url, init);
+      signals.push(init!.signal!);
+      return signals.length > 1 ? answer(url, init) : new Promise((_, no) => init!.signal!.addEventListener('abort', () => no(init!.signal!.reason as Error)));
+    });
     await start({ [PLEB]: { after: 10, events } });
     await pass(9000);
-    for (const i of [1, 2, 3, 4, 5]) await look(`food ${i}`, i, 4000);
-    await pass(6000);
-    const seen: string[] = [];
-    await start({ [PLEB]: { after: (f: { '#d'?: string[] }) => { if (f['#d']) seen.push(f['#d'].join()); return 10; }, events } } as never);
-    await pass(9000);
-    for (let i = 0; i < 4; i++) { app.visit().more(); await pass(2000); }
-    expect(row('Recently viewed')!.cards).toEqual(['food 5', 'food 4', 'food 3', 'food 2', 'food 1']);
-    expect(seen.filter((d) => d.split(',').every((x) => /^food [1-5]$/.test(x)))).toEqual([]);
+    for (const i of [1, 2, 3]) await look(`food ${i}`, i, 5000);
+    await pass(3000);
+    expect(signals.map((s) => s.aborted)).toEqual([false]);
+    app.router.push({ name: 'settings' }); await pass(20_000);
+    expect(signals.map((s) => s.aborted)).toEqual([true]);
+    await goBack(); await pass(3000);
+    suggested(); await pass(300);
+    expect(suggested()).toBeDefined();
   });
 
   it('can be switched off and cleared in Settings, at once', async () => {
@@ -343,6 +502,8 @@ describe('suggestions', () => {
     await pass(300);
     expect(app.looks.looks).toHaveLength(0);
     expect(localStorage.getItem('sofa-market:looked-at')).not.toMatch(/food/);
+    expect(localStorage.getItem('sofa-market:last-visit')).toBeNull(); // until the next read makes a new one
+    expect(forgotten).toBe(1);
     app.router.tabTo({ name: 'home' }); await pass(9000);
     expect(suggested()).toBeUndefined();
   });

@@ -51,13 +51,20 @@ export class Suggester {
   #known = new Bounded<string, Int8Array>(1500);
   constructor(private readonly fetch: Fetch) {}
 
-  /** Fills in what isn't known yet, a few at a time. Throws if the server can't. */
-  async #learn(items: readonly { id: string; text: string }[], wanted: () => boolean): Promise<void> {
-    const ask = [...new Map(items.filter((i) => i.text && !this.#known.get(i.id)).map((i) => [i.id, i])).values()];
+  /** Forget all that was worked out, here and on the server's disk. */
+  forget(): void {
+    this.#known = new Bounded(1500);
+    void this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', referrerPolicy: 'same-origin' }).catch(() => {});
+  }
+
+  /** Fills in what isn't known yet, a few at a time. Throws if the server can't, or once nobody wants it. */
+  async #learn(items: readonly { id: string; text: string }[], signal?: AbortSignal): Promise<void> {
+    // By id, so that neither the server nor what it keeps can tell what was looked at from what it is compared with.
+    const ask = [...new Map(items.filter((i) => i.text && !this.#known.get(i.id)).map((i) => [i.id, i])).values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (let i = 0; i < ask.length; i += BATCH) {
-      if (!wanted()) return;
+      signal?.throwIfAborted();
       const some = ask.slice(i, i + BATCH);
-      const r = await this.fetch('/api/vectors', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'Content-Type': 'application/json' }, cache: 'no-store', referrerPolicy: 'same-origin', body: JSON.stringify({ items: some.map(({ id, text }) => ({ id, text })) }) });
+      const r = await this.fetch('/api/vectors', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'Content-Type': 'application/json' }, cache: 'no-store', referrerPolicy: 'same-origin', ...(signal ? { signal } : {}), body: JSON.stringify({ items: some.map(({ id, text }) => ({ id, text })) }) });
       const vectors = r.ok ? ((await r.json()) as { vectors?: unknown }).vectors : null;
       if (!Array.isArray(vectors) || vectors.length !== some.length) throw new Error('no vectors');
       some.forEach(({ id }, n) => { const v = bytes(vectors[n]); if (v) this.#known.set(id, v); });
@@ -68,8 +75,8 @@ export class Suggester {
   static enough(looks: Looks, shops: readonly Shop[]): boolean { return looks.on && looks.looks.length + shops.length >= MIN_SIGNALS; }
 
   /** The row, best first; [] if there is too little to go on or nothing is really alike. Never throws. */
-  async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; wanted?: () => boolean } = {}): Promise<Pick[]> {
-    const now = opts.now ?? Date.now(), wanted = opts.wanted ?? (() => true);
+  async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; signal?: AbortSignal } = {}): Promise<Pick[]> {
+    const now = opts.now ?? Date.now();
     if (!looks.on) return [];
     const good = pool.filter(learnable), known = new Map(pool.map((p) => [p.address, p]));
     const signals: (Omit<Signal, 'vector'> & { id: string; text: string })[] = looks.looks.slice(0, MAX_SIGNALS).map((l) => {
@@ -93,9 +100,9 @@ export class Suggester {
     const rest = newest.filter((p) => !has.has(p)).map((p) => ({ p, at: chance(`others\n${p.address}`) })).sort((a, b) => b.at - a.at).map((x) => x.p);
     const candidates = [...alike, ...rest].slice(0, MAX_COMPARED);
     try {
-      await this.#learn([...signals, ...looks.refused, ...candidates.map((p) => ({ id: p.id, text: describe(p) }))], wanted);
+      await this.#learn([...signals, ...looks.refused, ...candidates.map((p) => ({ id: p.id, text: describe(p) }))], opts.signal);
     } catch { return []; }
-    if (!wanted()) return [];
+    if (opts.signal?.aborted) return [];
 
     const of = new Map(candidates.map((p) => [p.address, p]));
     const picked = suggest(

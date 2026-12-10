@@ -8,6 +8,13 @@
 
   const visit = app.enterHome();
   let end = $state<HTMLElement>();
+  /** Where the buttons at the end went, once there was an end: a row that comes after that goes below them, and moves nothing. */
+  let ended = $state(visit.complete ? visit.rows.length : 0);
+  $effect.pre(() => {
+    const n = visit.rows.length;
+    if (!visit.complete && n === 1) ended = 0; // starting over
+    else if (ended > n || (!ended && visit.complete && (n > 1 || !visit.down))) ended = n;
+  });
   // Rows are read for a screen before they are needed. Looked at again whenever one is added.
   $effect(() => {
     void visit.rows.length;
@@ -29,17 +36,18 @@
   </header>
   <FilterBar />
   <FavouriteShops />
-  {#each visit.rows as row (row.id)}
+  {#each ended ? visit.rows.slice(0, ended) : visit.rows as row (row.id)}
     {#if row.id === 'just'}<ProductRow {row} waiting={!visit.ended} down={visit.down} partial={visit.partial} onretry={() => visit.retry()} />
     {:else}<ProductRow {row} />{/if}
   {/each}
-  {#if !visit.complete}<div bind:this={end}><Loading text="Looking for more…" /></div>
-  {:else if visit.rows.length > 1 || !visit.down}
+  {#if ended}
     <div class="row">
       <button class="btn" data-focusable data-key="more-categories" onclick={() => app.router.tabTo({ name: 'categories' })}>All categories</button>
       <button class="btn" data-focusable data-key="more-shops" onclick={() => app.router.tabTo({ name: 'shops' })}>All shops</button>
     </div>
+    {#each visit.rows.slice(ended) as row (row.id)}<ProductRow {row} />{/each}
   {/if}
+  {#if !visit.complete}<div bind:this={end}><Loading text="Looking for more…" /></div>{/if}
 </section>
 
 <style>

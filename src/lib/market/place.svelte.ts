@@ -51,16 +51,17 @@ export class Place {
     this.store.save({ country: code, filters: this.filters });
   }
 
-  learn(options: readonly ShippingOption[]): void {
+  /** `old`: remembered from another day, so good for a first look and still asked for. */
+  learn(options: readonly ShippingOption[], old = false): void {
     if (!options.length) return;
-    this.#delivery.learn(options);
+    this.#delivery.learn(options, old);
     this.tick++;
   }
   /** Look up the shipping options these listings refer to, if we haven't yet. Never throws. */
   want(products: readonly Product[]): void {
     const now = Date.now();
     for (const p of products) for (const { coord } of p.shipping) {
-      if (this.#delivery.has(coord) || now - (this.#asked.get(coord) ?? -Infinity) < KEEP_MS || this.#queue.has(coord)) continue;
+      if (this.#delivery.fresh(coord) || now - (this.#asked.get(coord) ?? -Infinity) < KEEP_MS || this.#queue.has(coord)) continue;
       if (this.#queue.size < 1000) this.#queue.add(coord);
     }
     if (this.#queue.size) this.#timer ??= setTimeout(() => { this.#timer = undefined; void this.#ask(); }, GATHER_MS);
@@ -71,10 +72,21 @@ export class Place {
     for (const c of coords) { this.#queue.delete(c); this.#asked.set(c, Date.now()); }
     this.asking++;
     // A failed read may be tried again the next time one of them is on screen.
-    const forget = () => { for (const c of coords) if (!this.#delivery.has(c)) this.#asked.delete(c); };
+    const forget = () => { for (const c of coords) if (!this.#delivery.fresh(c)) this.#asked.delete(c); };
     try { this.learn(await this.catalog.shippingOptions(coords, forget)); } catch { forget(); } finally { this.asking--; }
     await this.#ask();
   }
+
+  #survey: { at: number; done: Promise<void> } | null = null;
+  /** Who delivers where, as far as the relays have it: one question for everybody, good for a while. */
+  #everyone(now = Date.now()): Promise<void> {
+    if (this.#survey && now - this.#survey.at < KEEP_MS) return this.#survey.done;
+    const mine = this.#survey = { at: now, done: this.catalog.allShipping().then((all) => this.learn(all)) };
+    mine.done.catch(() => { if (this.#survey === mine) this.#survey = null; });
+    return mine.done;
+  }
+  /** The same as `want` for a great many: what everybody's options don't have is looked up after that. */
+  all(products: readonly Product[]): void { void this.#everyone().catch(() => {}).then(() => this.want(products)); }
 
   reach(p: Product): Reach { void this.tick; return this.#delivery.of(p); }
   label(p: Product): string { return label(this.reach(p), this.filters, this.country); }
@@ -98,7 +110,7 @@ export class Place {
     const now = Date.now(), had = this.#reaching;
     if (had && had.country === this.country && now - had.at < KEEP_MS) return had.list;
     const list = (async () => {
-      this.learn(await this.catalog.allShipping());
+      await this.#everyone();
       const shops = this.#delivery.shopsReaching();
       return shops.length ? this.catalog.byShops(shops, 500) : listed([]);
     })();

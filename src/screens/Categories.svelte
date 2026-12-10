@@ -12,7 +12,7 @@
   const ask = () => app.catalog.recent(500);
   const load = () => live.read(ask);
   /** What shops write themselves, without the tags that don't say what a thing is. */
-  const categories = $derived(inOrder<Category>(live, 'categories', (l) => Catalog.categories(l, 1000).filter((c) => meansSomething(c.tag)), (c) => c.tag, 60));
+  const categories = $derived(inOrder<Category>(live, 'categories', (l) => Catalog.categories(l, Infinity).filter((c) => meansSomething(c.tag)), (c) => c.tag, 60));
   onMount(() => void live.open(ask, (l) => app.catalog.standing(l)));
 </script>
 
