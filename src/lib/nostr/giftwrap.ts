@@ -84,17 +84,15 @@ export function assertGiftWrap(ev: NostrEvent, parties: { recipient: string; buy
 
 export class UnwrapError extends Error {}
 
-const expired = (ev: { tags: string[][] }, now: number): boolean => {
-  const at = Number(ev.tags.find((t) => t[0] === 'expiration')?.[1] ?? NaN);
-  return at > 0 && at <= now;
-};
+/** NIP-40: when an envelope stops counting, and with it what is inside (Unix seconds), or null. */
+export const expiryOf = (ev: { tags: string[][] }): number | null => Number(ev.tags.find((t) => t[0] === 'expiration')?.[1]) || null;
 
 /** Open the outer layer: says who sealed it, but not yet what it says. */
 export async function openWrap(wrap: NostrEvent, signer: RemoteSigner, now = Date.now() / 1000): Promise<NostrEvent> {
   if (wrap.kind !== GIFT_WRAP_KIND) throw new UnwrapError('Not a gift wrap');
   if (!looksLikeNip44(wrap.content)) throw new UnwrapError('Not a NIP-44 message');
   if (!verified(wrap)) throw new UnwrapError('Bad signature');
-  if (expired(wrap, now)) throw new UnwrapError('Expired');
+  if ((expiryOf(wrap) ?? Infinity) <= now) throw new UnwrapError('Expired');
   const seal = parseJson(await signer.nip44Decrypt(wrap.pubkey, wrap.content)) as NostrEvent;
   if (seal?.kind !== SEAL_KIND || !Array.isArray(seal.tags) || typeof seal.content !== 'string' || !verifyEvent(seal)) throw new UnwrapError('Bad seal');
   // NIP-59: "Tags MUST always be empty in a kind:13."

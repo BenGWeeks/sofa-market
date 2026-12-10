@@ -8,7 +8,7 @@ import { generateSecretKey } from 'nostr-tools/pure';
 import { Cart, type CartLine } from '../../src/lib/market/cart';
 import { Dispatcher } from '../../src/lib/market/dispatch';
 import type { Checkup } from '../../src/lib/market/fresh';
-import { currentOf, OrderHistory, payable, type OrderRecord, type PaymentAttempt, type Saved } from '../../src/lib/market/history';
+import { OrderHistory, stepOf, unresolvedOf, type Step, type OrderRecord, type PaymentAttempt, type Saved } from '../../src/lib/market/history';
 import type { OrderDraft, Delivery } from '../../src/lib/market/order';
 import { Orders, type OrderDeps, type OrderForm, type PlaceResult } from '../../src/lib/market/orders';
 import { parseProduct } from '../../src/lib/market/parse';
@@ -49,8 +49,6 @@ export class World {
     metadata: '[["text/plain","Mug shop"]]', min: 1000, max: 1e12, invoices: [], verify: true, down: false, callback: 'https://pay.provider.example/cb',
   };
   signedIn = true;
-  /** This window has the lock on orders. */
-  alone = true;
   /** Called before each delivery: throw to pull the plug there. */
   beforePut: (relay: string, wrap: NostrEvent) => void = () => {};
   storageFull = false;
@@ -129,12 +127,11 @@ export class World {
       save: (r: Saved) => { if (this.storageFull) throw new Error('QuotaExceededError'); this.disk.set('orders', JSON.stringify(r)); },
     };
     const skip = { load: (who: string) => JSON.parse(this.disk.get(`skip:${who}`) ?? '[]') as unknown, save: (who: string, ids: string[]) => { this.disk.set(`skip:${who}`, JSON.stringify(ids)); } };
-    this.history = new OrderHistory(store, () => this.now);
+    this.history = new OrderHistory(store).open({ held: true });
     this.dispatcher = new Dispatcher(true, { now: () => this.now });
     this.orders = new Orders({
       dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, directories: [DIRECTORY], fetch: this.fetch, skipStore: skip,
       account: () => (this.signedIn ? { signer: this.phone, pubkey: this.phone.pubkey } : null),
-      alone: () => this.alone,
       rates: () => this.rates,
       refreshRates: async () => { if (!this.refreshed) throw new Error('offline'); this.rates = { rates: this.refreshed, at: this.now }; return this.rates; },
       now: () => this.now, lud16Payment: this.lud16Payment,
@@ -152,9 +149,11 @@ export class World {
   }
   async place(form = this.form(), orHere = false): Promise<PlaceResult> { return this.orders.place(form, await this.draft(form), this.cartLines, orHere); }
   get record(): OrderRecord { return this.history.get(ORDER_ID)!; }
-  /** The invoice a buyer would see as a code to scan, and the attempt the order is on, shown or not. */
-  get due(): PaymentAttempt | null { return payable(this.record, this.now); }
-  get current(): PaymentAttempt | undefined { return currentOf(this.record); }
+  /** What the order's page would show. */
+  get step(): Step { return stepOf(this.record, this.now, this.orders.readAt); }
+  /** The invoice a buyer would see as a code to scan, and the latest one, shown or not. */
+  get due(): PaymentAttempt | null { return this.step === 'pay' ? unresolvedOf(this.record)[0]! : null; }
+  get current(): PaymentAttempt | undefined { return this.record.attempts.at(-1); }
   /** The buyer's wallet pays: the latest invoice of the provider's, unless another is named. */
   pay(n = this.provider.invoices.length - 1, proof?: string): void { Object.assign(this.provider.invoices[n]!, { settled: true, proof }); }
 

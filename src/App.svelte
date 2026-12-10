@@ -19,6 +19,7 @@
   import Category from './screens/Category.svelte';
   import Search from './screens/Search.svelte';
   import ProductPage from './screens/ProductPage.svelte';
+  import AlreadyOpen from './screens/AlreadyOpen.svelte';
   import CartScreen from './screens/Cart.svelte';
   import Checkout from './screens/Checkout.svelte';
   import Orders from './screens/Orders.svelte';
@@ -146,6 +147,7 @@
       {:else if screen.name === 'search'}<Search initial={screen.query ?? ''} />
       {:else if screen.name === 'product'}<ProductPage address={screen.address} />
       {:else if ORDERING && screen.name === 'cart'}<CartScreen />
+      {:else if ORDERING && app.ordersHere !== 'yes' && ['checkout', 'orders', 'order'].includes(screen.name)}<AlreadyOpen />
       {:else if ORDERING && screen.name === 'checkout'}<Checkout merchant={screen.merchant} />
       {:else if ORDERING && screen.name === 'orders'}<Orders />
       {:else if ORDERING && screen.name === 'order'}<OrderPage orderId={screen.orderId} />

@@ -46,6 +46,8 @@ class AppState {
   history = new OrderHistory(localHistoryStore());
   historyTick = $state(0);
   #window = new OnlyWindow();
+  /** Whether this is the one window that may show and change orders: until it is, they aren't even read. */
+  ordersHere = $state<'asking' | 'yes' | 'no'>('asking');
   /** Saved delivery addresses: ciphertext only, locked to the signed-in key (see market/addresses). */
   addresses = new AddressBook(localAddressStore());
   addressTick = $state(0);
@@ -81,7 +83,6 @@ class AppState {
     relays: this.config.readRelays,
     directories: this.config.profileRelays,
     skipStore: localSkipStore(),
-    alone: () => this.#window.held,
     fetch: (input, init) => fetch(input, init),
     account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
     rates: () => ({ rates: this.rates, at: this.ratesAt }),
@@ -99,10 +100,7 @@ class AppState {
   constructor() {
     // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
     if (!ORDERING) return;
-    try {
-      const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
-      if (isSavedSession(saved)) this.adopt(resumeSession(saved), saved, false);
-    } catch { /* no saved session */ }
+    this.followSession();
   }
 
   start(): void {
@@ -112,14 +110,22 @@ class AppState {
     void this.refreshRates();
     void this.refreshDictation();
     if (!ORDERING) return;
-    void this.#window.claim().then((held) => {
-      if (!held) { this.toast('Sofa Market is open in another window, so nothing can be ordered in this one.', 'error'); return; }
-      // The power went after an order was saved and before its cart was emptied? Empty it now.
-      for (const merchant of this.cart.byMerchant().keys()) if (this.history.spent(this.cart.revision(merchant))) { this.cart.clearMerchant(merchant); this.cartChanged(); }
-      // Finish whatever was interrupted: an order on its way out, a receipt still owed.
-      void this.orders.work();
-      setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
-    });
+    // Another window signed out, or in with another key (null: its storage was cleared).
+    window.addEventListener('storage', (e) => { if (e.key === SESSION_KEY || e.key === null) this.followSession(); });
+    void this.openOrders();
+  }
+
+  /** Read the orders, if no other window has them. */
+  async openOrders(): Promise<void> {
+    if (!(await this.#window.claim())) { this.ordersHere = 'no'; return; }
+    this.history.open(this.#window);
+    this.ordersHere = 'yes';
+    this.historyChanged();
+    // The power went after an order was saved and before its cart was emptied? Empty it now.
+    for (const merchant of this.cart.byMerchant().keys()) if (this.history.spent(this.cart.revision(merchant))) { this.cart.clearMerchant(merchant); this.cartChanged(); }
+    // Finish whatever was interrupted: an order on its way out, a receipt still owed.
+    void this.orders.work();
+    setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
   }
 
   async refreshDictation(): Promise<void> {
@@ -214,13 +220,29 @@ class AppState {
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
   }
 
+  /** Be signed in as whoever the stored session says, in every window at once. */
+  private followSession(): void {
+    let saved: unknown = null;
+    try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* as if there were none */ }
+    const next = isSavedSession(saved) ? saved : null;
+    if ((next?.userPubkey ?? '') === this.userPubkey) return;
+    if (this.userPubkey) void this.leave();
+    try { if (next) this.adopt(resumeSession(next), next, false); } catch { /* not a session we can use */ }
+  }
+
   async signOut(): Promise<void> {
+    localStorage.removeItem(SESSION_KEY);
+    await this.leave();
+  }
+
+  private async leave(): Promise<void> {
     const leaving = this.signer;
     this.signer = null;
     this.userPubkey = '';
     this.orders?.forget();
-    localStorage.removeItem(SESSION_KEY);
     this.setMode('dry-run');
+    // What is on screen, or typed in at checkout, was theirs.
+    if (['checkout', 'orders', 'order'].includes(this.router.current.screen.name)) this.router.tabTo({ name: 'home' });
     try { await leaving?.close?.(); } catch { /* ignore */ }
   }
 

@@ -82,13 +82,15 @@ export function lnurlEndpoint(address: string): string {
   return `https://${m[2]}/.well-known/lnurlp/${m[1]}`;
 }
 
-/** LUD-06: an array of arrays, with exactly one `text/plain` entry. Throws for anything else. */
+/** LUD-06: an array of arrays, with exactly one `text/plain` entry and at most one picture. Throws for anything else. */
 export function readMetadata(metadata: unknown): string {
   let list: unknown = null;
   try { if (typeof metadata === 'string') list = JSON.parse(metadata); } catch { /* refused below */ }
-  const plain = Array.isArray(list) && list.every((e) => Array.isArray(e) && typeof e[0] === 'string') ? (list as unknown[][]).filter((e) => e[0] === 'text/plain') : [];
-  if (plain.length !== 1 || typeof plain[0]![1] !== 'string') throw new LnurlError('The payment provider’s answer is incomplete.');
-  return clean(plain[0]![1], 120);
+  const entries = Array.isArray(list) && list.every((e) => Array.isArray(e) && typeof e[0] === 'string') ? (list as [string, unknown][]) : [];
+  const plain = entries.filter(([type]) => type === 'text/plain').map(([, text]) => text), images = entries.filter(([type]) => type.startsWith('image/'));
+  if (plain.length !== 1 || typeof plain[0] !== 'string' || images.length > 1) throw new LnurlError('The payment provider’s answer is incomplete.');
+  const text = clean(plain[0], 1000);
+  return text.length > 120 ? `${text.slice(0, 119)}…` : text;
 }
 
 const NOT_OURS = 'The payment provider’s address isn’t one this TV will open.';

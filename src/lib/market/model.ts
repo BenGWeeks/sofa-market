@@ -97,6 +97,8 @@ export interface ShippingOption {
   /** Country codes as published (Plebeian writes alpha-3, Conduit and the spec alpha-2). Empty = anywhere. */
   countries: string[];
   service: string;
+  /** Where to pick things up, for a pickup option. */
+  location: string;
   duration: string;
 }
 

@@ -9,7 +9,7 @@ import { chat, paymentRequest, shippingUpdate, statusUpdate } from './helpers/sh
 const BUYER = 'a'.repeat(64), ORDER = 'order-1', AT = 1_765_000_000;
 const A = `30402:${MERCHANT}:mug`, B = `30402:${MERCHANT}:a:b`, SHIP = `30406:${MERCHANT}:post`;
 const draft = (over: Partial<OrderDraft> = {}): OrderDraft => ({
-  orderId: ORDER, merchant: MERCHANT, buyer: BUYER, physical: true, createdAt: AT, note: 'Blue, please', subtotalSats: 3000, shippingSats: 500, totalSats: 3500, quote: false,
+  orderId: ORDER, merchant: MERCHANT, buyer: BUYER, physical: true, createdAt: AT, note: 'Blue, please', subtotalSats: 3000, shippingSats: 500, totalSats: 3500,
   lines: [{ address: A, title: 'Mug', quantity: 2, sats: 2000, format: 'physical', listed: { amount: 1000, currency: 'SATS' }, shippingSats: 0 }, { address: B, title: 'Cup', quantity: 1, sats: 1000, format: 'physical', listed: { amount: 1000, currency: 'SATS' }, shippingSats: 0 }],
   shipping: { coord: SHIP, title: 'Post', sats: 500 },
   delivery: { ...emptyDelivery(), name: 'Test Buyer', street: '1 Test Street', city: 'Testville', postcode: 'TE1 1ST', country: 'GB', email: 'buyer@example.com', phone: '+44 20 0000 0000' },

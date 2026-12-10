@@ -179,7 +179,7 @@ describe('checkout with a saved address', () => {
     await book.save(me.pubkey, me, home);
     const r = await unlockForCheckout(book, me.pubkey, me);
     if (r.kind !== 'filled') throw new Error('expected a filled form');
-    const history = new OrderHistory();
+    const history = new OrderHistory().open({ held: true });
     const draft = buildDraft({ orderId: 'o2', merchant: MERCHANT, buyer: me.pubkey, lines: cartLines(), shippingOption: ship, rates: {}, ratesAt: 1, delivery: r.delivery, now: 1 });
     history.add(recordFromDraft(draft, 'live', 'shop-request', 'rev-1'));
     const stored = JSON.stringify(history.records);

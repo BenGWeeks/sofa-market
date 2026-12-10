@@ -4,16 +4,21 @@
  * sending again always sends the very same message and can never place a second order.
  *
  * NEVER in here in readable form: the delivery name, address, email or phone, the buyer's note,
- * or what the shop wrote. Only the listed fields are accepted (see `assertSafe`).
+ * or what the shop wrote. Only the listed fields are accepted (see `assertSafe`). What was bought,
+ * the amounts and the invoices ARE readable, and stay until the browser's storage is cleared.
  *
- * Three different things are kept apart, because only the last one is proof:
+ * Four different things are kept apart, because only the last one is proof:
  *  - what the shop says      orderStatus, shippingStatus
- *  - what somebody reports   an attempt's `saidPaidAt` (the buyer), `settledAt` (the provider)
- *  - what is proven          an attempt's `provenAt`: we hold the preimage of that very invoice
+ *  - what the buyer says     an invoice's `saidPaidAt`, `notPaid`
+ *  - what the provider says  an invoice's `settledAt`
+ *  - what is proven          an invoice's `provenAt`: we hold the preimage of that very invoice
+ *
+ * What an order is waiting for is never stored: `stepOf` works it out from the above.
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { GIFT_WRAP_KIND, looksLikeNip44 } from '../nostr/giftwrap';
 import { statusLabel, type OrderStatus, type ShippingStatus } from './gamma';
+import { OTHER_WINDOW } from './lock';
 import type { Price } from './model';
 import type { OrderDraft } from './order';
 
@@ -30,7 +35,7 @@ export interface Outgoing {
 export type Mark = [at: number, id: string];
 export const isNewer = (a: Mark, b: Mark | undefined): boolean => !b || a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
 
-/** The shop's own payment request (type 2). */
+/** The shop's newest payment request (type 2), whatever is on screen. Only a newer one replaces it. */
 export interface ShopRequest {
   /** The message's id, and when it was written. */
   id: string;
@@ -39,26 +44,27 @@ export interface ShopRequest {
   /** An invoice or a lightning address; '' if the shop only offers something else. */
   lightning: string;
   expiresAt: number | null;
-  /** The buyer has agreed to this amount: at checkout, or since. */
-  agreed: boolean;
+  /** The buyer's word on this amount; 'agreed' by itself if it is the one they agreed to last. */
+  answer?: 'agreed' | 'declined';
 }
 
-/** One invoice that passed every check and was offered for payment. Never forgotten while it might still be paid. */
+/** One invoice that passed every check and was offered for payment. Never changed, and never forgotten. */
 export interface PaymentAttempt {
-  /** Its payment hash: what ties a proof to this invoice and no other. */
+  /** Its payment hash: what ties a proof to this invoice. It belongs to this one, on this order, for good. */
   hash: string;
-  source: 'shop-request' | 'lightning-address';
   invoice: string;
   amountSats: number;
-  /** Unix seconds. */
+  /** The invoice's own expiry (Unix seconds): until then a wallet can pay it, whatever the shop has said since. */
   expiresAt: number;
+  /** The shop's request runs out earlier than its invoice: not shown from then on. */
+  showUntil?: number;
   offeredAt: number;
   /** The node that signed the invoice. */
   payee: string;
   /** For an invoice from a lightning address: whose, and what they say it is for. */
   provider?: { host: string; description: string };
   verifyUrl?: string;
-  /** The buyer says they haven't paid it. Their word: it is still checked. */
+  /** The buyer says, after it ran out, that they didn't pay it. */
   notPaid?: true;
   saidPaidAt?: number;
   /** The provider says it was paid, without a proof. */
@@ -80,12 +86,10 @@ export interface OrderRecord {
   /** What the buyer agreed to at checkout, and the amount they have agreed to since. */
   totalSats: number;
   agreedSats?: number;
-  /** Delivery couldn't be priced here: the shop has to say what the order costs. */
-  quote?: true;
   /** `listed` is the listing's own price when ordered (for "Buy again"; older records lack it). */
   lines: { address: string; title: string; quantity: number; listed?: Price }[];
-  /** 'dry-run' records are kept so the flow can be practised; they were never sent. */
-  mode: 'dry-run' | 'live';
+  /** 'dry-run': practice, never sent. 'unclear': made live by an older version that didn't keep enough to go on with. */
+  mode: 'dry-run' | 'live' | 'unclear';
   /** The cart it was made from (see cart.ts). */
   cartRev?: string;
   /** 'sending' until a relay in the shop's inbox list has taken the order. */
@@ -95,15 +99,14 @@ export interface OrderRecord {
   outbox: Outgoing[];
   /** The shop has answered something about this order. */
   answered?: true;
-  /** The newest message of each sort that was acted on. An older one never is, not even after a restart. */
-  heard?: { request?: Mark; status?: Mark; shipping?: Mark };
+  /** The newest status messages acted on. An older one never is, not even after a restart. */
+  heard?: { status?: Mark; shipping?: Mark };
   orderStatus?: OrderStatus;
   shippingStatus?: ShippingStatus;
   request?: ShopRequest;
+  /** Every invoice ever offered for this order, oldest first. */
   attempts: PaymentAttempt[];
-  /** The attempt on screen (its hash). */
-  current?: string;
-  /** Why the latest payment request can't be paid here. Our own words, never the shop's. */
+  /** Why there is no invoice to show. Our own words, never the shop's. */
   problem?: string;
   cancelled?: 'buyer' | 'shop';
   cancelledAt?: number;
@@ -113,7 +116,7 @@ export interface OrderRecord {
 /** A checkout under way: the order id it will have, so starting again doesn't make another order. */
 export interface Intent { merchant: string; cartRev: string; orderId: string }
 
-export interface Saved { v: 2; orders: OrderRecord[]; intents: Intent[] }
+export interface Saved { v: 3; orders: OrderRecord[]; intents: Intent[] }
 export interface HistoryStore { load(): unknown; save(all: Saved): void }
 
 export const localHistoryStore = (key = 'sofa-market:orders'): HistoryStore => ({
@@ -121,77 +124,101 @@ export const localHistoryStore = (key = 'sofa-market:orders'): HistoryStore => (
   save: (all) => localStorage.setItem(key, JSON.stringify(all)),
 });
 
-// --- what an order's payments add up to ---------------------------------------------------------
+// --- where an order is ----------------------------------------------------------------------------
 
-/** An invoice can be paid in its last second and settle later. It is watched for this long after it runs out. */
-export const WATCH_S = 24 * 3600;
+/** How long the shop's messages count as just read. A code to pay is only shown while they do. */
+export const READ_FRESH_S = 75;
 
-export const currentOf = (r: OrderRecord): PaymentAttempt | undefined => r.attempts.find((a) => a.hash === r.current);
+export const agreedOf = (r: OrderRecord): number => r.agreedSats ?? r.totalSats;
 export const provenOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => a.provenAt);
-/** Somebody says it has been paid, and nothing proves it. (Not if the buyer has heard that and says otherwise.) */
-export const reportedOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => !a.provenAt && !a.notPaid && (a.settledAt || a.saidPaidAt));
-export const mightSettle = (a: PaymentAttempt, now: number): boolean => !a.provenAt && now < a.expiresAt + WATCH_S;
-/** Invoices that may have been paid, as far as anybody here knows: no other is shown until the buyer says. */
-export const inDoubt = (r: OrderRecord, now: number, except = ''): PaymentAttempt[] =>
-  r.attempts.filter((a) => a.hash !== except && !a.notPaid && !a.provenAt && (a.settledAt || a.saidPaidAt || mightSettle(a, now)));
+/** Invoices nobody can say are done with: not proven paid, and the buyer hasn't said they weren't. Time alone never ends this. */
+export const unresolvedOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.filter((a) => !a.provenAt && !a.notPaid);
 
-const SAYS_PAID: ReadonlySet<OrderStatus> = new Set(['confirmed', 'processing', 'completed']);
-/** The shop's status says it has its money, and it hasn't asked for any since. Its word, not proof. */
-export function shopSaysPaid(r: OrderRecord): boolean {
-  if (!r.orderStatus || !SAYS_PAID.has(r.orderStatus)) return false;
-  return r.heard!.status![0] >= Math.max(r.request?.at ?? 0, currentOf(r)?.offeredAt ?? 0);
+/** The shop's status says it has gone on from waiting for payment, and it hasn't asked for any since. Its word, not proof. */
+function movedOn(r: OrderRecord): boolean {
+  return !!r.orderStatus && ['confirmed', 'processing', 'completed'].includes(r.orderStatus) && r.heard!.status![0] >= (r.request?.at ?? 0);
 }
-
-/** Is this order still to be paid, as far as anybody says? */
-export const isOpen = (r: OrderRecord): boolean => r.mode === 'live' && !r.cancelled && !provenOf(r).length && !shopSaysPaid(r);
 
 /** The message that has to reach the shop before its invoice may be shown. */
 export const untold = (r: OrderRecord, hash: string): boolean => r.outbox.some((o) => o.what === 'payment-request' && o.to === 'shop' && o.hash === hash);
 
-/** The one invoice that may be on screen as something to pay, or null. Every reason not to is here. */
-export function payable(r: OrderRecord, now: number): PaymentAttempt | null {
-  const a = currentOf(r);
-  if (!a || !isOpen(r) || r.stage !== 'sent' || a.expiresAt <= now || a.saidPaidAt || a.settledAt) return null;
-  return untold(r, a.hash) || inDoubt(r, now, a.hash).length ? null : a;
-}
+export type Step =
+  | 'practice' | 'unclear'
+  | 'cancelled' | 'cancelled-reported' | 'cancelled-paid'
+  | 'paid' | 'paid-other'
+  | 'sending' | 'moved-on' | 'reported'
+  // There is an unresolved invoice, and no other is offered until it is resolved:
+  | 'ran-out' | 'telling' | 'superseded' | 'unread' | 'pay'
+  // There is none:
+  | 'new-price' | 'declined' | 'stuck' | 'answered' | 'waiting';
 
+/**
+ * What an order is waiting for: one answer, in order of importance. A code to pay is shown in
+ * exactly one of them, 'pay'. `readAt`: when the shop's messages were last read to the end.
+ */
+export function stepOf(r: OrderRecord, now: number, readAt: number): Step {
+  if (r.mode !== 'live') return r.mode === 'unclear' ? 'unclear' : 'practice';
+  const proven = provenOf(r), a = unresolvedOf(r)[0], reported = !!a && !!(a.saidPaidAt || a.settledAt);
+  if (r.cancelled) return proven.length ? 'cancelled-paid' : reported ? 'cancelled-reported' : 'cancelled';
+  if (proven.length) return sumOf(proven) === agreedOf(r) ? 'paid' : 'paid-other';
+  if (r.stage === 'sending') return 'sending';
+  if (movedOn(r)) return 'moved-on';
+  if (a) {
+    if (reported) return 'reported';
+    if (a.expiresAt <= now) return 'ran-out';
+    if (untold(r, a.hash)) return 'telling';
+    const wanted = r.request ? r.request.answer === 'agreed' && r.request.amountSats === a.amountSats : a.amountSats === agreedOf(r);
+    if (!wanted || (a.showUntil ?? Infinity) <= now) return 'superseded';
+    return now - readAt <= READ_FRESH_S ? 'pay' : 'unread';
+  }
+  if (r.request && r.request.answer !== 'agreed') return r.request.answer ? 'declined' : 'new-price';
+  if (r.problem) return 'stuck';
+  return r.answered ? 'answered' : 'waiting';
+}
+export const sumOf = (list: PaymentAttempt[]): number => list.reduce((n, a) => n + a.amountSats, 0);
+
+const LABELS: Record<Step, string> = {
+  practice: 'Not sent', unclear: 'Needs checking',
+  cancelled: 'Cancelled', 'cancelled-reported': 'Payment reported after cancellation', 'cancelled-paid': 'Cancelled, but paid',
+  paid: 'Paid', 'paid-other': 'Paid, but not the agreed amount',
+  sending: 'Not delivered yet', 'moved-on': 'The shop has answered', reported: 'Payment reported',
+  'ran-out': 'The invoice has run out', telling: 'Telling the shop', superseded: 'Don’t pay now', unread: 'Ready to pay', pay: 'Ready to pay',
+  'new-price': 'New price from the shop', declined: 'Waiting for new terms', stuck: 'No invoice yet', answered: 'The shop has answered', waiting: 'Waiting for the shop',
+};
 /** Where an order is, in a few words for the list and the order's own page. */
 export function progress(r: OrderRecord, now = Date.now() / 1000): string {
-  if (r.mode !== 'live') return 'Not sent';
-  if (r.cancelled) return r.cancelled === 'shop' ? 'Cancelled by the shop' : 'Cancelled';
-  if (r.stage === 'sending') return 'Not delivered yet';
-  if (r.shippingStatus) return statusLabel(r.shippingStatus);
-  if (r.orderStatus && r.orderStatus !== 'pending') return statusLabel(r.orderStatus);
-  if (provenOf(r).length) return 'Paid';
-  const said = reportedOf(r);
-  if (said.length) return said.some((a) => a.settledAt) ? 'Reported paid' : 'You said it’s paid';
-  if (payable(r, now)) return 'Ready to pay';
-  const a = currentOf(r);
-  if (a && a.expiresAt <= now) return 'The invoice has run out';
-  return r.answered ? 'The shop has answered' : 'Waiting for the shop';
+  const step = stepOf(r, now, now);
+  if (step === 'cancelled' && r.cancelled === 'shop') return 'Cancelled by the shop';
+  // Once it is paid, or the shop has gone on, what the shop says about it is the news.
+  const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
+  return (step === 'paid' || step === 'moved-on') && said ? statusLabel(said) : LABELS[step];
 }
+
+/** May an invoice be fetched now? Only if none is unresolved and the shop's latest word is agreed to. */
+export const wantsInvoice = (r: OrderRecord, now: number, unasked: boolean): boolean =>
+  ['answered', 'waiting'].includes(stepOf(r, now, now)) && (!!r.request || (r.pays === 'lightning-address' && (!!r.answered || unasked)));
+
+/** Not once it is paid or may have been, or the shop has gone on with an order it sent an invoice for. */
+export const canCancel = (r: OrderRecord, now: number): boolean => {
+  const step = stepOf(r, now, now);
+  return r.mode === 'live' && !r.cancelled && !['paid', 'paid-other', 'reported'].includes(step) && !(step === 'moved-on' && r.attempts.length > 0);
+};
 
 /** Something is still to be sent, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending'));
 
-/** Nothing more is expected for three months: long enough for any parcel. */
-const SETTLED_AFTER_S = 90 * 24 * 3600;
-/** Nothing is waited for any more, so it may make room for a new one. */
-export const isFinished = (r: OrderRecord, now: number): boolean => r.mode !== 'live'
-  || (!hasWork(r) && !r.attempts.some((a) => mightSettle(a, now)) && (!!r.cancelled || r.shippingStatus === 'delivered' || r.orderStatus === 'completed' || now - r.createdAt > SETTLED_AFTER_S));
-
 /** Orders belong to the key that placed them. Practice orders made before signing in are everybody's. */
 export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string): OrderRecord[] =>
-  records.filter((r) => r.buyer === (pubkey || preview) || (r.mode !== 'live' && r.buyer === preview));
+  records.filter((r) => r.buyer === (pubkey || preview) || (r.mode === 'dry-run' && r.buyer === preview));
 
 // --- storage ------------------------------------------------------------------------------------
 
 const FIELDS = new Set<string>([
-  'orderId', 'merchant', 'buyer', 'createdAt', 'totalSats', 'agreedSats', 'quote', 'lines', 'mode', 'cartRev', 'stage', 'pays', 'outbox', 'answered', 'heard',
-  'orderStatus', 'shippingStatus', 'request', 'attempts', 'current', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice',
+  'orderId', 'merchant', 'buyer', 'createdAt', 'totalSats', 'agreedSats', 'lines', 'mode', 'cartRev', 'stage', 'pays', 'outbox', 'answered', 'heard',
+  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
-  'hash', 'source', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice',
+  'hash', 'invoice', 'amountSats', 'expiresAt', 'showUntil', 'offeredAt', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice',
 ] satisfies (keyof PaymentAttempt)[]);
 
 function assertSafe(r: OrderRecord): void {
@@ -203,48 +230,59 @@ function assertSafe(r: OrderRecord): void {
   for (const o of r.outbox) if (o.wrap.kind !== GIFT_WRAP_KIND || !looksLikeNip44(o.wrap.content)) throw new Error('Order records must not store a message that isn’t encrypted');
 }
 
-export function recordFromDraft(d: OrderDraft, mode: OrderRecord['mode'], pays: OrderRecord['pays'], cartRev: string, outbox: Outgoing[] = []): OrderRecord {
+export function recordFromDraft(d: OrderDraft, mode: 'dry-run' | 'live', pays: OrderRecord['pays'], cartRev: string, outbox: Outgoing[] = []): OrderRecord {
   return {
-    orderId: d.orderId, merchant: d.merchant, buyer: d.buyer, createdAt: d.createdAt, totalSats: d.totalSats, ...(d.quote ? { quote: true as const } : {}),
+    orderId: d.orderId, merchant: d.merchant, buyer: d.buyer, createdAt: d.createdAt, totalSats: d.totalSats,
     lines: d.lines.map((l) => ({ address: l.address, title: l.title, quantity: l.quantity, listed: { amount: l.listed.amount, currency: l.listed.currency } })),
     mode, cartRev, stage: 'sending', pays, outbox, attempts: [],
   };
 }
 
 /**
- * Orders from before attempts were kept (version 1) could only ever be practice: ordering has
- * been switched off in every released version. So that is what they become, with nothing to send or pay.
+ * Records of earlier versions didn't keep every invoice, so there is nothing safe to go on with. A
+ * practice order stays one. A live one is kept, for the buyer to check with the shop and their wallet.
  */
 function revive(v: unknown, version: number): OrderRecord | null {
   const r = v as OrderRecord;
   if (!r || typeof r !== 'object' || typeof r.orderId !== 'string' || typeof r.merchant !== 'string' || typeof r.buyer !== 'string' || !Array.isArray(r.lines) || typeof r.totalSats !== 'number') return null;
-  if (version < 2) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: 'dry-run', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
-  if (!Array.isArray(r.outbox) || !Array.isArray(r.attempts)) return null;
+  if (version < 3 || !Array.isArray(r.outbox) || !Array.isArray(r.attempts)) return { orderId: r.orderId, merchant: r.merchant, buyer: r.buyer, createdAt: Number(r.createdAt) || 0, totalSats: r.totalSats, lines: r.lines, mode: r.mode === 'dry-run' ? 'dry-run' : 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
   return Object.fromEntries(Object.entries(r).filter(([k]) => FIELDS.has(k))) as unknown as OrderRecord;
 }
 
-export const MAX_RECORDS = 200;
+/** Only practice orders ever make room for new ones. */
+export const MAX_PRACTICE = 50;
 const MAX_INTENTS = 50;
 
+/** Empty, and refusing every change, until `open` is called by the one window that may have it (see ./lock). */
 export class OrderHistory {
-  records: OrderRecord[];
-  private intents: Intent[];
+  records: OrderRecord[] = [];
+  private intents: Intent[] = [];
+  private lock: { readonly held: boolean } | null = null;
 
-  constructor(private readonly store?: HistoryStore, private readonly now: () => number = () => Date.now() / 1000) {
-    const loaded = store?.load() as Partial<Saved> | unknown[] | null | undefined;
-    const version = Array.isArray(loaded) ? 1 : Number(loaded?.v ?? 2), list = Array.isArray(loaded) ? loaded : loaded?.orders;
+  constructor(private readonly store?: HistoryStore) {}
+
+  /** Read what is stored, now that nobody else can change it. */
+  open(lock: { readonly held: boolean }): this {
+    if (!lock.held) throw new Error(OTHER_WINDOW);
+    this.lock = lock;
+    const loaded = this.store?.load() as Partial<Saved> | unknown[] | null | undefined;
+    const version = Array.isArray(loaded) ? 1 : Number(loaded?.v) || 0, list = Array.isArray(loaded) ? loaded : loaded?.orders;
     this.records = Array.isArray(list) ? list.map((r) => revive(r, version)).filter((r): r is OrderRecord => r !== null) : [];
     const intents = Array.isArray(loaded) ? [] : loaded?.intents;
     this.intents = Array.isArray(intents) ? intents.filter((i) => [i?.merchant, i?.cartRev, i?.orderId].every((x) => typeof x === 'string')) : [];
+    return this;
   }
+  private assertOpen(): void { if (!this.lock?.held) throw new Error(OTHER_WINDOW); }
 
   get(orderId: string): OrderRecord | undefined {
+    this.assertOpen();
     return this.records.find((r) => r.orderId === orderId);
   }
 
-  /** Saves first, all of it in one write: if the browser can't store it, this throws and nothing has changed. */
+  /** The one place that writes. Saves first, all of it at once: if that fails, this throws and nothing has changed. */
   private commit(orders: OrderRecord[], intents = this.intents): void {
-    this.store?.save({ v: 2, orders, intents });
+    this.assertOpen();
+    this.store?.save({ v: 3, orders, intents });
     this.records = orders;
     this.intents = intents;
   }
@@ -263,15 +301,18 @@ export class OrderHistory {
     return !!cartRev && this.records.some((r) => r.mode === 'live' && r.cartRev === cartRev);
   }
 
+  /** Was an invoice with this payment hash ever offered, for any order? */
+  claimed(hash: string): boolean {
+    return this.records.some((r) => r.attempts.some((a) => a.hash === hash));
+  }
+
   /** Store a new order and use up its intent, in the same write. */
   add(r: OrderRecord): void {
     assertSafe(r);
     if (this.get(r.orderId)) throw new Error('That order has already been placed.');
     if (r.mode === 'live' && this.spent(r.cartRev ?? '')) throw new Error('This cart has already been ordered.');
-    const all = [r, ...this.records], now = this.now();
-    // Make room by dropping the oldest finished ones, and never one that anything is still expected of.
-    for (let i = all.length - 1; all.length > MAX_RECORDS && i > 0; i--) if (isFinished(all[i]!, now)) all.splice(i, 1);
-    this.commit(all, this.intents.filter((i) => i.orderId !== r.orderId));
+    let practice = 0;
+    this.commit([r, ...this.records].filter((x) => x.mode !== 'dry-run' || ++practice <= MAX_PRACTICE), this.intents.filter((i) => i.orderId !== r.orderId));
   }
 
   /** Change one record. A field set to undefined is removed. */
@@ -281,11 +322,20 @@ export class OrderHistory {
     const next = { ...r, ...patch };
     for (const k of Object.keys(next) as (keyof OrderRecord)[]) if (next[k] === undefined) delete next[k];
     assertSafe(next);
+    this.assertInvoicesKept(r, next);
     this.commit(this.records.map((x) => (x === r ? next : x)));
     return next;
   }
 
+  /** An invoice once offered stays with its order, unchanged, and its payment hash is never used for another. */
+  private assertInvoicesKept(before: OrderRecord, after: OrderRecord): void {
+    const same = (a: PaymentAttempt, b: PaymentAttempt | undefined) => a.hash === b?.hash && a.invoice === b.invoice && a.amountSats === b.amountSats && a.expiresAt === b.expiresAt;
+    const added = after.attempts.slice(before.attempts.length);
+    if (!before.attempts.every((a, i) => same(a, after.attempts[i])) || added.some((a, i) => this.claimed(a.hash) || added.findIndex((b) => b.hash === a.hash) !== i)) throw new Error('An invoice belongs to one order, for good.');
+  }
+
   remove(orderId: string): void {
+    if (this.get(orderId)?.mode !== 'dry-run') throw new Error('Only practice orders can be deleted.');
     this.commit(this.records.filter((r) => r.orderId !== orderId));
   }
 }

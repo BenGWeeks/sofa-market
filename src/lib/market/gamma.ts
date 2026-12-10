@@ -28,9 +28,6 @@ export const PERSONAL_TAGS: ReadonlySet<string> = new Set(['address', 'email', '
 export const addressLabel = (d: Delivery): string =>
   [d.name, d.street, d.extra, d.city, d.state, d.postcode, d.country].filter(Boolean).join('\n');
 
-/** Added to an order whose delivery this TV can't price (see fresh.ts). */
-export const ASK_FOR_TOTAL = 'This TV can’t work out the exact delivery cost. Please check it, and send a payment request for the full amount.';
-
 export function orderMessage(d: OrderDraft): EventTemplate {
   const tags: string[][] = [
     ['p', d.merchant], ['subject', 'order-info'], ['type', TYPE.ORDER], ['order', d.orderId], ['amount', String(d.totalSats)],
@@ -42,7 +39,7 @@ export function orderMessage(d: OrderDraft): EventTemplate {
     if (d.delivery.email) tags.push(['email', d.delivery.email]);
     if (d.delivery.phone) tags.push(['phone', d.delivery.phone]);
   }
-  return { kind: KIND.ORDER, created_at: d.createdAt, content: [d.quote ? ASK_FOR_TOTAL : '', d.note].filter(Boolean).join('\n\n'), tags };
+  return { kind: KIND.ORDER, created_at: d.createdAt, content: d.note, tags };
 }
 
 /** "Automatic processing": the buyer got the invoice from the shop's lightning address, and tells the shop which one. */

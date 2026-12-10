@@ -13,11 +13,11 @@
   import { app, PREVIEW_BUYER } from '../lib/app.svelte';
   import { addressSummary, MAX_NICKNAME, unlockForCheckout, type SavedAddress } from '../lib/market/addresses';
   import { coversCountry, isCountry } from '../lib/market/countries';
-  import { linesAs, type Checkup, type CheckoutOption } from '../lib/market/fresh';
+  import { linesAs, optionsFor, type Checkup } from '../lib/market/fresh';
   import { orderMessage, redact } from '../lib/market/gamma';
   import { emptyDelivery, MAX_RATE_AGE_S, needsDelivery, type Delivery, type OrderDraft } from '../lib/market/order';
   import { marketplaceOf, MARKETPLACES } from '../lib/market/phone';
-  import type { Product } from '../lib/market/model';
+  import type { Product, ShippingOption } from '../lib/market/model';
   import type { OrderForm, RatesNow } from '../lib/market/orders';
   import { LUD16_PAYMENT, paysFor } from '../lib/market/preferences';
   import { formatListed } from '../lib/market/price';
@@ -32,13 +32,13 @@
   let checkup = $state.raw<Checkup | null>(null);
   let rates = $state.raw<RatesNow>({ rates: app.rates, at: app.ratesAt });
   let problem = $state('');
-  /** For listings that don't say whether they are posted: the buyer's answer. */
+  /** For a listing that doesn't say whether it is posted: the buyer's answer. */
   let posted = $state<boolean | null>(null);
-  const unstated = $derived(checkup?.lines.filter((l) => checkup!.unstated.includes(l.address)) ?? []);
+  const unstated = $derived(checkup?.lines.find((l) => l.address === checkup!.unstated));
+  const options = $derived(checkup ? optionsFor(checkup, posted) : []);
   const lines = $derived(checkup ? linesAs(checkup, posted) ?? [] : []);
   const physical = $derived(needsDelivery(lines));
   let shipping = $state<string | null>(null);
-  const chosen = $derived(checkup?.options.find((o) => o.coord === shipping) ?? null);
   let loading = $state(true);
   let orHere = $state(false);
   let delivery = $state<Delivery>(emptyDelivery());
@@ -47,7 +47,7 @@
   let busy = $state(false);
   /** The same one if this very cart was being checked out before (a restart, say), so it can't become two orders. */
   let orderId = $state('');
-  /** Only for a shop that can't take a direct order: its listing, if a marketplace's website has it. */
+  /** For when this can't be ordered from here: the listing, to buy on a phone instead. */
   let elsewhere = $state.raw<Product | null>(null);
 
   // Saved addresses: unlocked copies live only here, and only until the screen closes.
@@ -61,7 +61,8 @@
 
   function take(c: Checkup) {
     checkup = c;
-    if (!c.options.some((o) => o.coord === shipping)) shipping = c.options.length === 1 ? c.options[0]!.coord : null;
+    const can = optionsFor(c, posted);
+    if (!can.some((o) => o.coord === shipping)) shipping = can.length === 1 ? can[0]!.coord : null;
   }
 
   async function load() {
@@ -78,10 +79,7 @@
       ]);
       if (closed) return;
       take(c);
-      if (c.shopCant && c.route.kind !== 'app') {
-        const p = await app.catalog.product(cart[0]!.address).catch(() => null);
-        if (p && marketplaceOf(p)) elsewhere = p;
-      }
+      if (c.route.kind !== 'app') elsewhere = await app.catalog.product(cart[0]!.address).catch(() => null);
       rates = await app.orders.ratesFor([...c.lines, ...c.options]).catch((e: Error) => { problem ||= e.message; return rates; });
     } catch (e) {
       problem = (e as Error).message;
@@ -101,23 +99,22 @@
 
   const blockers = $derived([...(checkup?.blockers ?? []), ...(problem ? [problem] : [])]);
   const appFirst = $derived(checkup?.route.kind === 'app' && !orHere ? checkup.route : null);
-  const form = $derived<OrderForm>({ orderId, merchant, shipping, delivery, note, posted: unstated.length ? posted : null });
+  const form = $derived<OrderForm>({ orderId, merchant, shipping, delivery, note, posted: unstated ? posted : null });
   const draft = $derived.by((): { ok: OrderDraft } | { error: string } => {
     if (!checkup) return { error: '' };
     try { return { ok: app.orders.draft(form, checkup, rates, app.userPubkey || PREVIEW_BUYER) }; } catch (e) { return { error: (e as Error).message }; }
   });
-  const pays = $derived(checkup && !('ok' in draft && draft.ok.quote) ? paysFor(checkup.preferences) : 'shop-request');
+  const pays = $derived(checkup ? paysFor(checkup.preferences) : 'shop-request');
 
-  const coverNote = (o: CheckoutOption): string => {
-    if (!o.countries.length) return 'The shop doesn’t say which countries this covers.';
-    if (!isCountry(delivery.country)) return '';
-    const covers = coversCountry(o.countries, delivery.country);
+  const answer = (yes: boolean) => { posted = yes; if (checkup) take(checkup); };
+  /** Whether it is known to deliver to the country typed so far ('' = none yet). */
+  const covers = (o: ShippingOption) => (isCountry(delivery.country) ? coversCountry(o.countries, delivery.country) : '');
+  const coverNote = (o: ShippingOption): string => {
     const to = delivery.country.trim().toUpperCase();
-    return covers === 'no' ? `Doesn’t deliver to ${to}` : covers === 'unknown' ? `This TV can’t tell whether the shop delivers to ${to}.` : '';
+    return { '': '', yes: '', no: `Doesn’t deliver to ${to}`, unknown: `Doesn’t say clearly whether it delivers to ${to}` }[covers(o)];
   };
-
-  /** This TV can't promise this price, or that the shop delivers there. */
-  const isQuote = (o: CheckoutOption): boolean => o.unsure.length > 0 || !o.countries.length || (isCountry(delivery.country) && coversCountry(o.countries, delivery.country) === 'unknown');
+  /** Nothing the buyer can fill in will make this orderable: there is no way to have it delivered. */
+  const noWay = $derived(physical && options.every((o) => ['no', 'unknown'].includes(covers(o))));
 
   type Field = { key: keyof Delivery; label: string; hint?: string; optional?: boolean };
   const parcel: Field[] = [
@@ -237,7 +234,7 @@
       }
       app.cart.clearMerchant(merchant);
       app.cartChanged();
-      app.toast(r.waiting || 'The shop’s inbox has your order.', r.waiting ? 'info' : 'ok');
+      app.toast(r.waiting || 'The shop’s inbox relay accepted your order.', r.waiting ? 'info' : 'ok');
       app.router.push({ name: 'order', orderId });
     } catch (e) {
       app.toast((e as Error).message, 'error');
@@ -253,12 +250,20 @@
       if (!app.signer) { app.router.openDialog({ kind: 'pair' }); return; }
       app.router.openDialog({
         kind: 'confirm', danger: true, title: 'Place a real order?',
-        body: `This sends a real order for ${d.quote ? 'at least ' : ''}${app.satsWithFiat(d.totalSats)} straight to the shop. Your phone will ask you to approve it, up to four times.\nYou pay later, with your phone wallet. The TV never pays anything itself.`,
+        body: `This sends a real order for ${app.satsWithFiat(d.totalSats)} straight to the shop. Your phone will ask you to approve it, up to four times.\nYou pay later, with your phone wallet. The TV never pays anything itself.`,
         confirmLabel: 'Place real order', onConfirm: () => send(d),
       });
     } else void send(d);
   }
 </script>
+
+{#snippet leave()}
+  {#if elsewhere}
+    {@const site = marketplaceOf(elsewhere)}
+    <button class="btn" data-focusable data-key="leave" onclick={() => app.openOnPhone(elsewhere!)}>{site ? `Leave for ${MARKETPLACES[site].label}’s website` : 'Buy on your phone'}</button>
+    <p class="small muted">That opens on your phone{site ? `. An order made there goes through ${MARKETPLACES[site].label}, not straight from this TV to the shop` : ', in an app that shows Nostr listings'}.</p>
+  {/if}
+{/snippet}
 
 <section class="screen">
   <header class="row spread">
@@ -297,32 +302,31 @@
       <div class="row">
         <button class="btn primary" data-focusable data-autofocus data-key="recheck" onclick={load}>Try again</button>
         <button class="btn" data-focusable onclick={() => app.router.push({ name: 'shop', pubkey: merchant })}>Visit the shop</button>
-        {#if elsewhere}<button class="btn" data-focusable data-key="leave" onclick={() => app.openOnPhone(elsewhere!)}>Leave for {MARKETPLACES[marketplaceOf(elsewhere)!].label}’s website</button>{/if}
+        {#if checkup?.shopCant}{@render leave()}{/if}
       </div>
-      {#if elsewhere}<p class="small muted">That opens on your phone. An order made there goes through {MARKETPLACES[marketplaceOf(elsewhere)!].label}, not straight from this TV to the shop.</p>{/if}
     </div>
   {:else if step === 'details'}
     <div class="cols">
       <div class="stack">
-        {#if unstated.length}
+        {#if unstated}
           <h2>Is it something to be posted?</h2>
-          <p class="muted">The shop doesn’t say for {unstated.map((l) => `“${l.title}”`).join(', ')}. It only needs your address if it has to post something.</p>
+          <p class="muted">The shop doesn’t say for “{unstated.title}”. It only needs your address if it has to post something.</p>
           <div class="row">
-            <button class="opt" class:on={posted === true} data-focusable data-autofocus data-key="posted" onclick={() => (posted = true)}><span>Yes, post it to me</span></button>
-            <button class="opt" class:on={posted === false} data-focusable data-key="digital" onclick={() => (posted = false)}><span>No, it’s digital</span></button>
+            <button class="opt" class:on={posted === true} data-focusable data-autofocus data-key="posted" onclick={() => answer(true)}><span>Yes, post it to me</span></button>
+            <button class="opt" class:on={posted === false} data-focusable data-key="digital" onclick={() => answer(false)}><span>No, it’s digital</span></button>
           </div>
         {/if}
-        {#if unstated.length && posted === null}
+        {#if unstated && posted === null}
           <p class="small muted">Nothing about you is asked or sent before you choose.</p>
         {:else}
         {#if physical}
           <h2>Shipping</h2>
-          {#each checkup?.options ?? [] as o (o.coord)}
-            <button class="opt" class:on={chosen?.coord === o.coord} data-focusable data-key="ship-{o.coord}" onclick={() => (shipping = o.coord)}>
-              <span>{[o.title, o.duration].filter(Boolean).join(' · ')}</span><span class="price">{isQuote(o) ? 'from ' : ''}{formatListed(o.price)}</span>
+          {#each options as o (o.coord)}
+            <button class="opt" class:on={shipping === o.coord} data-focusable data-key="ship-{o.coord}" onclick={() => (shipping = o.coord)}>
+              <span>{[o.title, o.duration].filter(Boolean).join(' · ')}</span><span class="price">{formatListed(o.price)}</span>
             </button>
-            {#each [coverNote(o), ...o.unsure].filter(Boolean) as c (c)}<p class="small muted">{c}</p>{/each}
-            {#if isQuote(o)}<p class="small muted">So the shop has to say what delivery costs. You pay nothing until you’ve agreed to its price.</p>{/if}
+            {#if o.service.includes('pickup')}<p class="small muted">You pick it up at: {o.location}</p>{/if}
+            {#if coverNote(o)}<p class="small muted">{coverNote(o)}</p>{/if}
           {/each}
 
           <h2>Deliver to</h2>
@@ -370,10 +374,10 @@
         {#each checkup?.lines ?? [] as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         {#if 'ok' in draft}
           <p>Items <span class="price">{draft.ok.subtotalSats.toLocaleString('en')} sats</span></p>
-          {#if physical}<p>Shipping <span class="price">{draft.ok.quote ? 'from ' : ''}{draft.ok.shippingSats.toLocaleString('en')} sats</span></p>{/if}
-          <p class="total">{draft.ok.quote ? 'At least' : 'Total'} <span class="price">{app.satsWithFiat(draft.ok.totalSats)}</span></p>
+          {#if physical}<p>Shipping <span class="price">{draft.ok.shippingSats.toLocaleString('en')} sats</span></p>{/if}
+          <p class="total">Total <span class="price">{app.satsWithFiat(draft.ok.totalSats)}</span></p>
           <button class="btn primary" data-focusable data-key="review" disabled={saving} onclick={toReview}>{saving ? 'Saving on your phone…' : 'Review order'}</button>
-        {:else}<p class="warn">{draft.error}</p>{/if}
+        {:else}<p class="warn">{draft.error}</p>{#if noWay}{@render leave()}{/if}{/if}
       </aside>
     </div>
   {:else if 'ok' in draft}
@@ -383,9 +387,8 @@
         <h2>Review</h2>
         {#each checkup?.changes ?? [] as c (c)}<p class="warn">{c}</p>{/each}
         {#each d.lines as l (l.address)}<p>{l.quantity} × {l.title} · <span class="price">{l.sats.toLocaleString('en')} sats</span></p>{/each}
-        {#if d.shipping}<p>Shipping: {d.shipping.title} · <span class="price">{d.quote ? 'from ' : ''}{d.shippingSats.toLocaleString('en')} sats</span></p>{/if}
-        <p class="total">{d.quote ? 'At least' : 'Total'} <span class="price">{app.satsWithFiat(d.totalSats)}</span></p>
-        {#if d.quote}<p>The shop has the last word on the delivery cost. You’ll be asked before you pay a different amount.</p>{/if}
+        {#if d.shipping}<p>Shipping: {d.shipping.title} · <span class="price">{d.shippingSats.toLocaleString('en')} sats</span></p>{/if}
+        <p class="total">Total <span class="price">{app.satsWithFiat(d.totalSats)}</span></p>
         <p>{d.physical ? `Delivering to ${d.delivery.name}, ${d.delivery.city}, ${d.delivery.country}` : `Sent to ${d.delivery.email}`}</p>
         <h3>Paying</h3>
         <p class="small muted">{pays === 'lightning-address'

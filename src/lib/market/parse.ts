@@ -174,6 +174,7 @@ export function parseShippingOption(ev: NostrEvent): ShippingOption | null {
     price,
     countries: [...new Set(countries)],
     service: clean(tagValue(ev, 'service'), 20).toLowerCase(),
+    location: clean(tagValue(ev, 'location'), 120),
     duration: duration && duration[1] && duration[2] && unit[duration[3] ?? ''] ? `${clean(duration[1], 4)}–${clean(duration[2], 4)} ${unit[duration[3]!]}` : '',
   };
 }

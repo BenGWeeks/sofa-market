@@ -52,9 +52,9 @@ describe('ordering is switched off', () => {
       // Not even with everything there to follow up: an invoice offered, a shop asking, a receipt owed.
       if (forced) {
         const invoice = makeInvoice({ sats: 5, at: w.now, preimage: DEFAULT_PREIMAGE }), hash = sha256(Buffer.from(DEFAULT_PREIMAGE, 'hex'));
-        w.history.update(ORDER_ID, { stage: 'sent', answered: true, current: hash, attempts: [{ hash, source: 'shop-request', invoice, amountSats: 5, offeredAt: w.now, expiresAt: w.now + 600, payee: '' }] });
+        w.history.update(ORDER_ID, { stage: 'sent', answered: true, attempts: [{ hash, invoice, amountSats: 5, offeredAt: w.now, expiresAt: w.now + 600, payee: '' }] });
       }
-      const follow = [() => orders.say(ORDER_ID, 'Hi'), () => orders.cancel(ORDER_ID), ...(forced ? [() => orders.sayPaid(ORDER_ID, w.current!.hash), () => orders.prove(ORDER_ID, w.current!.hash, DEFAULT_PREIMAGE)] : [])];
+      const follow = [() => orders.say(ORDER_ID, 'Hi'), () => orders.cancel(ORDER_ID), ...(forced ? [() => orders.sayPaid(ORDER_ID, w.current!.hash), () => orders.prove(ORDER_ID, DEFAULT_PREIMAGE)] : [])];
       for (const go of follow.reverse()) await expect(go()).rejects.toThrow();
       await orders.work(ORDER_ID);
       expect(w.phone.calls).toEqual([]);

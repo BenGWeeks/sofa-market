@@ -2,15 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { hasWork, inDoubt, isFinished, MAX_RECORDS, OrderHistory, ordersOf, progress, provenOf, reportedOf, shopSaysPaid, WATCH_S, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { hasWork, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, READ_FRESH_S, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
-import { OnlyWindow } from '../src/lib/market/lock';
 import { parseProduct } from '../src/lib/market/parse';
-import { MAX_OPENED, MAX_PER_SHOP } from '../src/lib/market/updates';
+import { MAX_OPENED, MAX_PER_SHOP, WRAP_BACKDATE_S } from '../src/lib/market/updates';
 import { EXPIRY_MARGIN_S } from '../src/lib/pay/bolt11';
 import { emptyDelivery, MAX_RATE_AGE_S } from '../src/lib/market/order';
 import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
-import { ASK_FOR_TOTAL } from '../src/lib/market/gamma';
 import { MERCHANT, MERCHANT_SK, fakeSigner, signed } from './helpers/fakes';
 import { DEFAULT_PREIMAGE, makeInvoice, nodeId, sha256 } from './helpers/invoice';
 import { chat, paymentRequest, shippingUpdate, statusUpdate, wrapFrom } from './helpers/shop';
@@ -93,7 +92,7 @@ describe('placing an order', () => {
     expect(w.record.outbox.length).toBeGreaterThan(0);
     const disk = [...w.disk.values()].join();
     for (const s of ['Test Buyer', 'Test Street', 'Testville', 'TE1 1ST', 'buyer@example.com', 'Blue if you']) expect(disk).not.toContain(s);
-    const h = new OrderHistory();
+    const h = new OrderHistory().open({ held: true });
     expect(() => h.add({ ...w.record, address: 'x' } as never)).toThrow(/must not store address/);
     expect(() => h.add({ ...w.record, outbox: [{ what: 'order', to: 'shop', wrap: signed(MERCHANT_SK, 16, [], 'plain') }] })).toThrow(/isn’t encrypted/);
   });
@@ -178,7 +177,7 @@ describe('merchant preferences', () => {
       await w.place();
       await w.shopSays(says(w, 'pending'));
       await w.orders.check();
-      await w.orders.renewInvoice(ORDER_ID);
+      await w.orders.retry(ORDER_ID);
       expect(w.requests).toEqual([]);
       expect(w.due).toBeNull();
       expect(progress(w.record)).toBe('The shop has answered');
@@ -268,12 +267,12 @@ describe('merchant preferences', () => {
     prefer(w, 'lud16');
     await w.place();
     await w.orders.check();
-    await w.orders.renewInvoice(ORDER_ID);
+    await w.orders.retry(ORDER_ID);
     expect(w.due).toBeNull();
     expect(w.requests.filter((u) => u.includes('/cb'))).toEqual([]);
     await w.shopSays(chat({ order: ORDER_ID, to: w.phone.pubkey, at: w.now + 5, content: 'On it!' }));
     await w.orders.check();
-    expect(w.due).toMatchObject({ source: 'lightning-address', amountSats: TOTAL, verifyUrl: 'https://pay.provider.example/verify/0', provider: { host: 'wallet.example', description: 'Mug shop' }, payee: nodeId() });
+    expect(w.due).toMatchObject({ amountSats: TOTAL, verifyUrl: 'https://pay.provider.example/verify/0', provider: { host: 'wallet.example', description: 'Mug shop' }, payee: nodeId() });
     expect(await typesSent(w)).toEqual(['16/1', '16/2']);
     const [, told] = await w.shopReads();
     expect(told!.rumor.tags).toEqual([['p', MERCHANT], ['subject', 'order-payment'], ['type', '2'], ['order', ORDER_ID], ['amount', String(TOTAL)], ['payment', 'lightning', w.due!.invoice], ['expiration', String(w.due!.expiresAt)]]);
@@ -281,13 +280,15 @@ describe('merchant preferences', () => {
     for (const u of w.requests) expect(decodeURIComponent(u)).not.toMatch(new RegExp(`${ORDER_ID}|comment|mug|${w.phone.pubkey}`));
   });
 
-  it('lud16 with the setting on "straight-away": an invoice as soon as the order is delivered', async () => {
+  it('lud16 with the setting on "straight-away": an invoice as soon as the inbox has been read', async () => {
     const w = new World();
     prefer(w, 'lud16');
     w.lud16Payment = 'straight-away';
     w.restart();
     w.dispatcher.goLive(true);
     await w.place();
+    expect(w.provider.invoices).toEqual([]);
+    await w.orders.check();
     expect(w.due).toMatchObject({ amountSats: TOTAL });
   });
 
@@ -317,7 +318,7 @@ describe('the shop’s payment request', () => {
     const w = await placed();
     await w.shopSays(request(w));
     await w.orders.check();
-    expect(w.due).toMatchObject({ source: 'shop-request', amountSats: TOTAL, expiresAt: w.now + 3600 });
+    expect(w.due).toMatchObject({ amountSats: TOTAL, expiresAt: w.now + 3600 });
     expect(w.due!.verifyUrl).toBeUndefined();
   });
 
@@ -326,22 +327,26 @@ describe('the shop’s payment request', () => {
     await w.shopSays(request(w, { sats: TOTAL + 700 }));
     await w.orders.check();
     expect(w.due).toBeNull();
-    expect(w.record).toMatchObject({ totalSats: TOTAL, request: { amountSats: TOTAL + 700, agreed: false } });
+    expect(w.record).toMatchObject({ totalSats: TOTAL, request: { amountSats: TOTAL + 700 } });
+    expect(w.step).toBe('new-price');
     const { id } = w.record.request!;
-    await expect(w.orders.acceptAmount(ORDER_ID, 'f'.repeat(64))).rejects.toThrow(/another request/);
-    await w.orders.acceptAmount(ORDER_ID, id);
+    await expect(w.orders.answerPrice(ORDER_ID, 'f'.repeat(64), 'agreed')).rejects.toThrow(/another request/);
+    await w.orders.answerPrice(ORDER_ID, id, 'agreed');
     expect(w.due).toMatchObject({ amountSats: TOTAL + 700 });
     await w.orders.check(); // and it stays accepted
-    expect(w.record.request!.agreed).toBe(true);
+    expect(w.record.request!.answer).toBe('agreed');
   });
 
   it('turned down stays turned down, and the next one is considered', async () => {
     const w = await placed();
     await w.shopSays(request(w, { sats: 99_999 }));
     await w.orders.check();
-    await w.orders.declineAmount(ORDER_ID, w.record.request!.id);
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'declined');
     await w.orders.check();
-    expect(w.record.request).toBeUndefined();
+    expect([w.step, w.record.request!.answer, w.record.attempts]).toEqual(['declined', 'declined', []]);
+    // Pressing yes afterwards, on a dialog left open, doesn't undo it.
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed');
+    expect([w.step, w.record.agreedSats]).toEqual(['declined', undefined]);
     w.now += 10;
     await w.shopSays(request(w));
     await w.orders.check();
@@ -395,14 +400,20 @@ describe('the shop’s payment request', () => {
     await w.shopSays(request(w, { pay: [['payment', 'lightning', 'till@wallet.example']] }));
     await w.orders.check();
     expect(w.requests[0]).toBe('https://wallet.example/.well-known/lnurlp/till');
-    expect(w.due).toMatchObject({ source: 'shop-request', amountSats: TOTAL });
+    expect(w.due).toMatchObject({ amountSats: TOTAL });
   });
 
-  it('runs out at its own expiration or its invoice’s, whichever is sooner', async () => {
-    const w = await placed();
-    await w.shopSays(request(w, { expiration: w.now + 120 }));
+  it('that runs out before its invoice does: not shown any more, but not over either', async () => {
+    const w = await placed(), { now } = w;
+    await w.shopSays(request(w, { expiration: now + 60 }));
     await w.orders.check();
-    expect(w.due!.expiresAt).toBe(w.now + 120);
+    expect(w.due).toMatchObject({ showUntil: now + 60, expiresAt: now + 3600 });
+    w.now += 60;
+    expect(w.step).toBe('superseded');
+    // A wallet that has scanned it can still pay it, so "not paid" isn't an answer yet.
+    await expect(w.orders.sayNotPaid(ORDER_ID, w.current!.hash)).rejects.toThrow(/can still be paid/);
+    w.now = now + 3600;
+    expect(w.step).toBe('ran-out');
     const x = await placed();
     await x.shopSays(request(x, { expiration: x.now - 1 }));
     await x.orders.check();
@@ -423,18 +434,17 @@ describe('the shop’s payment request', () => {
     await w.shopSays(again);
     await w.orders.check();
     expect(w.due!.invoice).toBe(invoice);
-    w.now += 3596; // the first has run out, the second has some seconds left: not enough
+    w.now += 3596; // the first has run out
     await w.orders.check();
-    expect(w.due).toBeNull();
+    expect(w.step).toBe('ran-out');
     const last = makeInvoice({ sats: TOTAL, at: w.now, preimage: '34'.repeat(32) });
     await w.shopSays(request(w, { pay: [['payment', 'lightning', last]] }));
     await w.orders.check();
     // The first may have been paid in its last second, so the buyer is asked before a new one shows.
-    expect(w.due).toBeNull();
-    expect(inDoubt(w.record, w.now).map((a) => a.invoice)).toEqual([invoice]);
-    await w.orders.sayNotPaid(ORDER_ID, [sha256('00'.repeat(32))]); // an answer about something else
-    expect(w.due).toBeNull();
-    await w.orders.sayNotPaid(ORDER_ID, inDoubt(w.record, w.now).map((a) => a.hash));
+    expect(w.record.attempts.map((a) => a.invoice)).toEqual([invoice]);
+    await expect(w.orders.sayNotPaid(ORDER_ID, sha256('00'.repeat(32)))).rejects.toThrow(/no such invoice/); // an answer about something else
+    expect(w.step).toBe('ran-out');
+    await w.orders.sayNotPaid(ORDER_ID, w.current!.hash);
     expect(w.due?.invoice).toBe(last);
   });
 });
@@ -474,11 +484,12 @@ describe('paying: what is said, what is reported and what is proven are three th
     expect(await w.orders.pollPayment(ORDER_ID)).toBe(false);
     expect(w.due).toBeNull(); // nobody should pay it again
     expect(provenOf(w.record)).toEqual([]);
-    expect(reportedOf(w.record)).toMatchObject([{ settledAt: w.now }]);
+    expect(w.step).toBe('reported');
+    expect(unresolvedOf(w.record)).toMatchObject([{ settledAt: w.now }]);
     await w.orders.work();
     expect(await receipts(w)).toEqual([]);
     // The proof turns up later: from the provider, or from the buyer's own wallet.
-    await w.orders.prove(ORDER_ID, w.current!.hash, w.provider.invoices[0]!.preimage);
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage);
     expect(await receipts(w)).toHaveLength(1);
   });
 
@@ -489,7 +500,8 @@ describe('paying: what is said, what is reported and what is proven are three th
       await w.shopSays(says(w, status));
       await w.orders.check();
       await w.orders.work();
-      expect(shopSaysPaid(w.record), status).toBe(true);
+      expect(w.step, status).toBe('moved-on');
+      expect(progress(w.record)).not.toMatch(/^Paid/);
       expect(w.due).toBeNull();
       expect(provenOf(w.record)).toEqual([]);
       expect(await typesSent(w)).toEqual(['16/1']);
@@ -504,14 +516,13 @@ describe('paying: what is said, what is reported and what is proven are three th
     await w.shopSays(request(w));
     await w.orders.check();
     await w.orders.check();
-    expect(shopSaysPaid(w.record)).toBe(false);
     expect(w.due).not.toBeNull();
     // Nor is one that arrives on its own first, with the request following later.
     const x = new World();
     await x.place();
     await x.shopSays(says(x, 'confirmed'));
     await x.orders.check();
-    expect(shopSaysPaid(x.record)).toBe(true);
+    expect(x.step).toBe('moved-on');
     x.now += 30;
     await x.shopSays(request(x));
     await x.orders.check();
@@ -538,10 +549,10 @@ describe('paying: what is said, what is reported and what is proven are three th
     const w = await shopInvoice();
     const { hash, invoice } = w.due!;
     await w.orders.sayPaid(ORDER_ID, hash);
-    await expect(w.orders.prove(ORDER_ID, hash, 'lnbc1')).rejects.toThrow(/64 letters and numbers/);
-    await expect(w.orders.prove(ORDER_ID, hash, '99'.repeat(32))).rejects.toThrow(/isn’t the proof for this invoice/);
+    await expect(w.orders.prove(ORDER_ID, 'lnbc1')).rejects.toThrow(/64 letters and numbers/);
+    await expect(w.orders.prove(ORDER_ID, '99'.repeat(32))).rejects.toThrow(/isn’t the proof for this order’s invoice/);
     expect(await receipts(w)).toEqual([]);
-    await w.orders.prove(ORDER_ID, hash, ` ${DEFAULT_PREIMAGE.toUpperCase().replace(/(.{8})/g, '$1 ')}`);
+    await w.orders.prove(ORDER_ID, ` ${DEFAULT_PREIMAGE.toUpperCase().replace(/(.{8})/g, '$1 ')}`);
     expect((await receipts(w)).map((r) => r.tags[3])).toEqual([['payment', 'lightning', invoice, DEFAULT_PREIMAGE]]);
   });
 
@@ -601,11 +612,11 @@ describe('paying: what is said, what is reported and what is proven are three th
     for (const u of SHOP_INBOX) w.relay(u).refuses = 'blocked';
     await w.orders.check();
     expect(w.current).toMatchObject({ amountSats: TOTAL });
-    expect(w.due).toBeNull();
+    expect(w.step).toBe('telling');
     for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
     await w.orders.work();
     expect(w.due).not.toBeNull();
-    // One that runs out before it could be told is dropped, not sent late.
+    // One that runs out before it could be told is dropped, not sent late. It was never shown, so nobody is asked about it.
     const x = new World();
     x.publish(READ, profile([['payment_preference', 'lud16']]));
     await x.place();
@@ -616,73 +627,97 @@ describe('paying: what is said, what is reported and what is proven are three th
     for (const u of SHOP_INBOX) x.relay(u).refuses = undefined;
     await x.orders.work();
     expect(x.record.outbox).toEqual([]);
+    expect(x.record.attempts).toMatchObject([{ notPaid: true }]);
     expect(await typesSent(x)).toEqual(['16/1']);
   });
 });
 
-describe('nobody pays twice without being asked', () => {
-  it('a new amount takes the first invoice off the screen, but it is still watched', async () => {
-    const w = await invoiced();
-    const first = w.due!;
-    w.provider.down = true; // and its provider can't say right now
+describe('one unresolved invoice at a time', () => {
+  const invoices = async (w: World) => (await typesSent(w)).filter((t) => t === '16/2').length;
+
+  it('a new amount takes the code off the screen, and nothing replaces it until the first is done with', async () => {
+    const w = await invoiced(), first = w.due!;
+    w.provider.down = true; // its provider can't say right now
     w.now += 5;
     const next = makeInvoice({ sats: TOTAL + 700, at: w.now, preimage: '44'.repeat(32) });
     await w.shopSays(request(w, { sats: TOTAL + 700, pay: [['payment', 'lightning', next]] }));
     await w.orders.check();
-    expect(w.due).toBeNull();
-    expect(w.record.attempts).toMatchObject([{ hash: first.hash, verifyUrl: first.verifyUrl }]);
-    // Agreeing to the new amount doesn't show the second invoice either.
-    await w.orders.acceptAmount(ORDER_ID, w.record.request!.id);
-    expect(w.due).toBeNull();
-    expect(inDoubt(w.record, w.now).map((a) => a.hash)).toEqual([first.hash]);
+    // The newest request is kept, though the order is still about the first invoice.
+    expect(w.record.request).toMatchObject({ amountSats: TOTAL + 700, lightning: next });
+    expect(w.step).toBe('superseded');
+    // Agreeing doesn't show the second, nor does a restart, and the first can still be paid.
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed');
     w.restart();
     await w.orders.check();
-    expect(w.due).toBeNull();
-    // The first settles after all: one receipt, and no second invoice at all.
-    w.provider.down = false;
-    w.pay(0);
-    await w.orders.work();
-    expect(w.record.attempts).toMatchObject([{ hash: first.hash, provenAt: w.now, receipt: 'sent' }]);
-    expect(w.record.attempts).toHaveLength(1);
-    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
-    expect(w.due).toBeNull();
+    expect(w.step).toBe('superseded');
+    await expect(w.orders.sayNotPaid(ORDER_ID, first.hash)).rejects.toThrow(/can still be paid/);
+    expect(w.record.attempts).toEqual([first]);
+    // Run out, and not paid: the buyer says so, and only then comes the second.
+    w.now = first.expiresAt;
+    await w.orders.check();
+    expect(w.step).toBe('ran-out');
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
+    expect(w.due).toMatchObject({ invoice: next, amountSats: TOTAL + 700 });
+    expect(w.record.attempts).toMatchObject([{ hash: first.hash, notPaid: true }, { invoice: next }]);
   });
 
-  it('the buyer says no: the second is shown, and the first is still checked, so paying both comes out', async () => {
-    const w = await invoiced();
-    const first = w.due!;
-    w.now += 5;
-    await w.shopSays(request(w, { sats: TOTAL + 700, pay: [['payment', 'lightning', 'till@wallet.example']] }));
+  it('time alone never ends it: not a day, not a hundred, whether or not anybody still asks the provider', async () => {
+    const w = await invoiced(), first = w.due!;
+    for (const days of [1, 2, 30, 100, 400]) {
+      w.now = first.expiresAt + days * 24 * 3600;
+      await w.orders.work();
+      await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, preimage: sha256(`${days}`) })]] }));
+      await w.orders.check();
+      expect([w.step, w.record.attempts.length], `${days} days`).toEqual(['ran-out', 1]);
+      w.restart();
+    }
+    // Even then the buyer's word goes on with the shop's newest request.
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
+    expect(w.due!.offeredAt).toBe(w.now);
+  });
+
+  it('paid after all: one receipt, and no second invoice ever', async () => {
+    const w = await invoiced(), first = w.due!;
+    w.now += 700;
     await w.orders.check();
-    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
-    await w.orders.acceptAmount(ORDER_ID, w.record.request!.id);
+    expect(w.provider.invoices).toHaveLength(1); // a second isn't even asked for
+    w.pay();
+    await w.orders.sayNotPaid(ORDER_ID, first.hash); // in the very moment the buyer says otherwise
+    expect([w.step, w.record.attempts.length, w.provider.invoices.length]).toEqual(['paid', 1, 1]);
+    await w.orders.check();
+    await w.orders.work();
+    expect(w.record.attempts).toMatchObject([{ provenAt: w.now, receipt: 'sent' }]);
+  });
+
+  it('both paid all the same: both are found, each with its receipt, and it isn’t called "Paid"', async () => {
+    const w = await invoiced(), first = w.due!;
+    w.now += 700;
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
     const second = w.due!;
-    expect(second).toMatchObject({ amountSats: TOTAL + 700, source: 'shop-request' });
     expect(second.hash).not.toBe(first.hash);
+    expect(await invoices(w)).toBe(2);
     w.pay(0);
     w.pay(1);
     await w.orders.work();
     expect(provenOf(w.record).map((a) => a.hash)).toEqual([first.hash, second.hash]);
     const sent = (await w.shopReads()).filter((m) => m.rumor.kind === 17).map((m) => m.rumor.tags[3]);
     expect(sent).toEqual([['payment', 'lightning', first.invoice, w.provider.invoices[0]!.preimage], ['payment', 'lightning', second.invoice, w.provider.invoices[1]!.preimage]]);
+    expect(w.step).toBe('paid-other');
   });
 
   it('the buyer says no, and then the provider says yes: the second goes away until the buyer is sure', async () => {
-    const w = await invoiced();
-    const first = w.due!;
+    const w = await invoiced(), first = w.due!;
     w.now += 700;
-    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
     const second = w.due!;
-    expect(second.hash).not.toBe(first.hash);
     w.pay(0, ''); // "settled", with no proof
     await w.orders.pollPayment(ORDER_ID);
-    expect(w.due).toBeNull();
-    expect(inDoubt(w.record, w.now, second.hash).map((a) => a.hash)).toEqual([first.hash]);
+    expect(w.step).toBe('reported');
+    expect(unresolvedOf(w.record)[0]!.hash).toBe(first.hash);
     // Asked again with that in mind, the buyer's word stands, however often the provider repeats it.
-    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
     for (let i = 0; i < 3; i++) await w.orders.pollPayment(ORDER_ID);
     expect(w.due!.hash).toBe(second.hash);
-    expect(reportedOf(w.record)).toEqual([]);
     // Proof is another matter.
     w.pay(0);
     await w.orders.pollPayment(ORDER_ID);
@@ -690,22 +725,38 @@ describe('nobody pays twice without being asked', () => {
     expect(provenOf(w.record).map((a) => a.hash)).toEqual([first.hash]);
   });
 
-  it('one that ran out needs the same word before another is fetched', async () => {
-    const w = await invoiced();
-    const first = w.due!;
+  it('the provider says it only as the buyer says no: asked once more', async () => {
+    const w = await invoiced(), { hash } = w.due!;
     w.now += 700;
-    await w.orders.renewInvoice(ORDER_ID);
-    expect(w.due).toBeNull();
-    expect(w.provider.invoices).toHaveLength(1); // not even asked for
-    await w.orders.sayNotPaid(ORDER_ID, [first.hash]);
-    expect(w.due!.invoice).not.toBe(first.invoice);
-    expect((await typesSent(w)).filter((t) => t === '16/2')).toHaveLength(2);
-    // Paid at the last second? Then there is no third.
-    w.now += 700;
-    w.pay();
-    await w.orders.renewInvoice(ORDER_ID);
-    expect(provenOf(w.record)).toHaveLength(1);
-    expect(w.provider.invoices).toHaveLength(2);
+    w.pay(0, '');
+    await expect(w.orders.sayNotPaid(ORDER_ID, hash)).rejects.toThrow(/just said that it was paid/);
+    expect(w.step).toBe('reported');
+    await w.orders.sayNotPaid(ORDER_ID, hash);
+    expect(w.due!.hash).not.toBe(hash);
+  });
+
+  it('an invoice belongs to one order for good: reused for another, or for this one, it is refused', async () => {
+    const w = new World(), other = '7c1f2f0e-0000-4000-8000-000000000002';
+    await w.place();
+    w.cartLines = w.linesFor(listing());
+    await w.place(w.form({ orderId: other }));
+    w.now += 60;
+    const pay = [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now })]];
+    await w.shopSays(request(w, { pay }));
+    await w.orders.check();
+    await w.shopSays(request(w, { order: other, pay }));
+    await w.orders.check();
+    expect(w.record.attempts).toHaveLength(1);
+    expect(w.history.get(other)).toMatchObject({ attempts: [], problem: expect.stringMatching(/used before/) });
+    // Another invoice with the same hash is the same thing to a wallet.
+    w.now = w.current!.expiresAt;
+    await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, expiry: 7200 })]] }));
+    await w.orders.sayNotPaid(ORDER_ID, w.current!.hash);
+    expect([w.step, w.record.attempts.length]).toEqual(['stuck', 1]);
+    // Nor will storage take it, or let go of one, or change one.
+    const a = w.record.attempts[0]!, no = /belongs to one order/;
+    expect(() => w.history.update(other, { attempts: [a] })).toThrow(no);
+    for (const attempts of [[], [{ ...a, hash: 'ab' }], [{ ...a, amountSats: 1 }], [{ ...a, expiresAt: 1 }], [a, a], [a, { ...a, hash: 'cd' }, { ...a, hash: 'cd' }]]) expect(() => w.history.update(ORDER_ID, { attempts })).toThrow(no);
   });
 
   it('cancelled while the payment was on its way: it is found, proven and told, not lost', async () => {
@@ -720,10 +771,11 @@ describe('nobody pays twice without being asked', () => {
     await w.orders.work();
     expect(w.record.attempts).toMatchObject([{ provenAt: w.now, receipt: 'sent' }]);
     expect(w.record.cancelled).toBe('buyer');
+    expect(progress(w.record)).toBe('Cancelled, but paid');
     expect((await typesSent(w)).slice(-2)).toEqual(['16/3', '17']);
   });
 
-  it('watching ends a day after it ran out', async () => {
+  it('asking the provider ends a day after it ran out, and changes nothing by ending', async () => {
     const w = await invoiced();
     const asked = () => w.requests.filter((u) => u.includes('/verify/')).length;
     w.now = w.due!.expiresAt + WATCH_S - 1;
@@ -732,6 +784,11 @@ describe('nobody pays twice without being asked', () => {
     w.now += 1;
     await w.orders.work();
     expect(asked()).toBe(1);
+    expect(w.step).toBe('ran-out');
+    // The buyer's answer is still worth one question.
+    w.pay();
+    await w.orders.sayNotPaid(ORDER_ID, w.current!.hash);
+    expect(w.step).toBe('paid');
   });
 });
 
@@ -804,12 +861,13 @@ describe('old, early, expired and crossed messages change nothing', () => {
     const w = await placed();
     await w.shopSays(request(w, { sats: TOTAL + 700, expiration: w.now + 120, pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL + 700, at: w.now, expiry: 100 })]] }));
     await w.orders.check();
-    await w.orders.acceptAmount(ORDER_ID, w.record.request!.id);
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed');
     expect(w.record.agreedSats).toBe(TOTAL + 700);
     w.now += 5;
     await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, preimage: '55'.repeat(32) })]] }));
     await w.orders.check();
-    expect(w.record.request).toMatchObject({ amountSats: TOTAL, agreed: false });
+    expect(w.record.request).toMatchObject({ amountSats: TOTAL });
+    expect(w.record.request).not.toHaveProperty('answer');
     expect(w.due).toBeNull();
   });
 
@@ -917,6 +975,8 @@ describe('interrupted, at every step, there is still only one order', () => {
     const w = await invoiced();
     const { invoice } = w.due!;
     w.restart();
+    expect(w.step).toBe('unread'); // not before the shop's messages have been read
+    await w.orders.check();
     expect(w.due!.invoice).toBe(invoice);
     w.pay();
     await w.orders.work();
@@ -992,42 +1052,46 @@ describe('checked again when placing', () => {
   });
 });
 
-describe('delivery this TV can’t price or promise', () => {
-  const limits: [string, string[][], RegExp][] = [
-    ['a weight limit', [['weight-max', '2', 'kg']], /weight limit/], ['a size limit', [['dim-max', '10x10x10', 'cm']], /size limit/],
-    ['a price by weight', [['price-weight', '100', 'SATS', 'kg']], /depends on the weight/], ['by size', [['price-volume', '1', 'SATS', 'l']], /on the size/], ['by distance', [['price-distance', '1', 'SATS', 'km']], /on the distance/],
-    ['one region', [['region', 'GB-SCT']], /Only for GB-SCT/],
+describe('no order without a known total', () => {
+  const cases: [string, string[][], RegExp][] = [
+    ['a weight limit', [['weight-max', '2', 'kg']], /weight or size limit/], ['a size limit', [['dim-max', '10x10x10', 'cm']], /weight or size limit/],
+    ['a price by weight', [['price-weight', '100', 'SATS', 'kg']], /depends on the weight/], ['by size', [['price-volume', '1', 'SATS', 'l']], /depends on the weight, size/], ['by distance', [['price-distance', '1', 'SATS', 'km']], /or distance/],
+    ['one region', [['region', 'GB-SCT']], /only part of a country/], ['pickup from nowhere', [['service', 'local-pickup']], /where to pick things up/], ['pickup with only a map square', [['service', 'pickup'], ['g', 'gcpvj0']], /where to pick things up/],
+    ['no country', [['country']], /where it delivers/], ['no service', [['service']], /where it delivers, or how/],
   ];
-  it('goes out as a question: the order says so, and nothing is paid before the shop’s own figure', async () => {
-    for (const [name, tags, why] of limits) {
-      const w = new World();
-      // Even a shop that takes payment straight to its lightning address.
-      w.publish(READ, profile([['payment_preference', 'lud16']]), shippingEvent([['country', 'GB'], ...tags]));
+  it('a shipping option this TV can’t price or promise isn’t offered, and nothing can be sent', async () => {
+    for (const [name, tags, why] of cases) {
+      const w = new World(), own = new Set(tags.map((t) => t[0]));
+      const ev = signed(MERCHANT_SK, 30406, [...shippingEvent().tags.filter((t) => !own.has(t[0])), ...tags.filter((t) => t.length > 1)], '', NOW);
+      w.publish(READ, ev);
       const c = await w.checkUp();
-      expect(c.options[0]!.unsure.join(), name).toMatch(why);
-      expect(await w.draft()).toMatchObject({ quote: true, totalSats: TOTAL });
-      expect((await w.place()).state).toBe('placed');
-      expect((await w.shopReads())[0]!.rumor.content).toBe(`${ASK_FOR_TOTAL}\n\nBlue if you have it`);
-      expect(w.record).toMatchObject({ quote: true, pays: 'shop-request' });
-      w.now += 60;
-      await w.shopSays(says(w, 'pending'));
-      await w.orders.check();
-      await w.orders.renewInvoice(ORDER_ID);
-      expect(w.requests).toEqual([]);
-      w.now += 5;
-      await w.shopSays(request(w, { sats: TOTAL + 900 }));
-      await w.orders.check();
-      expect(w.record.request).toMatchObject({ amountSats: TOTAL + 900, agreed: false });
-      expect(w.due).toBeNull();
-      await w.orders.acceptAmount(ORDER_ID, w.record.request!.id);
-      expect(w.due).toMatchObject({ amountSats: TOTAL + 900 });
+      expect([c.options, c.shopCant], name).toEqual([[], true]);
+      await refused(w, why);
+      // The same if it only comes out when placing.
+      const x = new World(), agreed = await x.draft();
+      x.publish(READ, ev);
+      expect((await x.orders.place(x.form(), agreed, x.cartLines)).state, name).toBe('refused');
+      expect(x.phone.calls).toEqual([]);
     }
   });
-  it('a shipping option that gets a limit after the review goes back to the buyer', async () => {
-    const w = new World(), agreed = await w.draft();
-    w.publish(READ, shippingEvent([['country', 'GB'], ['weight-max', '1', 'kg']]));
-    expect((await w.orders.place(w.form(), agreed, w.cartLines)).state).toBe('changed');
-    expect(w.phone.calls).toEqual([]);
+  it('another option that can be priced is still offered', async () => {
+    const w = new World(), air = `30406:${MERCHANT}:air`, ev = signed(MERCHANT_SK, 30402, [...listing().tags, ['shipping_option', air]], '', NOW);
+    w.publish(READ, ev, signed(MERCHANT_SK, 30406, [['d', 'air'], ['title', 'Air'], ['price', '9', 'SATS'], ['country', 'GB'], ['service', 'express'], ['weight-max', '1', 'kg']], '', NOW));
+    w.cartLines = w.linesFor(ev);
+    const c = await w.checkUp();
+    expect([c.blockers, c.options.map((o) => o.coord)]).toEqual([[], [SHIP]]);
+    await expect(w.draft(w.form({ shipping: air }))).rejects.toThrow();
+  });
+  it('pickup with a place is an option like any other, and says where', async () => {
+    const w = new World();
+    w.publish(READ, signed(MERCHANT_SK, 30406, [['d', 'post'], ['title', 'Pickup'], ['price', '0', 'SATS'], ['country', 'GB'], ['service', 'pickup'], ['location', 'Stall 4, Testville']], '', NOW));
+    expect((await w.checkUp()).options).toMatchObject([{ service: 'pickup', location: 'Stall 4, Testville' }]);
+    expect((await w.place()).state).toBe('placed');
+  });
+  it('a country the option may or may not cover is a no', async () => {
+    const w = new World();
+    w.publish(READ, shippingEvent([['country', 'United Kingdom']]));
+    await expect(w.draft()).rejects.toThrow(/doesn’t say clearly whether it delivers to GB/);
   });
 });
 
@@ -1036,12 +1100,12 @@ describe('a listing that doesn’t say whether it is posted or digital', () => {
   it('is digital, as the spec says, if it names no way to ship', async () => {
     const w = new World();
     unsaid(w, 'shipping_option');
-    expect(await w.checkUp()).toMatchObject({ unstated: [], blockers: [], lines: [{ format: 'digital' }] });
+    expect(await w.checkUp()).toMatchObject({ unstated: '', blockers: [], lines: [{ format: 'digital' }] });
   });
   it('is asked about if it does, before any address: and the answer decides what is sent', async () => {
     const w = new World();
     unsaid(w);
-    expect(await w.checkUp()).toMatchObject({ unstated: [MUG], blockers: [] });
+    expect(await w.checkUp()).toMatchObject({ unstated: MUG, blockers: [] });
     await expect(w.draft()).rejects.toThrow(/whether it has to be posted/);
     const emailOnly = w.form({ posted: false, shipping: null, note: '', delivery: { ...emptyDelivery(), email: 'buyer@example.com' } });
     expect((await w.place(emailOnly)).state).toBe('placed');
@@ -1058,6 +1122,27 @@ describe('a listing that doesn’t say whether it is posted or digital', () => {
     expect((await w.checkUp()).blockers).toEqual([]);
     await expect(w.draft(w.form({ posted: true }))).rejects.toThrow(/no way to post/);
     expect((await w.draft(w.form({ posted: false }))).physical).toBe(false);
+  });
+  const two = (w: World, secondSays: boolean) => {
+    const pen = secondSays ? listing([], 'pen') : without(listing([], 'pen'), 'type'), mug = without(listing(), 'type');
+    w.publish(READ, mug, pen);
+    w.cartLines = w.linesFor(mug, pen);
+  };
+  it('two of them in one cart can’t be ordered together', async () => {
+    const w = new World();
+    two(w, false);
+    const c = await w.checkUp();
+    expect([c.blockers.length, c.shopCant]).toEqual([1, true]);
+    await refused(w, /Ordering them one at a time works/, w.form({ posted: true }));
+  });
+  it('the answer decides which shipping options cover the whole cart', async () => {
+    const w = new World(), only = `30406:${MERCHANT}:only-pens`;
+    const mug = without(listing(), 'type'), pen = signed(MERCHANT_SK, 30402, [...listing([], 'pen').tags.filter((t) => t[0] !== 'shipping_option'), ['shipping_option', only]], '', NOW);
+    w.publish(READ, mug, pen, signed(MERCHANT_SK, 30406, [['d', 'only-pens'], ['title', 'Pen post'], ['price', '7', 'SATS'], ['country', 'GB'], ['service', 'standard']], '', NOW));
+    w.cartLines = w.linesFor(mug, pen);
+    expect((await w.checkUp()).blockers).toEqual([]);
+    await expect(w.draft(w.form({ posted: true, shipping: only }))).rejects.toThrow(/no way to post/);
+    expect((await w.draft(w.form({ posted: false, shipping: only }))).shippingSats).toBe(7);
   });
 });
 
@@ -1192,8 +1277,8 @@ describe('two people, one TV', () => {
     w.requests.length = 0;
     const o = w.orders;
     const tries: [string, () => unknown][] = [
-      ['cancel', () => o.cancel(ORDER_ID)], ['sayPaid', () => o.sayPaid(ORDER_ID, hash)], ['prove', () => o.prove(ORDER_ID, hash, w.provider.invoices[0]!.preimage)],
-      ['sayNotPaid', () => o.sayNotPaid(ORDER_ID, [hash])], ['renew', () => o.renewInvoice(ORDER_ID)], ['accept', () => o.acceptAmount(ORDER_ID, 'x')], ['decline', () => o.declineAmount(ORDER_ID, 'x')],
+      ['cancel', () => o.cancel(ORDER_ID)], ['sayPaid', () => o.sayPaid(ORDER_ID, hash)], ['prove', () => o.prove(ORDER_ID, w.provider.invoices[0]!.preimage)],
+      ['sayNotPaid', () => o.sayNotPaid(ORDER_ID, hash)], ['retry', () => o.retry(ORDER_ID)], ['accept', () => o.answerPrice(ORDER_ID, 'x', 'agreed')], ['decline', () => o.answerPrice(ORDER_ID, 'x', 'declined')],
       ['poll', () => o.pollPayment(ORDER_ID)], ['say', () => o.say(ORDER_ID, 'Hi')], ['read', () => o.conversation(ORDER_ID)],
     ];
     for (const who of ['nobody', 'somebody else'] as const) {
@@ -1215,6 +1300,8 @@ describe('two people, one TV', () => {
     w.phone = owner;
     expect(ordersOf(w.history.records, owner.pubkey, '0'.repeat(64))).toHaveLength(1);
     expect(o.conversation(ORDER_ID)).toEqual([]);
+    expect(w.step).toBe('unread');
+    await o.check();
     expect(w.due).toMatchObject({ hash });
   });
 
@@ -1296,51 +1383,231 @@ describe('one cart, one order', () => {
     w.dispatcher.goLive(true);
     expect((await checkout(w, cart).go()).state).toBe('placed');
   });
+});
 
-  it('a second window can’t order or write at all', async () => {
+describe('after a no, or a cancellation, it stops', () => {
+  it('a price turned down: no falling back to the old price, the lightning address or the old code', async () => {
+    const w = await invoiced(), first = w.due!;
+    w.now += 5;
+    await w.shopSays(request(w, { sats: TOTAL + 700, pay: [['payment', 'lightning', 'till@wallet.example']] }));
+    await w.orders.check();
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'declined');
+    expect(w.step).toBe('superseded');
+    w.now = first.expiresAt;
+    await w.orders.sayNotPaid(ORDER_ID, first.hash);
+    for (let i = 0; i < 3; i++) { w.restart(); await w.orders.check(); await w.orders.retry(ORDER_ID); await w.orders.work(); }
+    expect([w.step, w.record.attempts.length, w.provider.invoices.length]).toEqual(['declined', 1, 1]);
+    // Only something newer from the shop goes on, even at the old price.
+    w.now += 5;
+    await w.shopSays(request(w, { pay: [['payment', 'lightning', 'till@wallet.example']] }));
+    await w.orders.check();
+    expect(w.due).toMatchObject({ amountSats: TOTAL });
+  });
+
+  it('cancelled by the shop: what was still to be sent is dropped in the same write, the rest goes on', async () => {
+    for (const by of ['shop', 'buyer'] as const) {
+      const w = new World();
+      w.publish(READ, profile([['payment_preference', 'lud16']]));
+      await w.place();
+      await w.shopSays(says(w, 'pending'));
+      for (const u of [...SHOP_INBOX, MY_INBOX]) w.relay(u).refuses = 'blocked';
+      await w.orders.check();
+      expect(w.record.outbox.map((o) => `${o.what} to ${o.to}`)).toEqual(['payment-request to shop', 'payment-request to me']);
+      w.now += 5;
+      const writes: OrderRecord[] = [], set = w.disk.set.bind(w.disk);
+      w.disk.set = (k, v) => { if (k === 'orders') writes.push((JSON.parse(v) as Saved).orders[0]!); return set(k, v); };
+      if (by === 'shop') { await w.shopSays(says(w, 'cancelled')); await w.orders.check(); } else await w.orders.cancel(ORDER_ID);
+      for (const r of writes) expect(r.outbox.some((o) => o.what === 'payment-request' && o.to === 'shop')).toBe(!r.cancelled);
+      // It was never shown, so there is nothing to ask about it.
+      expect(w.record).toMatchObject({ cancelled: by, attempts: [{ notPaid: true }] });
+      expect(w.step).toBe('cancelled');
+      for (const u of [...SHOP_INBOX, MY_INBOX]) w.relay(u).refuses = undefined;
+      w.restart();
+      await w.orders.work();
+      expect(await typesSent(w)).toEqual(by === 'shop' ? ['16/1'] : ['16/1', '16/3']);
+      expect(w.record.outbox).toEqual([]); // the buyer's own copies have gone out
+    }
+  });
+
+  it('a payment for a cancelled order: reported until it is proven, and the receipt is sent', async () => {
     const w = new World();
-    w.alone = false;
-    const before = w.disk.get('orders');
-    expect(await w.place()).toMatchObject({ state: 'refused', reason: expect.stringMatching(/another window/) });
-    w.orders.intend(MERCHANT, w.cartLines);
-    expect(w.disk.get('orders')).toBe(before);
-    w.alone = true;
     await w.place();
-    w.alone = false;
-    await expect(w.orders.cancel(ORDER_ID)).rejects.toThrow(/another window/);
-    expect(w.record).not.toHaveProperty('cancelled');
-    // Who is first is up to the browser.
-    const queue: string[] = [];
-    const locks = { request: async (name: string, _o: object, cb: (l: object | null) => unknown) => { const free = !queue.includes(name); if (free) queue.push(name); await cb(free ? {} : null); } } as unknown as LockManager;
-    const [a, b, c] = [new OnlyWindow(), new OnlyWindow(), new OnlyWindow()];
-    expect([await a.claim(locks), await b.claim(locks), await c.claim(null)]).toEqual([true, false, false]);
-    expect([a.held, b.held, c.held]).toEqual([true, false, false]);
+    w.now += 60;
+    await w.shopSays(request(w));
+    await w.orders.check();
+    const { hash } = w.due!;
+    w.now += 5;
+    await w.shopSays(says(w, 'cancelled'));
+    await w.orders.check();
+    expect(progress(w.record)).toBe('Cancelled by the shop');
+    await w.orders.sayPaid(ORDER_ID, hash);
+    expect(progress(w.record)).toBe('Payment reported after cancellation');
+    await w.orders.prove(ORDER_ID, DEFAULT_PREIMAGE);
+    expect(progress(w.record)).toBe('Cancelled, but paid');
+    expect(await typesSent(w)).toEqual(['16/1', '14', '17']);
+  });
+});
+
+describe('a code to pay shows only with the shop’s latest word', () => {
+  it('not after a restart, not once the last reading is old, and not while the inbox can’t be read', async () => {
+    const w = await invoiced();
+    expect(w.step).toBe('pay');
+    w.restart();
+    expect(w.step).toBe('unread');
+    w.relay(MY_INBOX).down = true;
+    expect(await w.orders.check()).toMatch(/inbox relays/);
+    expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+    w.relay(MY_INBOX).down = false;
+    await w.orders.check();
+    expect([w.step, w.orders.readAt]).toEqual(['pay', w.now]);
+    w.now += READ_FRESH_S;
+    expect(w.step).toBe('pay');
+    w.now += 1;
+    expect(w.step).toBe('unread');
+    // A phone that won't open something new: there may be a cancellation in it.
+    await w.shopSays(says(w, 'cancelled'));
+    const { nip44Decrypt } = w.phone;
+    w.phone.nip44Decrypt = async () => { throw new Error('timeout'); };
+    await w.orders.check();
+    expect(w.step).toBe('unread');
+    w.phone.nip44Decrypt = nip44Decrypt;
+    await w.orders.check();
+    expect(w.step).toBe('cancelled');
+  });
+
+  it('reading again finds a cancellation and new terms, also in a wrap dated two days back', async () => {
+    for (const news of ['cancelled', 'superseded'] as const) {
+      const w = await invoiced();
+      w.now += 30;
+      await w.shopSays(news === 'cancelled' ? says(w, 'cancelled') : request(w, { sats: TOTAL + 1 }));
+      w.relay(MY_INBOX).asked = [];
+      expect(await w.orders.check(ORDER_ID, true)).toBe('');
+      expect(w.step).toBe(news);
+      // Only what can be new is asked for.
+      expect(w.relay(MY_INBOX).asked).toMatchObject([{ since: Math.floor(w.now - 30 - WRAP_BACKDATE_S) }]);
+    }
+  });
+
+  it('news that can’t be noted down takes the code away too', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(says(w, 'cancelled'));
+    w.storageFull = true;
+    await w.orders.check();
+    expect(w.step).toBe('unread');
+    w.storageFull = false;
+    await w.orders.check();
+    expect(w.step).toBe('cancelled');
+  });
+
+  it('an agreed request without an invoice goes on from what is stored, without a new message', async () => {
+    const w = new World();
+    await w.place();
+    w.now += 60;
+    await w.shopSays(request(w, { sats: TOTAL + 700, pay: [['payment', 'lightning', 'till@wallet.example']] }));
+    await w.orders.check();
+    // The power goes right after the yes was stored.
+    w.history.update(ORDER_ID, { agreedSats: TOTAL + 700, request: { ...w.record.request!, answer: 'agreed' } });
+    w.restart();
+    w.relay(MY_INBOX).events = []; // and no relay has the request any more
+    await w.orders.check();
+    expect(w.due).toMatchObject({ amountSats: TOTAL + 700 });
+  });
+
+  it('an invoice that couldn’t be had is asked for again when the buyer says so, not by itself', async () => {
+    const w = new World();
+    w.publish(READ, profile([['payment_preference', 'lud16']]));
+    await w.place();
+    await w.shopSays(says(w, 'pending'));
+    w.provider.down = true;
+    await w.orders.check();
+    expect(w.step).toBe('stuck');
+    w.provider.down = false;
+    await w.orders.check();
+    expect([w.step, w.provider.invoices.length]).toEqual(['stuck', 0]);
+    await w.orders.retry(ORDER_ID);
+    expect(w.step).toBe('pay');
+  });
+});
+
+describe('"Paid" means the agreed amount, proven', () => {
+  it('another amount is put side by side with what was agreed, and no more invoices follow', async () => {
+    const w = await invoiced(), first = w.due!;
+    w.now += 5;
+    await w.shopSays(request(w, { sats: TOTAL + 700, pay: [['payment', 'lightning', 'till@wallet.example']] }));
+    await w.orders.check();
+    await w.orders.answerPrice(ORDER_ID, w.record.request!.id, 'agreed');
+    w.pay(0); // the old code, after agreeing to the new price
+    await w.orders.work();
+    expect(provenOf(w.record).map((a) => a.hash)).toEqual([first.hash]);
+    expect([w.step, progress(w.record)]).toEqual(['paid-other', 'Paid, but not the agreed amount']);
+    w.now += 700;
+    await w.orders.check();
+    await w.orders.retry(ORDER_ID);
+    expect([w.step, w.record.attempts.length]).toEqual(['paid-other', 1]);
+    // What the shop says about the order doesn't turn it into "Paid".
+    await w.shopSays(says(w, 'completed'));
+    await w.orders.check();
+    expect(progress(w.record)).toBe('Paid, but not the agreed amount');
+  });
+  it('the shop’s progress is shown as its progress', async () => {
+    for (const [status, shown] of [['processing', 'Being prepared'], ['completed', 'Completed'], ['confirmed', 'Payment confirmed by the shop']] as const) {
+      const w = new World();
+      await w.place();
+      await w.shopSays(says(w, status));
+      await w.orders.check();
+      expect(w.step).toBe('moved-on');
+      expect(progress(w.record), status).toBe(shown);
+    }
   });
 });
 
 describe('order records', () => {
-  it('from before payment attempts were kept become practice: nothing to send, nothing to pay', () => {
-    const old = [{ orderId: 'o', merchant: MERCHANT, buyer: 'b', market: 'conduit', createdAt: 1, totalSats: 5, lines: [], mode: 'live', invoice: 'lnbc1', paid: true, receiptSent: true }, { junk: 1 }, null];
-    const h = new OrderHistory({ load: () => old, save: () => {} });
-    expect(h.records).toEqual([{ orderId: 'o', merchant: MERCHANT, buyer: 'b', createdAt: 1, totalSats: 5, lines: [], mode: 'dry-run', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] }]);
-    expect(hasWork(h.records[0]!)).toBe(false);
-    expect(progress(h.records[0]!)).toBe('Not sent');
-    expect(new OrderHistory({ load: () => ({ v: 2, orders: [{ orderId: 'x' }, 3], intents: 'no' }), save: () => {} }).records).toEqual([]);
+  const opened = (all: unknown) => new OrderHistory({ load: () => all, save: () => {} }).open({ held: true });
+  it('from older versions: practice stays practice, a live one needs checking and is never dropped', () => {
+    const old = { orderId: 'o', merchant: MERCHANT, buyer: 'b', market: 'conduit', createdAt: 1, totalSats: 5, lines: [], mode: 'live', invoice: 'lnbc1', paid: true, receiptSent: true };
+    const kept = { orderId: 'o', merchant: MERCHANT, buyer: 'b', createdAt: 1, totalSats: 5, lines: [], mode: 'unclear', stage: 'sending', pays: 'shop-request', outbox: [], attempts: [] };
+    for (const all of [[old, { junk: 1 }, null], { v: 2, orders: [old] }, { orders: [old] }, { v: 3, orders: [{ ...old, outbox: 'damaged' }] }]) expect(opened(all).records).toEqual([kept]);
+    const h = opened([old, { ...old, orderId: 'p', mode: 'dry-run' }]);
+    expect(h.records.map((r) => progress(r))).toEqual(['Needs checking', 'Not sent']);
+    expect(h.records.some(hasWork)).toBe(false);
+    expect(() => h.remove('o')).toThrow(/Only practice/);
+    h.remove('p');
+    expect(h.records).toHaveLength(1);
+    expect(opened({ v: 3, orders: [{ orderId: 'x' }, 3], intents: 'no' }).records).toEqual([]);
   });
 
-  it('make room for new ones only by dropping what is finished', async () => {
+  it('only practice orders make room for new ones, however old or finished the others are', async () => {
     const w = new World();
     await w.place();
-    const base = w.record;
-    const h = new OrderHistory(undefined, () => w.now);
-    const add = (n: string, over: Partial<OrderRecord>) => h.add({ ...base, outbox: [], orderId: n, cartRev: n, ...over });
+    const base = { ...w.record, outbox: [], createdAt: 1 };
+    const h = new OrderHistory().open({ held: true });
+    const add = (n: string, over: Partial<OrderRecord>) => h.add({ ...base, orderId: n, cartRev: n, ...over });
     add('waiting', {});
     add('delivered', { shippingStatus: 'delivered' });
-    add('cancelled but might still be paid', { cancelled: 'buyer', attempts: [{ hash: 'h', source: 'shop-request', invoice: 'i', amountSats: 1, offeredAt: w.now, expiresAt: w.now + 60, payee: 'p' }] });
-    for (let i = 0; i < MAX_RECORDS + 5; i++) add(`practice ${i}`, { mode: 'dry-run' });
-    expect(h.records).toHaveLength(MAX_RECORDS);
-    expect(h.records.slice(-2).map((r) => r.orderId)).toEqual(['cancelled but might still be paid', 'waiting']);
-    expect(isFinished({ ...base, outbox: [] }, w.now + 91 * 24 * 3600)).toBe(true);
+    add('cancelled', { cancelled: 'buyer' });
+    add('old', { mode: 'unclear' });
+    for (let i = 0; i < MAX_PRACTICE + 5; i++) add(`practice ${i}`, { mode: 'dry-run' });
+    expect(h.records).toHaveLength(MAX_PRACTICE + 4);
+    expect(h.records.slice(-4).map((r) => r.orderId)).toEqual(['old', 'cancelled', 'delivered', 'waiting']);
+  });
+
+  it('can’t be read or changed without the lock', async () => {
+    const w = new World();
+    await w.place();
+    const { record } = w, disk = w.disk.get('orders');
+    const lock = { held: true }, h = new OrderHistory({ load: () => JSON.parse(disk!) as unknown, save: () => { throw new Error('written'); } });
+    const no = /already open in another window/;
+    const everything = () => {
+      for (const go of [() => h.get(ORDER_ID), () => h.add({ ...record, orderId: 'n' }), () => h.update(ORDER_ID, {}), () => h.remove(ORDER_ID), () => h.remove('p'), () => h.intend(MERCHANT, 'r')]) expect(go).toThrow(no);
+    };
+    everything();
+    expect(h.records).toEqual([]);
+    expect(() => h.open({ held: false })).toThrow(no);
+    expect(h.records).toEqual([]);
+    h.open(lock);
+    expect(h.get(ORDER_ID)).toEqual(record);
+    lock.held = false;
+    everything();
   });
 });
-

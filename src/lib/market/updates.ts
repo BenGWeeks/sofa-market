@@ -8,7 +8,7 @@
  * One reader belongs to one buyer. Nothing in it is ever shown to, or used for, anybody else.
  */
 import type { NostrEvent } from 'nostr-tools/core';
-import { GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
+import { expiryOf, GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
 import { believable, MAX_EVENTS, type Mailbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { fromShop, parseMessage, type OrderMessage } from './gamma';
@@ -78,7 +78,9 @@ export class ReplyReader {
         if (!o.shops.has(seal.pubkey)) this.skip.add(wrap.id);
         else {
           const message = parseMessage(await openSeal(seal, o.signer));
-          this.opened.set(wrap.id, message?.to === this.buyer ? message : null);
+          // The envelope's own expiry counts for as long as we remember what was in it.
+          const until = Math.min(expiryOf(wrap) ?? Infinity, message?.expiresAt ?? Infinity);
+          this.opened.set(wrap.id, message?.to === this.buyer ? { ...message, expiresAt: Number.isFinite(until) ? until : null } : null);
         }
         done++;
       } catch (e) {

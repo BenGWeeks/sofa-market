@@ -50,8 +50,6 @@ export interface OrderDraft {
   subtotalSats: number;
   shippingSats: number;
   totalSats: number;
-  /** Delivery can't be priced or promised here: the total is only what the shop lists, and the shop has the last word. */
-  quote: boolean;
   /** For a digital order only `email` (and `phone`) are filled in. */
   delivery: Delivery;
   note: string;
@@ -103,8 +101,7 @@ export interface DraftInput {
   merchant: string;
   buyer: string;
   lines: CartLine[];
-  /** `unsure`: what may make it dearer, or unavailable, that this TV can't work out (see fresh.ts). */
-  shippingOption: (ShippingOption & { unsure?: string[] }) | null;
+  shippingOption: ShippingOption | null;
   rates: Rates;
   /** When those rates were fetched, in Unix seconds. */
   ratesAt: number;
@@ -129,7 +126,8 @@ export function buildDraft(input: DraftInput): OrderDraft {
   const digital = lines.some((l) => l.format !== 'physical');
   const problems = [...new Set([...(physical ? validateDelivery(input.delivery) : []), ...(digital ? validateContact(input.delivery) : [])])];
   if (problems.length) throw new DraftError(problems.join('. '));
-  if (physical && shippingOption && coversCountry(shippingOption.countries, input.delivery.country) === 'no') throw new DraftError(`“${shippingOption.title}” doesn’t deliver to ${input.delivery.country.trim().toUpperCase()}.`);
+  const covers = physical && shippingOption ? coversCountry(shippingOption.countries, input.delivery.country) : 'yes';
+  if (covers !== 'yes') throw new DraftError(`“${shippingOption!.title}” ${covers === 'no' ? 'doesn’t deliver' : 'doesn’t say clearly whether it delivers'} to ${input.delivery.country.trim().toUpperCase()}.`);
   const needRate = [...lines.map((l) => l.price), ...(physical && shippingOption ? [shippingOption.price] : [])].some((p) => p.currency !== 'SATS' && p.currency !== 'BTC');
   if (needRate && !(input.now - input.ratesAt <= MAX_RATE_AGE_S)) throw new DraftError('The exchange rate is out of date, so the price in sats isn’t certain. Try again in a moment.');
 
@@ -165,7 +163,6 @@ export function buildDraft(input: DraftInput): OrderDraft {
     subtotalSats,
     shippingSats,
     totalSats,
-    quote: physical && !!shippingOption && (!!shippingOption.unsure?.length || coversCountry(shippingOption.countries, input.delivery.country) === 'unknown'),
     delivery: physical ? tidyDelivery(input.delivery) : { ...emptyDelivery(), email: tidyDelivery(input.delivery).email, phone: tidyDelivery(input.delivery).phone },
     note: (input.note ?? '').trim().slice(0, 500),
     createdAt: Math.floor(input.now),
@@ -174,4 +171,4 @@ export function buildDraft(input: DraftInput): OrderDraft {
 
 /** Everything about a draft that the buyer agrees to by placing it, apart from their own details. */
 export const agreedTerms = (d: OrderDraft): string =>
-  JSON.stringify([d.merchant, d.totalSats, d.shippingSats, d.shipping?.coord ?? '', d.quote, d.physical, d.lines.map((l) => [l.address, l.quantity, l.sats])]);
+  JSON.stringify([d.merchant, d.totalSats, d.shippingSats, d.shipping?.coord ?? '', d.physical, d.lines.map((l) => [l.address, l.quantity, l.sats])]);

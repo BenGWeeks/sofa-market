@@ -76,4 +76,4 @@ import type { ShippingOption } from '../../src/lib/market/model';
 
 /** Made-up delivery details for tests (no real person or place). */
 export const delivery: Delivery = { ...emptyDelivery(), name: 'Test Buyer', street: '1 Test Street', city: 'Testville', postcode: 'TE1 1ST', country: 'gb', email: 'buyer@example.com' };
-export const ship: ShippingOption = { coord: `30406:${MERCHANT}:ship1`, pubkey: MERCHANT, d: 'ship1', title: 'Post', price: { amount: 2000, currency: 'SATS' }, countries: [], service: 'standard', duration: '' };
+export const ship: ShippingOption = { coord: `30406:${MERCHANT}:ship1`, pubkey: MERCHANT, d: 'ship1', title: 'Post', price: { amount: 2000, currency: 'SATS' }, countries: ['GB'], service: 'standard', location: '', duration: '' };

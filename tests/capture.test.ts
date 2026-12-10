@@ -88,7 +88,7 @@ beforeAll(async () => {
   const cart = new Cart(localCartStore());
   cart.add(parseProduct(listing)!);
   const dispatcher = new Dispatcher(true);
-  history = new OrderHistory(localHistoryStore());
+  history = new OrderHistory(localHistoryStore()).open({ held: true });
   orders = new Orders({
     dispatcher, history, mailbox: makeMailbox({ ordering: true, webSocket: net.WebSocket, waitMs: 4000, graceMs: 100 }), relays: READ, directories: [DIRECTORY],
     fetch: net.fetch, skipStore: localSkipStore(), account: () => ({ signer, pubkey: BUYER }),

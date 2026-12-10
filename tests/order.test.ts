@@ -28,15 +28,6 @@ describe('buildDraft', () => {
     expect(buildDraft({ orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines, shippingOption: ship, rates: {}, ratesAt: 1, delivery, now: 1 }).shippingSats).toBe(2100);
   });
 
-  it('is only "at least" so much where this TV can’t tell the cost, or whether the shop delivers', () => {
-    const quote = (over: object) => buildDraft({ orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines: linesOf({}), shippingOption: { ...ship, countries: ['GB'], ...over }, rates: {}, ratesAt: 1, delivery, now: 1 }).quote;
-    expect(quote({})).toBe(false);
-    expect(quote({ unsure: [] })).toBe(false);
-    expect(quote({ unsure: ['It has a weight limit.'] })).toBe(true);
-    expect(quote({ countries: [] })).toBe(true);
-    expect(quote({ countries: ['UNITED KINGDOM'] })).toBe(true);
-  });
-
   it('converts fiat listings with the rate, and refuses without one', () => {
     const lines = linesOf({ price: { amount: 10, currency: 'USD' } });
     const input = { orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines, shippingOption: ship, ratesAt: 1, delivery, now: 1 };
@@ -73,9 +64,9 @@ describe('buildDraft', () => {
 
   it('checks that the shipping option covers the country, however it is written', () => {
     const input = { orderId: 'o', merchant: MERCHANT, buyer: 'a'.repeat(64), lines: linesOf({}), rates: {}, ratesAt: 1, now: 1 };
-    for (const countries of [['GB'], ['GBR'], ['DE', 'GB'], []]) expect(buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery }).totalSats).toBe(3000);
-    // A name isn't a code: we can't tell, so it is never read as a "no".
-    for (const countries of [['UNITED KINGDOM'], ['DE', 'ITALIA'], ['UNI']]) expect(buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery }).totalSats).toBe(3000);
+    for (const countries of [['GB'], ['GBR'], ['DE', 'GB']]) expect(buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery }).totalSats).toBe(3000);
+    // A name isn't a code: we can't tell, so there is no order, and the reason is not "it doesn't".
+    for (const countries of [[], ['UNITED KINGDOM'], ['DE', 'ITALIA'], ['UNI']]) expect(() => buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery })).toThrow(/doesn’t say clearly/);
     for (const countries of [['DE'], ['DEU', 'FRA']]) expect(() => buildDraft({ ...input, shippingOption: { ...ship, countries }, delivery })).toThrow(/doesn’t deliver to GB/);
     expect(() => buildDraft({ ...input, shippingOption: ship, delivery: { ...delivery, country: 'XX' } })).toThrow(/2-letter/);
   });

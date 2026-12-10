@@ -25,7 +25,7 @@ describe('buy again', () => {
       listing('mug', 'Mug', 1000, 5, 1_765_000_000),
       listing('mug', 'Mug (new glaze)', 1200, 5, 1_765_100_000),
     ]) });
-    const history = new OrderHistory();
+    const history = new OrderHistory().open({ held: true });
     const r = record([{ address: addr('mug'), title: 'Mug', quantity: 2, listed: { amount: 1000, currency: 'SATS' } }]);
     history.add(r);
     const plan = await prepareReorder(r, (a) => catalog.byAddresses(a));
@@ -106,7 +106,7 @@ describe('buy again', () => {
     const d = buildDraft({ orderId: 'o9', merchant: MERCHANT, buyer: 'b'.repeat(64), lines: c.lines, shippingOption: ship, rates: {}, ratesAt: 0, delivery, now: 1 });
     const r = recordFromDraft(d, 'dry-run', 'shop-request', 'rev-1');
     expect(r.lines).toEqual([{ address: sampleProduct().address, title: 'Mug', quantity: 1, listed: { amount: 1000, currency: 'SATS' } }]);
-    const h = new OrderHistory();
+    const h = new OrderHistory().open({ held: true });
     h.add(r);
     for (const s of ['Test Buyer', 'Test Street', 'TE1 1ST']) expect(JSON.stringify(h.records)).not.toContain(s);
   });

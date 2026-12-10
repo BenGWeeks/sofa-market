@@ -12,17 +12,10 @@ import { believable, type Mailbox } from '../nostr/mailbox';
 import { parseRelays } from '../nostr/relays';
 import { Cart, MAX_QTY, type CartLine } from './cart';
 import { inStock, KIND, parseAddress, type ShippingOption, type ShippingRef } from './model';
-import { clean, isPublicHost, parseProduct, parseProfile, parseShippingOption } from './parse';
+import { isPublicHost, parseProduct, parseProfile, parseShippingOption } from './parse';
+import { commonShippingCoords } from './order';
 import { lightningOf, paymentPreference, pickApp, recommendedAddresses, routeFor, type Preferences, type Route } from './preferences';
 import { formatListed } from './price';
-
-export interface CheckoutOption extends ShippingOption {
-  /**
-   * Limits and charges this TV can't check or add up. With any of them the listed price isn't an
-   * offer to agree to: the order goes out, and payment waits for the shop's own figure.
-   */
-  unsure: string[];
-}
 
 export interface Checkup {
   /** The cart's lines for this shop as the shop lists them now. */
@@ -33,10 +26,10 @@ export interface Checkup {
   blockers: string[];
   /** One of them is about the shop itself: it can't take a direct order, so its marketplace's website may be offered. */
   shopCant: boolean;
-  /** Lines whose listing doesn't say whether they are posted or digital, though it names a way to ship. The buyer is asked. */
-  unstated: string[];
-  /** Shipping options that cover everything in the cart that has to be delivered. */
-  options: CheckoutOption[];
+  /** The one line, if any, whose listing doesn't say whether it is posted or digital, though it names a way to ship. The buyer is asked. */
+  unstated: string;
+  /** Every shipping option the cart's lines name that this TV can price: see `optionsFor` for those that cover all of them. */
+  options: ShippingOption[];
   shopName: string;
   preferences: Preferences;
   route: Route;
@@ -75,24 +68,18 @@ export function formatOf(ev: NostrEvent): 'physical' | 'digital' | 'unstated' {
 }
 
 /**
- * The spec: "Validate package constraints before offering options." Listings hardly ever say what
- * a parcel weighs or measures, and how far it goes is for the shop to know, so none of these can
- * be worked out here.
+ * Why this TV can't offer a shipping option, or ''. An order names its total, so it is only made
+ * when that is certain. Listings hardly ever say what a parcel weighs or measures, and how far it
+ * goes is for the shop to know, so limits and prices that depend on those can't be worked out.
  */
-const LIMITS: [RegExp, string][] = [
-  [/^weight-(min|max)$/, 'It has a weight limit.'],
-  [/^dim-(min|max)$/, 'It has a size limit.'],
-  [/^price-weight$/, 'The price also depends on the weight.'],
-  [/^price-volume$/, 'The price also depends on the size.'],
-  [/^price-distance$/, 'The price also depends on the distance.'],
+const UNSURE: [(ev: NostrEvent) => boolean, string][] = [
+  [(ev) => !valueOf(ev, 'country') || !valueOf(ev, 'service'), 'it doesn’t say where it delivers, or how'],
+  [(ev) => ev.tags.some((t) => /^price-(weight|volume|distance)$/.test(t[0] ?? '')), 'its price depends on the weight, size or distance'],
+  [(ev) => ev.tags.some((t) => /^(weight|dim)-(min|max)$/.test(t[0] ?? '')), 'it has a weight or size limit'],
+  [(ev) => !!valueOf(ev, 'region'), 'it covers only part of a country'],
+  [(ev) => /pickup/i.test(valueOf(ev, 'service') ?? '') && !valueOf(ev, 'location'), 'it doesn’t say where to pick things up'],
 ];
-export function unsureOf(ev: NostrEvent): string[] {
-  const regions = ev.tags.filter((t) => t[0] === 'region').flatMap((t) => t.slice(1)).map((r) => clean(r, 12)).filter(Boolean);
-  return [
-    ...LIMITS.filter(([name]) => ev.tags.some((t) => name.test(t[0] ?? ''))).map(([, text]) => text),
-    ...(regions.length ? [`Only for ${regions.slice(0, 8).join(', ')}${regions.length > 8 ? '…' : ''}.`] : []),
-  ];
-}
+export const unsureOf = (ev: NostrEvent): string => UNSURE.find(([test]) => test(ev))?.[1] ?? '';
 
 export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDeps): Promise<Checkup> {
   const { mailbox, relays } = deps;
@@ -114,7 +101,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   const newest = newestByAddress(listings.events.filter((e) => e.kind === KIND.PRODUCT && e.pubkey === merchant));
 
   // --- what is for sale ---
-  const lines: CartLine[] = [], unstated: string[] = [];
+  const lines: CartLine[] = [], unclear: string[] = [];
   const refs = new Map<string, ShippingRef[]>();
   for (const line of cart) {
     const ev = newest.get(line.address);
@@ -130,9 +117,10 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
     if (p.price.amount !== line.price.amount || p.price.currency !== line.price.currency) changes.push(`“${p.title}” now costs ${formatListed(p.price)} (it was ${formatListed(line.price)}).`);
     refs.set(line.address, p.shipping);
     const format = formatOf(ev);
-    if (format === 'unstated') unstated.push(line.address);
+    if (format === 'unstated') unclear.push(line.address);
     lines.push({ ...line, title: p.title, image: p.images[0]?.url ?? '', price: p.price, quantity, stock, format: format === 'digital' ? 'digital' : 'physical', shipping: [] });
   }
+  if (unclear.length > 1) notFrom('The shop doesn’t say which of these things it posts and which are digital, so this TV can’t tell what they cost altogether. Ordering them one at a time works.');
   if (!lines.length && !blockers.length) blockers.push('Nothing in your cart from this shop can be bought any more.');
 
   // --- how to get it there: direct options, and those of the collections a listing points at ---
@@ -147,20 +135,22 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
     for (const r of own) for (const c of inCollection.get(r.coord) ?? []) if (!merged.has(c)) merged.set(c, r.extraCost);
     line.shipping = [...merged].map(([coord, extraCost]) => ({ coord, extraCost }));
   }
-  const physical = lines.filter((l) => l.format === 'physical');
-  const common = physical.length ? physical[0]!.shipping.map((s) => s.coord).filter((c) => physical.every((l) => l.shipping.some((s) => s.coord === c))) : [];
-  const shipping = await byCoord(KIND.SHIPPING, common.map(parseAddress).filter((a): a is NonNullable<typeof a> => !!a));
+  const named = [...new Set(lines.filter((l) => l.format === 'physical').flatMap((l) => l.shipping.map((s) => s.coord)))];
+  const shipping = await byCoord(KIND.SHIPPING, named.map(parseAddress).filter((a): a is NonNullable<typeof a> => !!a));
   const shippingEvents = newestByAddress(shipping?.events ?? []);
-  const options = common.flatMap((c): CheckoutOption[] => {
-    const ev = shippingEvents.get(c);
-    const o = ev ? parseShippingOption(ev) : null;
-    return ev && o ? [{ ...o, unsure: unsureOf(ev) }] : [];
-  });
-  // What might be digital after all isn't held up by this: buildDraft asks for an option if it is to be posted.
-  if (physical.some((l) => !unstated.includes(l.address)) && !options.length && !blockers.length) {
-    const unread = [collections, shipping].some((a) => a && !believable(a));
+  const options: ShippingOption[] = [], unsure = new Map<string, string>();
+  for (const c of named) {
+    const ev = shippingEvents.get(c), o = ev ? parseShippingOption(ev) : null;
+    if (!ev || !o) continue;
+    const why = unsureOf(ev);
+    if (why) unsure.set(c, why); else options.push(o);
+  }
+  // What might be digital after all isn't held up by this: without an option it just can't be posted.
+  const certain = lines.filter((l) => l.format === 'physical' && !unclear.includes(l.address)), common = commonShippingCoords(certain);
+  if (certain.length && !options.some((o) => common.includes(o.coord)) && !blockers.length) {
+    const unread = [collections, shipping].some((a) => a && !believable(a)), why = common.map((c) => unsure.get(c)).find(Boolean);
     if (unread) blockers.push('Couldn’t read the shop’s shipping options just now. Try again in a moment.');
-    else notFrom('This shop lists no shipping option that covers everything in your cart, so it can’t be ordered from here.');
+    else notFrom(why ? `This TV can’t work out what delivery costs: ${why}. So it can’t say what the order would come to.` : 'This shop lists no shipping option that covers everything in your cart, so it can’t be ordered from here.');
   }
 
   // --- the shop: where it gets messages, how it wants to be paid ---
@@ -182,7 +172,7 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
   const route = routeFor(preferences);
   if (route.kind === 'unsupported') notFrom(route.reason);
 
-  return { lines, changes, blockers, shopCant, unstated, options, shopName: (profile ? parseProfile(profile)?.name : '') || '', preferences, route, inbox: inbox.state === 'ok' ? inbox.relays : [] };
+  return { lines, changes, blockers, shopCant, unstated: unclear[0] ?? '', options, shopName: (profile ? parseProfile(profile)?.name : '') || '', preferences, route, inbox: inbox.state === 'ok' ? inbox.relays : [] };
 }
 
 /** Just the shop's payment wishes, read again right before paying its lightning address. */
@@ -192,8 +182,14 @@ export async function freshPreferences(merchant: string, deps: FreshDeps): Promi
   return profile ? { payment: paymentPreference(profile), lightning: lightningOf(profile) } : null;
 }
 
-/** The lines with the buyer's answer about the unstated ones filled in. null: not answered yet. */
+/** The lines with the buyer's answer about the unstated one filled in. null: not answered yet. */
 export function linesAs(c: Pick<Checkup, 'lines' | 'unstated'>, posted: boolean | null): CartLine[] | null {
-  if (!c.unstated.length) return c.lines;
-  return posted === null ? null : c.lines.map((l) => (c.unstated.includes(l.address) ? { ...l, format: posted ? 'physical' as const : 'digital' as const } : l));
+  if (!c.unstated) return c.lines;
+  return posted === null ? null : c.lines.map((l) => (l.address === c.unstated ? { ...l, format: posted ? 'physical' as const : 'digital' as const } : l));
+}
+
+/** The shipping options that cover everything to be posted, given that answer. */
+export function optionsFor(c: Pick<Checkup, 'lines' | 'unstated' | 'options'>, posted: boolean | null): ShippingOption[] {
+  const common = commonShippingCoords(linesAs(c, posted) ?? []);
+  return c.options.filter((o) => common.includes(o.coord));
 }

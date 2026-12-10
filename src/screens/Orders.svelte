@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte';
-  import { progress, type OrderRecord } from '../lib/market/history';
+  import { agreedOf, progress, type OrderRecord } from '../lib/market/history';
   const records = $derived(app.myOrders());
   let reordering = $state('');
   async function buyAgain(r: OrderRecord) {
@@ -17,9 +17,9 @@
     {#each records as r (r.orderId)}
       <div class="item">
         <button class="order" data-focusable data-key="o-{r.orderId}" onclick={() => app.router.push({ name: 'order', orderId: r.orderId })}>
-          <span class="mode-label" class:live={r.mode === 'live'}>{r.mode === 'live' ? 'LIVE' : 'DRY RUN'}</span>
+          <span class="mode-label" class:live={r.mode === 'live'}>{r.mode === 'live' ? 'LIVE' : r.mode === 'unclear' ? 'OLD' : 'DRY RUN'}</span>
           <span class="what"><span class="items">{r.lines.map((l) => `${l.quantity} × ${l.title}`).join(', ')}</span><span class="muted small">{when(r.createdAt)}</span></span>
-          <span class="price">{(r.agreedSats ?? r.totalSats).toLocaleString('en')} sats</span>
+          <span class="price">{agreedOf(r).toLocaleString('en')} sats</span>
           <span class="small">{progress(r)}</span>
         </button>
         <button class="btn" data-focusable data-key="again-{r.orderId}" disabled={!!reordering || !r.lines.length} onclick={() => buyAgain(r)}>{reordering === r.orderId ? 'Checking…' : 'Buy again'}</button>
