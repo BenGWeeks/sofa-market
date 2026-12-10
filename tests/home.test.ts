@@ -31,7 +31,7 @@ async function start(relays: Record<string, FakeRelay>) {
 }
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
 const goBack = async () => { const from = app.router.current; app.router.back(); for (let i = 0; i < 200 && app.router.current === from; i++) await new Promise((r) => setImmediate(r)); await pass(300); };
-const rows = () => [...document.querySelectorAll<HTMLElement>('.shelf')].map((s) => ({ label: s.getAttribute('aria-label')!, cards: [...s.querySelectorAll('.card .title')].map((t) => t.textContent!), all: !!s.querySelector('.all'), el: s }));
+const rows = () => [...document.querySelectorAll<HTMLElement>('.shelf')].map((s) => ({ label: s.getAttribute('aria-label')!, cards: [...s.querySelectorAll('.card:not(.blank) .title')].map((t) => t.textContent!), all: !!s.querySelector('.all'), el: s }));
 const row = (label: string) => rows().find((r) => r.label === label);
 const press = (key: string) => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); flush(); };
 const click = (key: string) => { document.querySelector<HTMLElement>(`[data-key="${key}"]`)!.click(); flush(); };
@@ -56,7 +56,7 @@ describe('rows', () => {
     const before = rows();
     expect(before.map((r) => r.label)).toContain('Clothing & Accessories');
     expect(before.map((r) => r.label)).not.toContain('Food & Drink'); // three isn't a row
-    const cards = [...document.querySelectorAll('.content .card')], keys = before.flatMap((r) => r.cards);
+    const cards = [...document.querySelectorAll('.content .card:not(.blank)')], keys = before.flatMap((r) => r.cards);
     await pass(9000);
     const after = rows();
     expect(after.slice(0, before.length).map((r) => r.label)).toEqual(before.map((r) => r.label));
@@ -87,7 +87,7 @@ describe('rows', () => {
     expect(row('Clothing & Accessories')!.cards).toHaveLength(12);
     const first = row('Clothing & Accessories')!.cards;
     click('all-clothing'); await pass(7000);
-    const all = [...document.querySelectorAll('.content .card .title')].map((t) => t.textContent);
+    const all = [...document.querySelectorAll('.content .card:not(.blank) .title')].map((t) => t.textContent);
     expect(all.slice(0, 12)).toEqual(first);
     expect(all).toHaveLength(38);
   });
@@ -95,7 +95,7 @@ describe('rows', () => {
   it('Back finds the same rows and card; half an hour away, a new visit', async () => {
     await start({ [GENERAL]: { after: 10, events: [...set('clothing', 20), ...set('food', 20), ...set('art', 20)] } });
     await pass(9000);
-    const before = rows().map(({ label, cards }) => ({ label, cards })), key = document.querySelectorAll<HTMLElement>('.content .card')[16]!.dataset.key!;
+    const before = rows().map(({ label, cards }) => ({ label, cards })), key = document.querySelectorAll<HTMLElement>('.content .card:not(.blank)')[16]!.dataset.key!;
     document.querySelector<HTMLElement>(`[data-key="${key}"]`)!.focus();
     app.router.push({ name: 'settings' }); await pass(60_000);
     await goBack();
@@ -200,7 +200,7 @@ describe('the last visit’s shelf', () => {
     const gone = everything().filter((e) => !e.tags.some((t) => t[0] === 't' && t[1] === 'food'));
     await start({ [PLEB]: { after: 3000, events: gone }, [CONDUIT]: { after: 3000, events: [] } });
     await pass(1);
-    const card = [...document.querySelectorAll<HTMLElement>('.content .card')].find((c) => /^food/.test(c.querySelector('.title')!.textContent!))!;
+    const card = [...document.querySelectorAll<HTMLElement>('.content .card:not(.blank)')].find((c) => /^food/.test(c.querySelector('.title')!.textContent!))!;
     const key = card.dataset.key!;
     card.click(); await pass(100);
     // Its page is there at once, but the button says it is being checked, and does nothing yet.
@@ -221,7 +221,7 @@ describe('the last visit’s shelf', () => {
     const old = everything().map((e) => signed(shops[shops.findIndex((k) => getPublicKey(k) === e.pubkey)]!, 30402, e.tags.map((t) => (t[0] === 'price' ? ['price', '1', 'SATS'] : t)), '', e.created_at - 5000));
     await start({ [PLEB]: { after: 10, events: old }, [CONDUIT]: { after: 10, events: old } });
     await pass(12_000);
-    const cards = [...document.querySelectorAll<HTMLElement>('.content .card')];
+    const cards = [...document.querySelectorAll<HTMLElement>('.content .card:not(.blank)')];
     expect(cards.length).toBeGreaterThan(10);
     expect(cards.filter((c) => !/15,000 sats/.test(c.textContent!) || c.classList.contains('gone'))).toEqual([]);
     cards[0]!.click(); await pass(9000);
@@ -236,7 +236,7 @@ describe('the last visit’s shelf', () => {
     await start({ [PLEB]: pleb });
     await pass(12_000);
     pleb.after = 'silent';
-    document.querySelector<HTMLElement>('.content .card')!.click();
+    document.querySelector<HTMLElement>('.content .card:not(.blank)')!.click();
     await pass(9000);
     expect(page()).toMatch(/couldn’t check whether this is still for sale/);
   });
@@ -246,7 +246,7 @@ describe('the last visit’s shelf', () => {
     const silent: FakeRelay = { after: 'silent', events: [] };
     await start({ [PLEB]: silent, [CONDUIT]: silent });
     await pass(1);
-    document.querySelector<HTMLElement>('.content .card')!.click();
+    document.querySelector<HTMLElement>('.content .card:not(.blank)')!.click();
     await pass(9000);
     expect(page()).toMatch(/couldn’t check whether this is still for sale/);
   });
@@ -268,7 +268,7 @@ describe('the delivery filters', () => {
     click('filter-to'); await pass(9000);
     expect(rows().flatMap((r) => r.cards).filter((t) => !/^British/.test(t))).toEqual([]);
     expect(rows()[0]!.cards.length).toBeGreaterThan(4);
-    expect([...document.querySelectorAll('.content .card')].filter((c) => c.querySelector('.where')?.textContent !== 'Delivers to UK')).toEqual([]);
+    expect([...document.querySelectorAll('.content .card:not(.blank)')].filter((c) => c.querySelector('.where')?.textContent !== 'Delivers to UK')).toEqual([]);
     expect(focused()).toBe('filter-to');
 
     click('filter-unsaid'); await pass(9000);
@@ -282,7 +282,7 @@ describe('the delivery filters', () => {
     expect(app.place.filters).toEqual({ to: true, from: false, unsaid: true });
     expect(page()).not.toMatch(/Italian mug/);
     // Next visit, what was kept from this one counts again once the relays have sent it: British mugs say so.
-    const british = [...document.querySelectorAll('.content .card')].filter((c) => /British/.test(c.textContent!));
+    const british = [...document.querySelectorAll('.content .card:not(.blank)')].filter((c) => /British/.test(c.textContent!));
     expect(british.length).toBeGreaterThan(4);
     expect(british.filter((c) => c.querySelector('.where')?.textContent !== 'Delivers to UK')).toEqual([]);
     click('filter-unsaid'); await pass(9000);
@@ -296,7 +296,7 @@ describe('the delivery filters', () => {
       localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
       await start({ [PLEB]: { after: late as never, events } });
     };
-    const italian = () => [...document.querySelectorAll<HTMLElement>('.content .card')].filter((c) => /^Italian/.test(c.querySelector('.title')!.textContent!));
+    const italian = () => [...document.querySelectorAll<HTMLElement>('.content .card:not(.blank)')].filter((c) => /^Italian/.test(c.querySelector('.title')!.textContent!));
     const check = async () => {
       await pass(600);
       expect(italian().length).toBeGreaterThan(1);
@@ -329,7 +329,7 @@ describe('the delivery filters', () => {
     localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true } }));
     await start({ [PLEB]: { after: 10, events } });
     app.router.push(screen as never); await pass(9000);
-    const titles = [...document.querySelectorAll('.content .card .title')].map((t) => t.textContent!);
+    const titles = [...document.querySelectorAll('.content .card:not(.blank) .title')].map((t) => t.textContent!);
     expect(titles).toHaveLength(8);
     expect(titles.every((t) => /^British/.test(t))).toBe(true);
   });
@@ -700,6 +700,32 @@ describe('suggestions', () => {
     expect([...viewed.el.querySelectorAll('.card .ph')].map((p) => p.textContent!.length)).toEqual([1, 1, 1, 1, 1]);
     const suggested = row('Suggested for you');
     if (suggested) expect(suggested.el.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('builds the empty rows about the viewer as the full ones are built, and filling one doesn’t look again for more', async () => {
+    server(false);
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    // Elements and classes down to each line of text: the same rules then give the same heights.
+    const shape = (el: Element): string => `${el.tagName}.${[...el.classList].filter((c) => !/^svelte-|^(blank|no|gone|long)$/.test(c)).sort().join('.')}`;
+    const card = (el: Element) => [shape(el), ...[...el.children].map(shape), ...[...el.querySelector('.meta')!.children].map(shape)].join(' ');
+    const cell = (el: Element) => [...el.children].map((c) => (c.classList.contains('card') ? card(c) : shape(c))).join(' | ');
+    const viewed = row('Recently viewed')!, suggested = row('Suggested for you')!;
+    expect([viewed.cards, suggested.cards]).toEqual([[], []]);
+    const full = row('Just listed')!.el.querySelector('.card')!;
+    expect([...viewed.el.querySelectorAll('.card')].map(card)).toEqual(Array(5).fill(card(full)));
+    expect(viewed.el.querySelectorAll('[data-focusable]')).toHaveLength(0);
+    const empty = cell(suggested.el.querySelector('.cell')!);
+    // Filled: the same, and Home's watch for the bottom of the page isn't set up again.
+    expect(app.visit().complete).toBe(false);
+    let made = 0;
+    const was = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class { constructor() { made++; } observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
+    app.visit().offer({ id: 'suggested', label: 'Suggested for you', products: app.visit().pool().slice(0, 6) }); await pass(300);
+    globalThis.IntersectionObserver = was;
+    expect(row('Suggested for you')!.cards.length).toBeGreaterThanOrEqual(5);
+    expect(cell(row('Suggested for you')!.el.querySelector('.cell')!)).toBe(empty);
+    expect(made).toBe(0);
   });
 
   it('drawing the rows about the viewer writes nothing anywhere, and asks nothing of anyone', async () => {

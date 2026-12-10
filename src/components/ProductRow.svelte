@@ -36,10 +36,11 @@
     </div>
   {:else if row.personal}
     <!-- Kept, empty, at the same height as when it has cards: so nothing else on Home depends on what was looked at. -->
+    <!-- Blank cards, built and styled as the real ones are, so it is exactly as tall. -->
     <div class="strip still quiet">
       {#each [0, 1, 2, 3, 4] as i (i)}
-        {#if row.id === 'suggested'}<div class="cell"><div class="ghost"><div class="art"></div><div class="meta"></div></div><p class="why small">&nbsp;</p><div class="btn ghost-btn">&nbsp;</div></div>
-        {:else}<div class="ghost"><div class="art"></div><div class="meta"></div></div>{/if}
+        {#if row.id === 'suggested'}<div class="cell blank"><ProductCard shops={!row.shop} /><p class="why small">&nbsp;</p><button class="btn" disabled tabindex="-1" aria-hidden="true">Not interested</button></div>
+        {:else}<ProductCard shops={!row.shop} />{/if}
       {/each}
       <div class="over"><p class="muted">{row.id === 'suggested' ? (app.looks.on ? 'Suggestions will appear here once you’ve looked at a few things.' : 'Suggestions are off. You can turn them on in Settings.') : app.looks.on ? 'Things you look at will appear here.' : 'Suggestions are off, so what you look at isn’t kept.'}</p></div>
     </div>
@@ -76,6 +77,6 @@
   .ghost { border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; }
   .ghost .art { aspect-ratio: 3 / 2; background: var(--surface-2); }
   .ghost .meta { height: 11.6rem; }
-  .quiet .ghost, .quiet .ghost-btn { visibility: hidden; }
+  .quiet .ghost, .blank .btn { visibility: hidden; }
   .over { position: absolute; inset: 1rem; display: grid; justify-items: start; align-content: center; gap: 1.4rem; font-size: 1.7rem; }
 </style>

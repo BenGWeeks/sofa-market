@@ -16,9 +16,11 @@
     else if (ended > n || (!ended && visit.complete && (n > 1 || !visit.down))) ended = n;
     visit.footer = ended;
   });
-  // Rows are read for a screen before they are needed. Looked at again whenever one is added.
+  // Rows are read for a screen before they are needed. Looked at again whenever one is added, and
+  // only then: a row whose cards change (suggestions filling their place, say) changes nothing here.
+  const count = $derived(visit.rows.length);
   $effect(() => {
-    void visit.rows.length;
+    void count;
     if (!end || visit.complete) return;
     const near = new IntersectionObserver((seen) => { if (seen.some((s) => s.isIntersecting)) visit.more(); }, { root: end.closest('.content'), rootMargin: '0px 0px 100% 0px' });
     near.observe(end);

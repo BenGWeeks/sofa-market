@@ -3,15 +3,22 @@
   import { inStock, type Product } from '../lib/market/model';
   import { notForHome } from '../lib/market/unfit';
   import ShopName from './ShopName.svelte';
-  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false, home = false }: { product: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Never with its picture: in a row about the viewer, asking a shop's server for it would tell the shop. */ bare?: boolean; /** On Home: a newer version that isn't fit for it shows only a plain notice, in the same place. */ home?: boolean } = $props();
-  const now = $derived(app.latest(given)), product = $derived(now.product), gone = $derived(now.gone), hidden = $derived(home && notForHome(product));
-  const open = () => (hidden ? app.toast('This listing is no longer shown here.', 'error') : gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address }));
-  const delivery = $derived(app.place.label(product));
-  const image = $derived(bare ? '' : product.images[0]?.url ?? '');
-  const price = $derived(app.priceCard(product));
+  let { product: given, shops = true, autofocus = false, name = '', ask = true, bare = false, home = false }: { /** None: an empty card, the same size, that shows nothing and takes no focus. */ product?: Product; shops?: boolean; autofocus?: boolean; /** Which row it is in, when a page may show it twice. */ name?: string; /** Look up the shop's name. Home does that itself, for all it has read. */ ask?: boolean; /** Never with its picture: in a row about the viewer, asking a shop's server for it would tell the shop. */ bare?: boolean; /** On Home: a newer version that isn't fit for it shows only a plain notice, in the same place. */ home?: boolean } = $props();
+  const now = $derived(given && app.latest(given)), product = $derived(now?.product), gone = $derived(!!now?.gone), hidden = $derived(!!product && home && notForHome(product));
+  const open = () => { if (product) (hidden ? app.toast('This listing is no longer shown here.', 'error') : gone ? app.toast('The shop has taken this listing down.', 'error') : app.router.push({ name: 'product', address: product.address })); };
+  const delivery = $derived(product ? app.place.label(product) : '');
+  const image = $derived(bare || !product ? '' : product.images[0]?.url ?? '');
+  const price = $derived(product ? app.priceCard(product) : { amount: '', per: '' });
   let broken = $state('');
 </script>
 
+{#if !product}
+<!-- The same element and the same rules as a card with a listing, so it is exactly as tall; nothing shows, nothing can be focused. -->
+<button class="card blank" disabled tabindex="-1" aria-hidden="true">
+  <div class="art"></div>
+  <div class="meta"><p class="title">&nbsp;</p><p class="price">&nbsp;</p><p class="small muted line">&nbsp;</p>{#if shops}<p class="small muted line">&nbsp;</p>{/if}</div>
+</button>
+{:else}
 <!-- One button, whatever it shows: if its contents change while it has the focus, the focus stays on it. -->
 <button class="card" class:gone={gone || hidden} data-focusable data-autofocus={autofocus ? '' : undefined} data-key="{name}p-{product.address}" onclick={open}>
   {#if hidden}
@@ -32,12 +39,14 @@
   </div>
   {/if}
 </button>
+{/if}
 
 <style>
   /* Every card is the same shape: a fixed 3:2 picture (cropped to fit, whatever its own shape)
      over a fixed-height text block, so rows line up and nothing is pushed out of view. */
   .card { display: grid; grid-template-rows: auto 1fr; align-content: start; border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; width: 100%; min-width: 0; }
   .card:focus { transform: scale(1.03); }
+  .blank { visibility: hidden; }
   /* Kept in its place, so nothing else moves, but plainly not for sale. */
   .gone img, .gone .meta { opacity: 0.35; }
   .art { position: relative; aspect-ratio: 3 / 2; overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }

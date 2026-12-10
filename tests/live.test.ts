@@ -81,12 +81,12 @@ describe('listings that arrive late', () => {
       [PLEB]: { after: 2500, events: [item('New mug', 2, NOW + 100), item('Old mug', 0)] },
     }, screen);
     await pass(1800);
-    const before = [...document.querySelectorAll<HTMLElement>('.content .card, .content .shop')];
+    const before = [...document.querySelectorAll<HTMLElement>('.content .card:not(.blank), .content .shop')];
     expect(before).toHaveLength(2);
     before[1]!.focus();
     const keys = before.map((e) => e.dataset.key), names = texts('.card .title');
     await pass(6000);
-    const after = [...document.querySelectorAll<HTMLElement>('.content .card, .content .shop')];
+    const after = [...document.querySelectorAll<HTMLElement>('.content .card:not(.blank), .content .shop')];
     expect(after).toHaveLength(3);
     expect(after.slice(0, 2)).toEqual(before); // the very same elements, in the same places
     expect(after.slice(0, 2).map((e) => e.dataset.key)).toEqual(keys);
@@ -98,7 +98,7 @@ describe('listings that arrive late', () => {
     const pleb: FakeRelay = { after: 2500, events: [item('New mug', 2, NOW + 100)] };
     await start({ [GENERAL]: { after: 10, events: [item('Old mug', 0), item('Old mug two', 1, NOW - 5)] }, [PLEB]: pleb }, screen);
     await pass(8000);
-    const keys = () => [...document.querySelectorAll<HTMLElement>('.content .card, .content .shop')].map((e) => e.dataset.key!);
+    const keys = () => [...document.querySelectorAll<HTMLElement>('.content .card:not(.blank), .content .shop')].map((e) => e.dataset.key!);
     const before = keys();
     expect(before).toHaveLength(3);
     document.querySelector<HTMLElement>(`[data-key="${before[2]}"]`)!.focus();
