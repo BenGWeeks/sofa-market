@@ -474,7 +474,7 @@ export class Orders {
     const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
     if (!mine.length) return '';
     const inbox = await this.myInbox(account.pubkey);
-    const saved = this.listSaved(account.pubkey), listProblem = buyerInboxProblem(inbox) || (saved ? '' : 'This TV couldn’t save which relays your inbox is on, so it can’t be sure to read them all. Free some space on the TV, then check again.');
+    const listProblem = buyerInboxProblem(inbox) || (this.listSaved(account.pubkey) ? '' : 'This TV couldn’t save which relays your inbox is on, so it can’t be sure to read them all. Free some space on the TV, then check again.');
     if (inbox.state !== 'ok') { this.ownInbox = null; return listProblem; }
     const reader = this.readerFor(account.pubkey), oldest = Math.min(...mine.map((r) => r.createdAt));
     this.batch = { pubkey: account.pubkey, relays: inbox.relays, since: oldest };
