@@ -36,6 +36,8 @@ const rows = () => [...document.querySelectorAll<HTMLElement>('.shelf')].map((s)
 const row = (label: string) => rows().find((r) => r.label === label);
 const press = (key: string) => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); flush(); };
 const click = (key: string) => { document.querySelector<HTMLElement>(`[data-key="${key}"]`)!.click(); flush(); };
+/** What was looked at, as this TV keeps it (in IndexedDB: here, the tests' stand-in for it). */
+const remembered = (v: object) => { localStorage.setItem('fake-idb:sofa-market', '["kv"]'); localStorage.setItem('fake-idb:sofa-market:kv:looked-at', JSON.stringify(v)); };
 const focused = () => (document.activeElement as HTMLElement | null)?.dataset.key ?? '';
 const page = () => document.querySelector('.content')!.textContent!;
 
@@ -454,7 +456,7 @@ describe('suggestions', () => {
 
     /** `extra`: more for the main relay to have; `held`: of those, what it doesn't have this time. */
     /** `delay`: how long reading what was looked at takes; `age`: how old last time's shelf is. */
-    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, held = [] as typeof events, filter = 'filter-to', delay = 0, age = 60_000, stored = false } = {}) {
+    async function visit(looks: object[], shelf: string, scrolls: number, { extra = [] as typeof events, held = [] as typeof events, filter = 'filter-to', delay = 0, age = 60_000 } = {}) {
       // What each relay is asked, in the order it is asked.
       const by: Record<string, string[]> = {}, relay = (name: string, events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events });
       const clock = NOW * 1000 + 2_000_000;
@@ -463,9 +465,7 @@ describe('suggestions', () => {
       localStorage.clear();
       // Every visit starts at the same time: last time's shelf was put away a minute before, or it would be from the future, and not read.
       localStorage.setItem('sofa-market:last-visit', shelf && JSON.stringify({ ...JSON.parse(shelf), at: clock - age }));
-      // `stored`: already in IndexedDB; otherwise where an earlier version left it, to be moved.
-      if (looks.length && stored) { localStorage.setItem('fake-idb:sofa-market', '["kv"]'); localStorage.setItem('fake-idb:sofa-market:kv:looked-at', JSON.stringify({ on: true, looks, refused: [] })); }
-      else if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
+      if (looks.length) remembered({ on: true, looks, refused: [] });
       (indexedDB as unknown as { delay: number }).delay = delay;
       server();
       await start({ [PLEB]: relay(PLEB, [...events, ...extra.filter((e) => !held.includes(e))]), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
@@ -517,9 +517,36 @@ describe('suggestions', () => {
       expect(kept).toEqual([...kept].sort());
     });
 
+    it('never puts the focus on a card about the viewer by itself, so one OK does the same whatever was looked at', { timeout: 90_000 }, async () => {
+      // Last time's shelf: five bowls from one shop. Nothing new now, and the shelf's check not answered yet: no row everybody gets has a card.
+      const key = new Uint8Array(32).fill(9), bowls = Array.from({ length: 5 }, (_, i) => signed(key, 30402, [['d', `bowl${i}`], ['title', `bowl${i}`], ['price', '30', 'GBP'], ['t', 'home'], ['image', `https://bowls.example/bowl${i}.jpg`]], '', NOW + 100 - i));
+      const clock = (NOW + 2000) * 1000;
+      localStorage.clear(); vi.setSystemTime(clock); vi.spyOn(Math, 'random').mockReturnValue(0.4); server(false);
+      await start({ [PLEB]: { after: 10, events: bowls } }); await pass(20_000);
+      const shelf = JSON.parse(localStorage.getItem('sofa-market:last-visit')!) as { products: unknown[] };
+      expect(shelf.products).toHaveLength(5);
+      const ok = () => { press('Enter'); (document.activeElement as HTMLElement).click(); flush(); };
+      async function run(looks: object[]) {
+        const by: Record<string, string[]> = {};
+        localStorage.clear(); vi.setSystemTime(clock);
+        localStorage.setItem('sofa-market:last-visit', JSON.stringify({ ...shelf, at: clock - 60_000 }));
+        if (looks.length) remembered({ on: true, looks, refused: [] });
+        server(false);
+        await start({ [PLEB]: { after: ((f: Record<string, unknown>) => { (by[PLEB] ??= []).push(JSON.stringify(f)); return f['#a'] || f['#e'] ? 'silent' : 10; }) as never, events: [] } });
+        await pass(5000);
+        const viewed = row('Recently viewed')!.cards.length, focused = (document.activeElement as HTMLElement).dataset.key;
+        ok(); await pass(5000);
+        return { viewed, focused, by, pictures: [...document.querySelectorAll('img')].map((i) => i.getAttribute('src')), screen: app.router.current.screen.name };
+      }
+      const none = await run([]), forward = await run(looked(bowls)), back = await run(looked([...bowls].reverse()));
+      expect([none.viewed, forward.viewed, back.viewed]).toEqual([0, 5, 5]);
+      expect(none.focused).not.toMatch(/bowl/);
+      for (const other of [forward, back]) expect({ ...other, viewed: 0 }).toEqual(none);
+    });
+
     it('starts the same however long what was looked at takes to read, with a shelf about to expire too', { timeout: 120_000 }, async () => {
       const { after: shelf } = await visit([], '', 0), looks = looked([...fresh.slice(0, 4), ...from('food')]), DAYS = 14 * 86_400_000;
-      const out = async (delay: number, age: number) => { const r = await visit(looks, shelf, 8, { delay, age, stored: true }); return { by: r.by, pictures: r.pictures, viewed: r.rows.find((x) => x.label === 'Recently viewed')!.cards.length }; };
+      const out = async (delay: number, age: number) => { const r = await visit(looks, shelf, 8, { delay, age }); return { by: r.by, pictures: r.pictures, viewed: r.rows.find((x) => x.label === 'Recently viewed')!.cards.length }; };
       for (const age of [60_000, DAYS - 5]) {
         // At once, in 8 ms, or not at all (2 s: given up on after 1.5 s, and kept for this run only).
         const now = await out(0, age), soon = await out(8, age), stalled = await out(2000, age);
@@ -538,7 +565,7 @@ describe('suggestions', () => {
       async function run(history: boolean) {
         localStorage.clear(); vi.setSystemTime((NOW + 2000) * 1000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
         localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { from: true } }));
-        if (history) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: looked(food.slice(0, 5)), refused: [] }));
+        if (history) remembered({ on: true, looks: looked(food.slice(0, 5)), refused: [] });
         server(false);
         await start({ [PLEB]: { after: 10, events: [...food, ...art] } });
         await pass(20_000); for (let i = 0; i < 8; i++) app.visit().more(); await pass(500);
@@ -575,7 +602,7 @@ describe('suggestions', () => {
         // "Delivers to UK", with those that don't say: the two are shown until their options say France.
         localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
         const looks = [look(first, 0), look(1 - first, 0), ...from('food').slice(0, 3)];
-        localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: looked(looks), refused: [] }));
+        remembered({ on: true, looks: looked(looks), refused: [] });
         server(false);
         const sent = [...small, look(0, 0), look(1, 0)];
         await start({ [PLEB]: { after: 10, events: sent } });
@@ -630,7 +657,7 @@ describe('suggestions', () => {
         const relays = () => Object.fromEntries([PLEB, CONDUIT, GENERAL, 'nos.lol', 'relay.damus.io', 'relay.primal.net'].map((name) => [name, { after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events: name === PLEB ? sent : [] }]));
         localStorage.clear(); vi.setSystemTime((NOW + 2000) * 1000); vi.spyOn(Math, 'random').mockReturnValue(0.4);
         localStorage.setItem('sofa-market:delivery', JSON.stringify({ country: 'GB', filters: { to: true, unsaid: true } }));
-        localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: looked([look(first, 0), look(1 - first, 0), ...from('food').slice(0, 3)]), refused: [] }));
+        remembered({ on: true, looks: looked([look(first, 0), look(1 - first, 0), ...from('food').slice(0, 3)]), refused: [] });
         server(false);
         await start(relays());
         await pass(20_000); for (let i = 0; i < 8; i++) app.visit().more(); await pass(1000);

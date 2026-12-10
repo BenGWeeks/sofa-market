@@ -114,7 +114,8 @@ export function bringBack(): boolean {
  * page opens on its first listing or main button, not on the menu. (Something marked
  * data-focus-last, such as a notice above the listings, only if there is nothing else.)
  */
-export function preferred(list: HTMLElement[]): HTMLElement | undefined {
+export function preferred(all: HTMLElement[]): HTMLElement | undefined {
+  const list = all.filter(chosen);
   return list.find((el) => el.hasAttribute('data-autofocus')) ?? list.find((el) => el.closest('[data-focus-home]') && !el.hasAttribute('data-focus-last')) ?? list.find((el) => el.closest('[data-focus-home]')) ?? list[0];
 }
 
@@ -130,10 +131,17 @@ export function focusAgain(el: HTMLElement, view: { top: number; strips: Record<
   if (pane && outOfSight(el, pane)) focusEl(el, true);
 }
 
+/**
+ * May focus be put here without the viewer moving it there? Not in a row about the viewer
+ * (data-personal): which of those is first depends on what was looked at, and one OK on it would
+ * then ask for different things. The viewer reaches them only by pressing a direction into them.
+ */
+export const chosen = (el: HTMLElement): boolean => !el.closest('[data-personal]');
+
 /** Focus the element with this key, else the preferred one. */
 export function focusInitial(scope = topScope(), key?: string | null): void {
   const list = focusables(scope);
-  const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
+  const byKey = key ? list.find((el) => el.dataset.key === key && chosen(el)) : undefined;
   focusEl(byKey ?? preferred(list));
 }
 

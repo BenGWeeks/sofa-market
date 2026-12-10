@@ -12,7 +12,8 @@
   const seeAll = () => app.router.push(row.shop ? { name: 'shop', pubkey: row.shop, market: row.cards[0]!.market } : { name: 'list', id: row.id });
 </script>
 
-<section class="shelf" aria-label={row.label}>
+<!-- data-personal: focus goes into a row about the viewer only when the viewer moves it there. -->
+<section class="shelf" aria-label={row.label} data-personal={row.personal ? '' : undefined}>
   <div class="head">
     <h2>{row.label}{#if row.shop}: <ShopName pubkey={row.shop} ask={false} />{/if}</h2>
     {#if onretry && row.cards.length}<Incomplete {partial} {onretry} />{/if}

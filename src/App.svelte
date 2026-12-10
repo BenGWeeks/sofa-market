@@ -4,7 +4,7 @@
   import type { Tab, View } from './lib/nav/router.svelte';
   import { ORDERING } from './lib/ordering';
   import { OkPress } from './lib/typing';
-  import { bringBack, focusEl, focusables, focusAgain, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
+  import { bringBack, chosen, focusEl, focusables, focusAgain, focusInitial, moveFocus, preferred, scrollPane, topScope } from './lib/nav/focus';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import CountryDialog from './components/CountryDialog.svelte';
   import KeyboardDialog from './components/KeyboardDialog.svelte';
@@ -57,7 +57,8 @@
     if (active && active !== document.body && active !== pending.placed && active.isConnected) { pending = null; return; }
     const list = focusables(content);
     const key = pending.key;
-    const byKey = key ? list.find((el) => el.dataset.key === key) : undefined;
+    // Never back onto a card about the viewer, nor first onto one: see `chosen`.
+    const byKey = key ? list.find((el) => el.dataset.key === key && chosen(el)) : undefined;
     const target = byKey ?? preferred(list);
     if (!target) return;
     // Already on one of the page's own things? Rows that fill in above it don't take the focus from it.
