@@ -54,7 +54,7 @@ describe('reading from several relays', () => {
 
   it('can go ahead after the first relay that has something', async () => {
     const plan: Record<string, Plan> = { empty: [10, []], a: [100, ['1']], b: [400, ['2']], c: [4000, ['3']], d: 'silent', e: 'silent' };
-    expect(await run(plan, { quick: true })).toEqual({ ids: ['1', '2'], took: 100 + GRACE_MS });
+    expect(await run(plan, { first: (found: NostrEvent[]) => found.length > 0 })).toEqual({ ids: ['1', '2'], took: 100 + GRACE_MS });
   });
 
   it('stops soon after there is enough', async () => {
@@ -71,15 +71,25 @@ describe('reading from several relays', () => {
     expect(missing).toEqual([[], ['m2'], ['m1', 'm2']]);
   });
 
-  it('a quick read answers at once, then goes on to get the rest from the key relays', async () => {
+  it('a list answers at once, then reads on until every relay has answered or run out of time', async () => {
     const done: [string[], string[]][] = [];
-    const options = { quick: true, key: ['m1', 'm2'], onDone: (all: NostrEvent[], r: string[]) => done.push([all.map((e) => e.id).sort(), r]) };
+    const options = { first: (found: NostrEvent[]) => found.length > 0, key: ['m1', 'm2'], onDone: (all: NostrEvent[], r: string[]) => done.push([all.map((e) => e.id).sort(), r]) };
     expect(await run({ m1: [300, ['1']], m2: [1500, ['2']], g: [100, ['3']] }, options)).toEqual({ ids: ['1', '3'], took: 100 + GRACE_MS });
     expect(await run({ m1: [300, ['1']], m2: 'silent', g: [100, ['3']] }, options)).toEqual({ ids: ['1', '3'], took: 100 + GRACE_MS });
     expect(done).toEqual([[['1', '2', '3'], []], [['1', '3'], ['m2']]]);
     expect(closed).toBe(6);
+    // A relay long after the marketplaces' own still counts.
+    expect(await run({ m1: [300, ['1']], m2: [400, []], g: [4500, ['3']] }, options)).toEqual({ ids: ['1'], took: 300 + GRACE_MS });
+    expect(done.at(-1)).toEqual([['1', '3'], []]);
     // Others having nothing says nothing about the marketplaces: wait for those.
     expect(await run({ m1: [1500, ['1']], m2: [1600, ['2']], g: [100, []], h: [100, []], i: [100, []] }, options)).toEqual({ ids: ['1', '2'], took: 1600 });
+  });
+
+  it('gives no early answer for events that won’t be shown, nor an empty one while a relay may still answer', async () => {
+    const first = (found: NostrEvent[]) => found.some((e) => e.id === 'good');
+    expect(await run({ a: [10, ['hidden']], b: [20, []], m: [1200, ['good']] }, { first, key: ['m'] })).toEqual({ ids: ['good', 'hidden'], took: 1200 });
+    expect(await run({ a: [10, ['hidden']], b: [20, []], m: [1200, ['good']], c: 'silent' }, { first, key: ['m'] })).toEqual({ ids: ['good', 'hidden'], took: 1200 + GRACE_MS });
+    expect(await run({ a: [10, ['hidden']], b: [20, []], m: [30, []], c: 'silent' }, { first, key: ['m'] })).toEqual({ ids: ['hidden'], took: MAX_WAIT_MS });
   });
 
   it('general relays having nothing proves nothing while the marketplaces’ own are down', async () => {

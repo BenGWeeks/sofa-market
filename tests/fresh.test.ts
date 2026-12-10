@@ -53,7 +53,7 @@ describe('listing freshness', () => {
     await c.latest();
     events[0] = listing('a');
     expect(await titles(c)).toEqual([]);
-    expect(await c.check(address('a'))).toBeNull();
+    expect((await c.check(address('a'))).product).toBeNull();
   });
 
   it('picks the same one of two versions made in the same second, whatever order they come in', async () => {
@@ -69,10 +69,10 @@ describe('listing freshness', () => {
     vi.useFakeTimers({ now: NOW * 1000 });
     const c = catalog([listing('a', [['expiration', String(NOW + 60)]]), listing('b')]);
     expect(await c.recent(100, 1e9)).toHaveLength(2);
-    expect(await c.check(address('a'))).not.toBeNull();
+    expect((await c.check(address('a'))).product).not.toBeNull();
     vi.setSystemTime((NOW + 61) * 1000);
     expect(c.cached(address('a'))).toBeUndefined();
-    expect(await c.check(address('a'), NOW * 1000)).toBeNull(); // the last check still stands, the expiry doesn't wait for it
+    expect((await c.check(address('a'), NOW * 1000)).product).toBeNull(); // the last check still stands, the expiry doesn't wait for it
     expect((await c.recent(100, 1e9)).map((p) => p.d)).toEqual(['b']);
     vi.useRealTimers();
   });
@@ -96,8 +96,19 @@ describe('listing freshness', () => {
     const c = new Catalog({ relays: ['wss://r.example'], query: (...a) => fakeQuery(events)(...a) });
     expect(await c.recent(100)).toHaveLength(2);
     events.push(signed(MERCHANT_SK, 5, [['a', address('a')]], '', NOW + 5));
-    await c.product(address('a'), true);
+    await c.check(address('a'));
     expect((await c.recent(100)).map((p) => p.d)).toEqual(['b']);
+  });
+
+  it('a listing it no longer has room to remember isn’t “withdrawn”; a closed or deleted one is', async () => {
+    const x = listing('x');
+    const many = [listing('closed', [['status', 'closed']]), listing('deleted'), ...Array.from({ length: 4001 }, (_, i) => ({ ...x, id: String(i), tags: [['d', `n${i}`], ['title', 'Mug'], ['price', '1', 'SATS']] }))];
+    const c = new Catalog({ relays: ['wss://r.example'], query: async (_r, f, o) => { const r = f.kinds?.[0] === 30402 ? many.splice(0) : f['#k'] ? [signed(MERCHANT_SK, 5, [['a', address('deleted')]], '', NOW + 1)] : []; r.forEach((e) => o?.onEvent?.(e)); return r; } });
+    await c.latest(5000);
+    expect(c.cached(address('n0'))).toBeUndefined();
+    expect(c.withdrawn(address('n0'))).toBe(false);
+    expect(c.withdrawn(address('closed'))).toBe(true);
+    expect(c.withdrawn(address('never-seen'))).toBe(false);
   });
 
   it('never goes back to an older version than one it has seen', async () => {
@@ -114,16 +125,17 @@ describe('listing freshness', () => {
     await c.latest();
     events.push(signed(MERCHANT_SK, 5, [['a', address('a')]], '', NOW + 5));
     expect(await c.product(address('a'))).not.toBeNull(); // from memory, at once
-    expect(await c.product(address('a'), true)).toBeNull();
+    expect(await c.check(address('a'))).toEqual({ product: null, sure: true });
     expect(c.cached(address('a'))).toBeUndefined();
   });
 
   it('shares one recent read between screens, for a few minutes, but not a failed one', async () => {
-    const query = vi.fn(fakeQuery([listing('a'), listing('b')]));
+    let up = false;
+    const query = vi.fn<Query>(async (...a) => { if (!up) throw new RelaysDownError(); return fakeQuery([listing('a'), listing('b')])(...a); });
     const c = new Catalog({ relays: ['wss://r.example'], query });
     const reads = () => query.mock.calls.filter(([, f]) => f.kinds?.[0] === 30402).length;
-    query.mockRejectedValueOnce(new RelaysDownError());
     await expect(c.recent(500, 1000, 0)).rejects.toThrow();
+    up = true;
     await Promise.all([c.recent(500, 1000, 1), c.recent(500, 1000, 2)]);
     expect(await c.recent(120, 1000, 900)).toHaveLength(2);
     expect(reads()).toBe(2); // the failed one and one good one
@@ -174,7 +186,7 @@ describe('listing freshness', () => {
     const c = new Catalog({ relays: ['wss://r.example'], query: async (_r, f, o) => {
       if (f.kinds?.[0] !== 30402) return [];
       const sent = [want, listing('want', [], NOW - 5), listing('want', [], NOW - 9), listing('other'), also];
-      enough = sent.map((e) => { o?.onEvent?.(e); return !!o?.enough?.(); });
+      enough = sent.map((e) => { o?.onEvent?.(e); return !!o?.enough?.(0); });
       return sent;
     } });
     expect((await c.byAddresses([address('want'), address('also')])).map((p) => p.d).sort()).toEqual(['also', 'want']);

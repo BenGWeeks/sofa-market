@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import { Catalog, type Category, type Shop } from '../lib/market/catalog';
+  import { Catalog } from '../lib/market/catalog';
   import type { Product } from '../lib/market/model';
+  import { LiveList } from '../lib/market/live.svelte';
   import Loading from '../components/Loading.svelte';
   import FavouriteShops from '../components/FavouriteShops.svelte';
   import ShopName from '../components/ShopName.svelte';
@@ -10,31 +11,24 @@
   import Unreachable from '../components/Unreachable.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
 
+  /** "Just listed" starts with this many, and has room for as many late ones after them. */
+  const SHOWN = 15;
+  const live = new LiveList();
   let featured = $state<Product[]>([]);
-  let latest = $state<Product[]>([]);
-  let shops = $state<Shop[]>([]);
-  let categories = $state<Category[]>([]);
-  let loading = $state(true);
-  let failed = $state(false);
-  let partial = $state.raw<Promise<boolean>>();
+  const pictured = (l: Product[]) => l.filter((p) => p.images.length).slice(0, SHOWN);
+  const latest = $derived([...pictured(live.products.slice(0, live.first)), ...pictured(live.products.slice(live.first))]);
+  // Below the listings, and only once those have stopped growing, so nothing here is pushed down.
+  const shops = $derived(live.ended ? Catalog.shops(live.products).slice(0, 5) : []);
+  const categories = $derived(live.ended ? Catalog.categories(live.products, 14) : []);
 
   async function load() {
-    loading = true;
-    failed = false;
-    try {
+    await live.read(async () => {
       const [f, l] = await Promise.all([app.catalog.featured().catch(() => []), app.catalog.recent(120)]);
       // For Shops, Categories and Search, so they open at once. Not yet: names come first.
       setTimeout(() => void app.catalog.recent(500).catch(() => {}), 4000);
-      partial = l.partial;
       featured = f.slice(0, 10);
-      latest = l.filter((p) => p.images.length).slice(0, 15);
-      shops = Catalog.shops(l).slice(0, 5);
-      categories = Catalog.categories(l, 14);
-    } catch {
-      failed = true;
-    } finally {
-      loading = false;
-    }
+      return l;
+    });
   }
   onMount(load);
 </script>
@@ -46,15 +40,15 @@
   </header>
 
   <FavouriteShops />
-  {#if loading}<Loading />
-  {:else if failed}<Unreachable onretry={load} />
+  {#if live.loading}<Loading />
+  {:else if live.down}<Unreachable onretry={load} />
   {:else}
     {#if featured.length}
       <h2>Featured</h2>
       <ProductGrid products={featured} />
     {/if}
-    <div class="headline"><h2>Just listed</h2><Incomplete {partial} onretry={load} /></div>
-    {#if latest.length}<ProductGrid products={latest} />{:else}<p class="empty">No listings found yet.</p>{/if}
+    <div class="headline"><h2>Just listed</h2>{#if live.ended}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
+    {#if latest.length}<ProductGrid products={latest} />{:else if !live.ended}<Loading />{:else}<p class="empty">No listings found yet.</p>{/if}
 
     {#if shops.length}
       <h2>Busy shops</h2>

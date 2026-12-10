@@ -15,15 +15,18 @@ import type { NostrEvent } from 'nostr-tools/core';
 export interface QueryOptions {
   maxWaitMs?: number;
   onEvent?: (ev: NostrEvent) => void;
-  /** For lists that should show at once: answer soon after the first relay with something, and keep
-   *  reading the `key` relays meanwhile. `onDone` then has the rest. */
-  quick?: boolean;
+  /**
+   * For lists that should show at once. Answers soon after the first relay that leaves this saying
+   * there is something to show, then reads on until every relay has answered or run out of time;
+   * `onDone` then has everything. Until it says so there is no early answer, and no empty one.
+   */
+  first?: (found: NostrEvent[]) => boolean;
   /** The relays that matter most for this question: these get longer (KEY_WAIT_MS) to answer. */
   key?: string[];
   /** Called once, when reading has really ended: everything found, and which key relays hadn't finished. */
   onDone?: (all: NostrEvent[], missing: string[]) => void;
-  /** Stop waiting for stragglers as soon as this says there is enough. */
-  enough?: () => boolean;
+  /** Stop waiting for stragglers as soon as this says there is enough. `open`: key relays still to finish. */
+  enough?: (open: number) => boolean;
 }
 export type Query = (relays: string[], filter: Filter, options?: QueryOptions) => Promise<NostrEvent[]>;
 
@@ -61,7 +64,7 @@ export function sizeOf(ev: Pick<NostrEvent, 'content' | 'tags'>): number {
   return n > MAX_EVENT_CHARS ? Infinity : n;
 }
 
-export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, quick = false, key = [], onDone } = {}) =>
+export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, key = [], onDone } = {}) =>
   new Promise((resolve, reject) => {
     if (!relays.length) { resolve([]); return; }
     const found = new Map<string, NostrEvent>();
@@ -98,10 +101,12 @@ export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWait
         if (key.includes(url)) keysOpen--;
         if (ok) missing.delete(url);
         if (ended === relays.length) finish();
-        else if (answered * 2 > relays.length - (ended - answered) || (quick && found.size)) {
+        else if (first) {
+          if (!early && first([...found.values()])) early = setTimeout(() => resolve([...found.values()]), GRACE_MS); // and read on
+        } else if (enough?.(keysOpen)) grace ??= setTimeout(finish, GRACE_MS);
+        else if (answered * 2 > relays.length - (ended - answered)) {
           if (!keysOpen) grace ??= setTimeout(finish, GRACE_MS);
-          else if (quick && found.size) early ??= setTimeout(() => resolve([...found.values()]), GRACE_MS); // and read on
-          else patience ??= setTimeout(() => { if (!early) finish(); }, KEY_WAIT_MS);
+          else patience ??= setTimeout(finish, KEY_WAIT_MS);
         }
       };
       /** One more event from this relay. False once it has sent more than it was asked for. */
@@ -121,7 +126,7 @@ export const makeQuery = (connect: Connect): Query => (relays, filter, { maxWait
             if (chars > MAX_TOTAL_CHARS) { finish(); return; }
             found.set(ev.id, ev);
             onEvent?.(ev);
-            if (enough?.()) grace ??= setTimeout(finish, GRACE_MS);
+            if (enough?.(keysOpen)) grace ??= setTimeout(finish, GRACE_MS);
           },
           oneose: () => end(true),
           onclose: () => end(false),

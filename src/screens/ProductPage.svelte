@@ -27,14 +27,14 @@
     down = false;
     try {
       const remembered = app.catalog.cached(address);
-      product = remembered ?? await app.catalog.check(address);
+      product = remembered ?? (await app.catalog.check(address)).product;
       loading = false;
       if (!product) return;
       void app.catalog.profile(product.pubkey).then((r) => { profile = r; }, () => {});
       details(product);
       if (!remembered) return;
       // Shown from memory: check it hasn't been sold, changed or taken down since.
-      const now = await app.catalog.check(address);
+      const now = (await app.catalog.check(address)).product;
       if (now && now.id !== product.id) details(now);
       product = now;
     } catch {

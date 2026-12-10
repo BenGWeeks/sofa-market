@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
-  import type { Market, MerchantProfile, Product } from '../lib/market/model';
+  import type { Market, MerchantProfile } from '../lib/market/model';
+  import { LiveList } from '../lib/market/live.svelte';
   import FavouriteButton from '../components/FavouriteButton.svelte';
   import Loading from '../components/Loading.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
@@ -12,31 +13,16 @@
 
   let { pubkey, market: opened }: { pubkey: string; market?: Market } = $props();
   let profile = $state<MerchantProfile | undefined>();
-  let products = $state<Product[]>([]);
-  let loading = $state(true);
-  let down = $state(false);
-  let partial = $state.raw<Promise<boolean>>();
+  const live = new LiveList();
 
-  async function load() {
-    loading = true;
-    down = false;
-    try {
-      const about = app.catalog.profile(pubkey).then((p) => { profile = p; }, () => {});
-      const found = await app.catalog.byMerchant(pubkey);
-      partial = found.partial;
-      products = found;
-      loading = false;
-      await about;
-    } catch {
-      down = true;
-    } finally {
-      loading = false;
-    }
+  function load() {
+    void app.catalog.profile(pubkey).then((p) => { profile = p; }, () => {});
+    return live.read(() => app.catalog.byMerchant(pubkey));
   }
   onMount(load);
   // What this TV remembers about a favourite stands in until (or unless) the shop answers.
   const favourite = $derived((app.favouriteTick, app.favourites.find(pubkey)));
-  const market = $derived(opened ?? favourite?.market ?? products[0]?.market ?? (loading ? undefined : 'gamma'));
+  const market = $derived(opened ?? favourite?.market ?? live.products[0]?.market ?? (live.loading ? undefined : 'gamma'));
   const banner = $derived(profile?.banner ?? '');
   let broken = $state('');
   const name = $derived(profile?.name || app.shopName(pubkey) || favourite?.name || '');
@@ -54,15 +40,15 @@
       {#if profile?.about}<p class="about muted">{profile.about}</p>{/if}
       <div class="row">
         {#if market}<FavouriteButton {pubkey} {market} {name} {picture} />{/if}
-        {#if !loading}<span class="chip">{products.length} listing{products.length === 1 ? '' : 's'}</span>{/if}
+        {#if !live.loading}<span class="chip">{live.products.length} listing{live.products.length === 1 ? '' : 's'}</span>{/if}
       </div>
     </div>
     </div>
   </header>
-  {#if !loading && !down}<Incomplete {partial} onretry={load} />{/if}
-  {#if loading}<Loading />
-  {:else if products.length}<ProductGrid {products} shops={false} autofocus />
-  {:else if down}<Unreachable onretry={load} />
+  {#if live.ended && !live.down}<Incomplete partial={live.partial} onretry={load} />{/if}
+  {#if live.loading}<Loading />
+  {:else if live.products.length}<ProductGrid products={live.products} shops={false} autofocus />
+  {:else if live.down}<Unreachable onretry={load} />
   {:else}<p class="empty">This shop has nothing listed right now.</p>{/if}
 </section>
 

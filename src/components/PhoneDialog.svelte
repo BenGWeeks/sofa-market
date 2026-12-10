@@ -1,14 +1,27 @@
 <script lang="ts">
   /** A QR code to carry on with a listing on your phone. Nothing is signed, sent or paid here. */
+  import { onMount, tick } from 'svelte';
   import { app } from '../lib/app.svelte';
+  import { focusInitial } from '../lib/nav/focus';
   import type { Dialog } from '../lib/nav/router.svelte';
   import Frame from './Frame.svelte';
   import QrCode from './QrCode.svelte';
   import Seller from './Seller.svelte';
   let { dialog }: { dialog: Extract<Dialog, { kind: 'phone' }> } = $props();
+  let gone = $state(false);
+  // It was for sale a moment ago. If the shop takes it down while the code is up, the code goes too.
+  onMount(() => app.catalog.watch(dialog.address, (c) => { if (!c.product) gone = true; }));
+  $effect(() => { if (gone) void tick().then(() => focusInitial()); });
 </script>
 
-<Frame title={dialog.marketplace ? `Open it on ${dialog.marketplace}` : 'Open it in a Nostr app'} wide>
+<Frame title={gone ? 'No longer for sale' : dialog.marketplace ? `Open it on ${dialog.marketplace}` : 'Open it in a Nostr app'} wide>
+  {#if gone}
+    <div class="stack">
+      <p class="name"><bdi>{dialog.product}</bdi></p>
+      <p role="status">The shop has just taken this listing down, so there is nothing to open on your phone.</p>
+      <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.back()}>Done</button></div>
+    </div>
+  {:else}
   <div class="two">
     <QrCode text={dialog.text} size="30rem" />
     <div class="stack">
@@ -28,6 +41,7 @@
       <div class="row"><button class="btn" data-focusable onclick={() => app.router.back()}>Done</button></div>
     </div>
   </div>
+  {/if}
 </Frame>
 
 <style>
