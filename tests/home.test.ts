@@ -280,6 +280,13 @@ describe('the delivery filters', () => {
     await pass(9000);
     expect(app.place.filters).toEqual({ to: true, from: false, unsaid: true });
     expect(page()).not.toMatch(/Italian mug/);
+    // Next visit, what was kept from this one counts again once the relays have sent it: British mugs say so.
+    const british = [...document.querySelectorAll('.content .card')].filter((c) => /British/.test(c.textContent!));
+    expect(british.length).toBeGreaterThan(4);
+    expect(british.filter((c) => c.querySelector('.where')?.textContent !== 'Delivers to UK')).toEqual([]);
+    click('filter-unsaid'); await pass(9000);
+    expect(rows().flatMap((r) => r.cards).filter((t) => !/^British/.test(t))).toEqual([]);
+    expect(rows()[0]!.cards.length).toBeGreaterThan(4);
   });
 
   describe('when a shop’s delivery is only known later', () => {
