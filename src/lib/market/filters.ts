@@ -38,6 +38,9 @@ export function fits(r: Reach, f: Filters): 'yes' | 'unsaid' | 'no' {
 
 /** The small label on a card: only what is known, or what is missing when they asked to see those too. */
 export function label(r: Reach, f: Filters, country: string): string {
+  // Still there because it has the focus.
+  if (fits(r, f) === 'no') return f.to && r.to === 'no' ? `Doesn’t deliver to ${shortCountry(country)}` : `Shop isn’t in ${shortCountry(country)}`;
+  if (f.from && r.from === 'unknown' && r.to !== 'unknown') return 'Shop location not stated';
   if (r.to === 'digital') return 'Digital';
   if (r.to === 'yes') return `Delivers to ${shortCountry(country)}`;
   return r.to === 'unknown' && filtering(f) ? 'Delivery not stated' : '';
@@ -51,10 +54,15 @@ export class Delivery {
   #options = new Bounded<string, ShippingOption>(3000);
   #shops = new Bounded<string, { yes: boolean; no: boolean }>(3000);
   #known = new WeakMap<Product, Reach>();
+  #old = new Set<string>();
   constructor(public country: string) {}
 
-  learn(options: readonly ShippingOption[]): void {
-    for (const o of options) this.#options.set(o.coord, o);
+  learn(options: readonly ShippingOption[], old = false): void {
+    for (const o of options) {
+      if (old && this.fresh(o.coord)) continue;
+      this.#options.set(o.coord, o);
+      if (old) this.#old.add(o.coord); else this.#old.delete(o.coord);
+    }
     this.#known = new WeakMap();
   }
   move(country: string): void {
@@ -65,7 +73,7 @@ export class Delivery {
   options(products: readonly Product[]): ShippingOption[] {
     return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.get(c)).filter((o): o is ShippingOption => !!o);
   }
-  has(coord: string): boolean { return this.#options.has(coord); }
+  fresh(coord: string): boolean { return this.#options.has(coord) && !this.#old.has(coord); }
   /** Shops with an option that covers the country: whose listings are worth asking for. */
   shopsReaching(): string[] {
     const out = new Set<string>();

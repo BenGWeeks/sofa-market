@@ -128,6 +128,14 @@ describe('which shelf', () => {
       expect(homeworthy(item(1, 1, { title: 'Print', tags: ['art', t.toLowerCase()] }), {}), `${t}, as a tag`).toBe(false);
     }
   });
+  it('nor what needn’t greet a family, going by its title, without holding it against the shop', () => {
+    const odd = ['Shitcoins Sticker', 'Vinci 500 sats', 'Guess Block: vinci Satoshi', 'Christmas raffle', 'GTA 6. Versione Xbox', 'Tactical knife', 'Mussolini e il fascismo', 'Shivambu teachings', 'Mixtape (TESTER NOT FOR SALE)'];
+    for (const t of odd) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(false);
+    expect(homeworthy(item(1, 1, { title: 'Pocket tool', tags: ['production-knives'] }), {})).toBe(false);
+    expect(unsuitableShops(odd.map((t, n) => item(n, 9, { title: t }))).size).toBe(0);
+    for (const t of ['Lotto 10 penne a sfera', 'Leonardo da Vinci 500 pieces', 'Windows 11 Pro', 'Win 11 Pro key', 'Butter knife', 'Table knives, set of 6', 'Nazionale jersey', 'Party giveaway bags']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(true);
+    expect(homeworthy(item(1, 1, { title: 'Wallet', description: 'Not for shitcoins.' }), {})).toBe(true);
+  });
   it('but not what only looks like it', () => {
     for (const t of ['Extra virgin olive oil', 'Virgin Mary icon', 'Sextant', 'Essex map', 'Unisex t-shirt', 'Moby Dick, hardback', 'Analog camera', 'Peñíscola beach', 'Au sein de la guerre', 'Cockpit poster', 'Adult bicycle helmet', 'Casco para adultos', 'Fahrradhelm für Erwachsene', 'Middlesex, 1900', '1800 sats, size 18', 'Assam tea', 'Bassist mug', 'Finance for adults']) expect(homeworthy(item(1, 1, { title: t }), {}), t).toBe(true);
     // "Not stolen", "no steroids": only what it is called counts.
@@ -209,6 +217,10 @@ describe('who delivers here', () => {
     expect(names(d.pick(list, f(false, true)).shown)).toEqual(['4', '5']);
     expect(list.map((p) => label(d.of(p), f(true, false, true), 'GB'))).toEqual(['Delivers to UK', 'Delivery not stated', 'Digital', 'Delivery not stated', 'Delivery not stated']);
     expect(label(d.of(list[1]!), f(false, false), 'GB')).toBe('');
+    // Where the shop is, when that is what they asked for and it doesn't say.
+    expect([list[0]!, list[2]!, list[1]!, list[3]!].map((p) => label(d.of(p), f(false, true, true), 'GB'))).toEqual(['Shop location not stated', 'Shop location not stated', 'Delivery not stated', 'Delivery not stated']);
+    expect(label({ ...d.of(list[0]!), from: 'no' }, f(false, true), 'GB')).toBe('Shop isn’t in UK');
+    expect(label({ ...d.of(list[0]!), to: 'no' }, f(true, true), 'GB')).toBe('Doesn’t deliver to UK');
     d.move('DE');
     expect(d.of(list[0]!).to).toBe('no');
   });

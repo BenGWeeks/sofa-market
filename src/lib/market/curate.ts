@@ -5,7 +5,7 @@
  */
 import { maybeTest } from './testing';
 import { inStock, type Product } from './model';
-import { unsuitable } from './unfit';
+import { notForHome } from './unfit';
 import { SATS_PER_BTC, toSats, type Rates } from './price';
 
 export type CategoryId = 'clothing' | 'art' | 'food' | 'electronics' | 'home' | 'beauty' | 'books' | 'digital' | 'collectibles' | 'outdoors' | 'services' | 'property' | 'vehicles' | 'other';
@@ -92,4 +92,4 @@ export function placeholderPrice(p: Product, rates: Rates): boolean {
 }
 
 /** Good enough for one of Home's shelves. (A shop's own page and Search show the rest.) */
-export const homeworthy = (p: Product, rates: Rates): boolean => !p.test && !maybeTest(p.title) && !!p.images.length && inStock(p) && !placeholderPrice(p, rates) && !unsuitable(p);
+export const homeworthy = (p: Product, rates: Rates): boolean => !p.test && !maybeTest(p.title) && !!p.images.length && inStock(p) && !placeholderPrice(p, rates) && !notForHome(p);
