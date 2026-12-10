@@ -187,6 +187,12 @@ export function moveFocus(key: string): boolean {
   const target = next(list.filter((el) => paneOf(el) === pane));
   if (!pane) {
     if (target) return focusEl(target);
+    // Down from the menu's last item (Settings) goes into the page, as Right does: otherwise a
+    // page opened from the bottom of the menu can't be reached or scrolled with Down.
+    if (dir === 'down') {
+      const page = list.filter((el) => paneOf(el));
+      if (page.length) return focusEl(leftFrom && page.includes(leftFrom) ? leftFrom : preferred(page));
+    }
     const page = dir === 'up' ? scope.querySelector<HTMLElement>('[data-focus-home]') : null;
     if (page) scrollPane(page, 0);
     return true;

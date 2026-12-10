@@ -70,6 +70,20 @@ describe('the remote on a long page', () => {
     expect(at()).toBe('home');
   });
 
+  it('Down from the menu\'s last item (Settings) goes into the page and then scrolls it', () => {
+    document.querySelector<HTMLElement>('[data-key="settings"]')!.focus();
+    press('ArrowDown');
+    expect(at()).toBe('sign-in');
+    press('ArrowDown', 12);
+    expect(page.scrollTop).toBe(FULL - H);
+  });
+
+  it('Down inside the menu still moves along the menu', () => {
+    document.querySelector<HTMLElement>('[data-key="home"]')!.focus();
+    press('ArrowDown');
+    expect(at()).toBe('shops');
+  });
+
   it('enters the page at its main item, and comes back to where you were', () => {
     document.querySelector<HTMLElement>('[data-key="settings"]')!.focus();
     press('ArrowRight');
