@@ -360,6 +360,16 @@ and the screen names the one that isn't. The marketplaces' relays are used for r
 the shop lists them, or your copy of it if you do. When a relay accepts a message, the screen says just that: it doesn't mean
 the shop has read it.
 
+One relay's acceptance is enough for a message to count as delivered, and that has a limit. If the shop's relays take
+turns being reachable, an order and its replacement can both land on relay A while the cancellation of the first lands
+only on relay B: a shop that reads only A can still see two orders to act on. This TV can't tell, so it is a reason for
+shops to read all the relays they list.
+
+Your own copy of each message goes to your own inbox relays on its own, not held up by a message for the shop that is
+stuck. A receipt, an "I've paid", a correction or a cancellation is signed one wrap at a time and each is saved as soon
+as it is signed: if the phone stops before your copy, only your copy is asked for next time. If the shop's wrap has
+already gone out by then, that one notice has no copy for you.
+
 **Who can see what.** The order and your delivery details are private between you and the shop. Relays
 and the payment provider still see some facts:
 

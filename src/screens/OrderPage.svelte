@@ -7,7 +7,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, cancelledSay, canCancel, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, ownSay, canClose, canReceive, finished, hasWork, mayHaveTold, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
   import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
@@ -91,14 +91,17 @@
   }
 
   /** Run one action: whatever it returns or throws is shown, and the buttons wait for it. */
-  async function act(job: () => Promise<string | void>, ok: string | (() => string) = '') {
+  /** `say`: a toast once it's done; or, for a message, what its own saved status says then (see ownSay). */
+  async function act(job: () => Promise<string | void>, say: string | (() => { text: string; ok: boolean } | null) = '') {
     const same = app.samePerson();
     busy = true;
     try {
       const waiting = await job();
       if (!same()) return;
-      if (waiting) app.toast(waiting);
-      else if (typeof ok === 'function' ? ok() : ok) app.toast(typeof ok === 'function' ? ok() : ok, 'ok');
+      const own = typeof say === 'function' ? say() : null;
+      if (own) app.toast(own.text, own.ok ? 'ok' : undefined);
+      else if (waiting) app.toast(waiting);
+      else if (typeof say === 'string' && say) app.toast(say, 'ok');
     } catch (e) {
       if (same()) app.toast((e as Error).message, 'error');
     } finally {
@@ -172,7 +175,7 @@
     app.router.openDialog({
       kind: 'confirm', title: 'Have you paid?',
       body: `Say yes only if your wallet shows that ${app.satsWithFiat(a.amountSats)} went through. The shop gets a message from you, not a receipt, and checks its own wallet. If your wallet shows a proof of payment, you can enter that instead.`,
-      confirmLabel: 'Yes, I’ve paid', cancelLabel: 'Not yet', onConfirm: () => act(() => app.orders.sayPaid(orderId, a.hash), ACCEPTED),
+      confirmLabel: 'Yes, I’ve paid', cancelLabel: 'Not yet', onConfirm: () => act(() => app.orders.sayPaid(orderId, a.hash), () => ownSay(app.history.get(orderId), 'paid', a.hash)),
     });
   }
   function enterProof(list: PaymentAttempt[]) {
@@ -180,22 +183,22 @@
     app.router.openDialog({
       kind: 'keyboard', title: 'Proof of payment', submitLabel: 'Check it',
       hint: `${about}. Your wallet shows it with the payment, as “preimage” or “proof”: 64 letters and numbers.`,
-      onSubmit: (v) => act(() => app.orders.prove(orderId, v), `That’s right. ${ACCEPTED}.`),
+      onSubmit: (v) => act(() => app.orders.prove(orderId, v), () => ownSay(app.history.get(orderId), 'receipt')),
     });
   }
   function notPaid(a: PaymentAttempt) {
     app.router.openDialog({
       kind: 'confirm', danger: true, title: 'Sure you haven’t paid?',
       body: `Look in your wallet first. If the payment of ${app.satsWithFiat(a.amountSats)} went through, or is still on its way, you’d pay twice. This TV can’t take a payment back.`,
-      confirmLabel: 'I haven’t paid', cancelLabel: 'Go back', onConfirm: () => act(() => app.orders.sayNotPaid(orderId, a.hash)),
+      confirmLabel: 'I haven’t paid', cancelLabel: 'Go back', onConfirm: () => act(() => app.orders.sayNotPaid(orderId, a.hash), () => ownSay(app.history.get(orderId), 'unpaid', a.hash)),
     });
   }
   function cancel() {
     app.router.openDialog({
       kind: 'confirm', danger: true, title: 'Cancel this order?',
       body: 'The shop is told that you cancelled. If you have already paid, or a payment is on its way, don’t cancel: say that you’ve paid instead.',
-      // What is said follows what was saved: an order that never reached the shop is only closed here.
-      confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), () => cancelledSay(app.history.get(orderId), ACCEPTED)),
+      // What is said follows what is saved once it's done, whatever happened while the dialog was open.
+      confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), () => ownSay(app.history.get(orderId), 'cancel')),
     });
   }
   function closeHere() {

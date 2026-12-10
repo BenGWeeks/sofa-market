@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { cancelledSay, canCancel, hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { canCancel, hasWork, ownSay, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, stepOf, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { SHOW_S, WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -1584,7 +1584,7 @@ describe('cancelling', () => {
     expect(w.record.outbox.filter((o) => o.to === 'shop').map((o) => [o.what, !!o.tried])).toEqual([['order', false]]);
     expect(await w.orders.cancel(ORDER_ID)).toBe('');
     expect([w.step, w.record.cancelNotice, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['cancelled', undefined, []]);
-    expect(cancelledSay(w.record, 'accepted')).toMatch(/^Cancelled on this TV\. The order never reached the shop/);
+    expect(ownSay(w.record, 'cancel')?.text).toMatch(/^Cancelled on this TV\. The order never reached the shop/);
     for (const u of SHOP_INBOX) w.relay(u).down = w.relay(u).refuses = undefined;
     w.restart();
     await w.orders.work();
@@ -2136,7 +2136,7 @@ describe('one open order at a time', () => {
     const before = (await shopGot(w)).length;
     expect(await w.orders.cancel(ORDER_ID)).toBe('');
     expect((await shopGot(w)).slice(before)).toEqual(['unpaid', 'cancel']);
-    expect([w.record.outbox, cancelledSay(w.record, 'accepted')]).toEqual([[], 'accepted']);
+    expect([w.record.outbox, ownSay(w.record, 'cancel')]).toEqual([[], { text: 'Cancelled. The shop’s inbox relay accepted it.', ok: true }]);
   });
 
   it('the buyer’s copy of an invoice message the shop may have survives its cleanup: a newer request with completion in one read, or running out', async () => {
@@ -2171,7 +2171,7 @@ describe('one open order at a time', () => {
     await w.place();
     holdNext(w);
     await w.orders.cancel(ORDER_ID).catch(() => {});
-    expect([w.record.cancelNotice, cancelledSay(w.record, 'accepted')]).toEqual(['pending', 'accepted']);
+    expect([w.record.cancelNotice, ownSay(w.record, 'cancel')?.ok]).toEqual(['pending', false]);
     const form = w.form({ orderId: 'order-two' });
     expect(await w.orders.place(form, await w.draft(form), w.cartLines.map((l) => ({ ...l, rev: 'again' })))).toMatchObject({ state: 'refused', reason: expect.stringMatching(/cancellation of the last order hasn’t reached the shop/) });
     expect((await shopGot(w)).filter((x) => x === '16/1')).toHaveLength(1);
@@ -2197,6 +2197,86 @@ describe('one open order at a time', () => {
     w.restart();
     await w.orders.work();
     expect([writes() - before, w.relay(SHOP_INBOX[0]!).events.some((e) => e.id === wrap), (await shopGot(w)).filter((x) => x === 'unpaid')]).toEqual([signed, true, ['unpaid']]);
+  });
+
+  it('the reviewer’s case: the phone says no to the correction only; the cancellation still goes on recovery', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!, { signEvent } = w.phone;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    w.now = expiresAt;
+    w.phone.signEvent = async () => { throw new Error('away'); };
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    await w.orders.cancel(ORDER_ID).catch(() => {});
+    expect([w.record.attempts.find((a) => a.hash === hash)!.correction, w.record.cancelNotice, w.record.outbox.filter((o) => o.to === 'shop')]).toEqual(['pending', 'pending', []]);
+    // Back, but it says no to the first thing it is asked: the correction.
+    let first = true;
+    w.phone.signEvent = async (t) => { if (first) { first = false; throw new Error('no'); } return signEvent(t); };
+    w.restart();
+    await w.orders.work();
+    expect([w.record.attempts.find((a) => a.hash === hash)!.correction, w.record.cancelNotice, (await shopGot(w)).at(-1)]).toEqual(['pending', 'sent', 'cancel']);
+    w.restart();
+    await w.orders.work();
+    expect([w.record.attempts.find((a) => a.hash === hash)!.correction, (await shopGot(w)).filter((x) => x === 'unpaid' || x === 'cancel')]).toEqual(['sent', ['cancel', 'unpaid']]);
+  });
+
+  it('the buyer’s copy of a receipt the shop has goes to the buyer’s inbox even while a chat for the shop is stuck', async () => {
+    const w = await invoiced();
+    holdNext(w);
+    await w.orders.say(ORDER_ID, 'Hello').catch(() => {});
+    w.relay(MY_INBOX).down = true;
+    w.provider.invoices[0]!.settled = true;
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {});
+    // The page says what became of the receipt itself, not of the stuck chat.
+    expect([w.current!.receipt, ownSay(w.record, 'receipt')]).toEqual(['sent', { text: 'That’s right. The shop’s inbox relay accepted it.', ok: true }]);
+    const mine = w.record.outbox.find((o) => o.what === 'receipt' && o.to === 'me')!.wrap.id;
+    w.relay(MY_INBOX).down = false;
+    w.restart();
+    await w.orders.work();
+    expect([w.relay(MY_INBOX).events.some((e) => e.id === mine), w.record.outbox.filter((o) => o.to === 'shop').map((o) => o.what)]).toEqual([true, ['message']]);
+  });
+
+  it('proof entered after a correction the shop may have: the correction’s buyer copy still goes', async () => {
+    const w = await invoiced(), { hash, expiresAt } = w.due!;
+    await w.orders.sayPaid(ORDER_ID, hash);
+    w.now = expiresAt;
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = true;
+    w.relay(MY_INBOX).down = true;
+    await w.orders.sayNotPaid(ORDER_ID, hash).catch(() => {});
+    expect(w.record.outbox.filter((o) => o.what === 'unpaid').map((o) => [o.to, !!o.tried])).toEqual([['shop', true], ['me', false]]);
+    const mine = w.record.outbox.find((o) => o.what === 'unpaid' && o.to === 'me')!.wrap.id;
+    w.provider.invoices[0]!.settled = true;
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {});
+    expect(w.record.outbox.filter((o) => o.what === 'unpaid').map((o) => o.to)).toEqual(['me']);
+    for (const u of SHOP_INBOX) w.relay(u).unanswered = false;
+    w.relay(MY_INBOX).down = false;
+    w.restart();
+    await w.orders.work();
+    expect([w.relay(MY_INBOX).events.some((e) => e.id === mine), w.current!.receipt]).toEqual([true, 'sent']);
+  });
+
+  it('cancelling an order the shop has just cancelled says so', async () => {
+    const w = new World();
+    await w.place();
+    await w.shopSays(says(w, 'cancelled'));
+    await w.orders.check();
+    expect(await w.orders.cancel(ORDER_ID)).toBe('');
+    expect(ownSay(w.record, 'cancel')).toEqual({ text: 'The shop had already cancelled this order.', ok: true });
+    expect((await shopGot(w)).filter((x) => x === 'cancel')).toEqual([]);
+  });
+
+  it('a phone that stops between the two seals is asked only for the buyer’s next time', async () => {
+    const w = await invoiced(), { signEvent } = w.phone;
+    let seals = 0;
+    w.phone.signEvent = async (t) => { if (t.kind === 13 && ++seals === 2) throw new Error('away'); return signEvent(t); }; // the shop's seal, then not the buyer's
+    w.provider.invoices[0]!.settled = true;
+    await w.orders.prove(ORDER_ID, w.provider.invoices[0]!.preimage).catch(() => {});
+    expect([w.current!.receipt, w.record.outbox.filter((o) => o.what === 'receipt').map((o) => [o.to, !!o.copyOwed])]).toEqual(['pending', [['shop', true]]]);
+    const shopWrap = w.record.outbox.find((o) => o.what === 'receipt')!.wrap.id;
+    w.restart();
+    await w.orders.work();
+    // One more seal, the buyer's; the shop's saved wrap is the one that goes.
+    expect([seals, w.current!.receipt, w.record.outbox]).toEqual([3, 'sent', []]);
+    expect([w.relay(SHOP_INBOX[0]!).events.some((e) => e.id === shopWrap), (await shopGot(w)).filter((x) => x === 'receipt')]).toEqual([true, ['receipt']]);
+    expect(w.relay(MY_INBOX).events.filter((e) => w.relay(SHOP_INBOX[0]!).events.every((s) => s.id !== e.id)).length).toBeGreaterThan(0);
   });
 
   it('finishing, cancellation too, drops what was queued for the shop: no invoice, no "I’ve paid", no messages; a copy of what it has still goes', async () => {

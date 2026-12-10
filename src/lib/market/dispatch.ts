@@ -53,13 +53,15 @@ export class Dispatcher {
    * "to each receiver and the sender individually"). Asks the phone; sends nothing.
    */
   async wrap(template: EventTemplate, parties: Parties, signer: RemoteSigner, mode: Mode): Promise<{ shop: NostrEvent; me: NostrEvent }> {
+    return { shop: await this.wrapFor('shop', template, parties, signer, mode), me: await this.wrapFor('me', template, parties, signer, mode) };
+  }
+
+  /** The same message for one of the two (the same template makes the same rumor): each can be saved as soon as it is signed. */
+  async wrapFor(to: 'shop' | 'me', template: EventTemplate, parties: Parties, signer: RemoteSigner, mode: Mode): Promise<NostrEvent> {
     this.assertReal(mode);
     if (!ORDER_KINDS.has(template.kind)) throw new SafetyError(`Kind ${template.kind} is not an order message.`);
     if (parties.buyer === parties.shop) throw new SafetyError('This is your own shop.');
-    const rumor = createRumor(template, parties.buyer);
-    const shop = await giftWrap(rumor, parties.shop, signer, this.wrapDeps);
-    const me = await giftWrap(rumor, parties.buyer, signer, this.wrapDeps);
-    return { shop, me };
+    return giftWrap(createRumor(template, parties.buyer), to === 'shop' ? parties.shop : parties.buyer, signer, this.wrapDeps);
   }
 
   /** Put one wrap in its recipient's inbox relays. Anything but a kind 1059 wrap is refused. `ready`: see `Mailbox.put`. */

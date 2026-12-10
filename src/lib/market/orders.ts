@@ -91,6 +91,8 @@ export const SHOW_S = 90;
 const MIN_SHOW_S = 10;
 type Shown = { hash: string; until: number; seconds: number };
 const FINISHED = 'This order is finished, so this TV sends the shop nothing more about it. Write to the shop from your Nostr app if you need to.';
+/** Notices made the same way on every try: their two wraps can be signed and saved one at a time. */
+const AGAIN: Outgoing['what'][] = ['receipt', 'paid', 'unpaid', 'cancel'];
 const FINISH_FIRST = 'Finish your current order first: this TV takes one open order at a time.';
 const CANCEL_FIRST = 'Your cancellation of the last order hasn’t reached the shop yet. Open that order to send it again.';
 const TRY_AGAIN = 'Something new came in while this TV was reading. Try again.';
@@ -108,6 +110,11 @@ const mayHaveArrived = (r: OrderRecord): boolean => r.stage === 'sent' || !!r.an
  */
 const isOwedNotice = (r: OrderRecord, o: Outgoing): boolean =>
   o.to === 'shop' && (o.what === 'cancel' || o.what === 'unpaid' || (o.what === 'receipt' && r.attempts.some((a) => a.hash === o.hash && a.provenAt)));
+/** The shop's message a buyer's copy was queued with (right before it), while it is still queued. */
+const twinOf = (outbox: Outgoing[], mine: Outgoing): Outgoing | undefined => {
+  const before = outbox[outbox.findIndex((o) => o.wrap.id === mine.wrap.id) - 1];
+  return before && before.to === 'shop' && before.what === mine.what && before.hash === mine.hash ? before : undefined;
+};
 /**
  * Takes the shop's messages that `gone` picks out of the queue for good. Each is queued for the shop
  * and then, right after it, for the buyer: the buyer's copy goes with it, unless the shop may have
@@ -381,12 +388,27 @@ export class Orders {
 
   /** Seal, wrap and SAVE a follow-up message, then send what is waiting. Returns '' or why it isn't out yet. */
   private async post(orderId: string, what: Outgoing['what'], template: Parameters<Dispatcher['wrap']>[0], hash?: string, also: () => Partial<OrderRecord> = () => ({})): Promise<string> {
-    const r = this.own(orderId);
-    let wraps;
-    try { wraps = await this.d.dispatcher.wrap(template, { buyer: r.buyer, shop: r.merchant }, this.d.account()!.signer, 'live'); } catch (e) { this.phoneRest.set(orderId, this.now() + PHONE_REST_S); throw new Error(phoneProblem(e)); }
-    const item = { what, ...(hash ? { hash } : {}) };
-    const more = also();
-    this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: wraps.shop }, { ...item, to: 'me', wrap: wraps.me }] });
+    const r = this.own(orderId), parties = { buyer: r.buyer, shop: r.merchant }, item = { what, ...(hash ? { hash } : {}) };
+    const sign = async (to: 'shop' | 'me') => {
+      this.own(orderId); // still this buyer's, signed in
+      const { signer } = this.d.account()!;
+      try { return await this.d.dispatcher.wrapFor(to, template, parties, signer, 'live'); } catch (e) { this.phoneRest.set(orderId, this.now() + PHONE_REST_S); throw new Error(phoneProblem(e)); }
+    };
+    // A notice made again the same way each time (see tellAboutPayments, sendCancellation) is saved one
+    // wrap at a time, as each is signed: if the phone stops before the buyer's copy, only that is asked
+    // for next time. Anything else is saved whole or not at all.
+    if (!AGAIN.includes(what)) {
+      const shop = await sign('shop'), me = await sign('me'), more = also();
+      this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: shop }, { ...item, to: 'me', wrap: me }] });
+      return this.flush(orderId);
+    }
+    const owed = (o: Outgoing) => o.to === 'shop' && o.what === what && o.hash === hash && o.copyOwed;
+    if (!r.outbox.some(owed)) {
+      const shop = await sign('shop'), more = also();
+      this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: shop, copyOwed: true }] });
+    }
+    const me = await sign('me'), now = this.own(orderId).outbox, at = now.findIndex(owed);
+    this.update(orderId, { outbox: at < 0 ? [...now, { ...item, to: 'me', wrap: me }] : [...now.slice(0, at), without(now[at]!, 'copyOwed'), { ...item, to: 'me', wrap: me }, ...now.slice(at + 1)] });
     return this.flush(orderId);
   }
 
@@ -397,15 +419,14 @@ export class Orders {
    */
   private async flush(orderId: string): Promise<string> {
     const { dispatcher, mailbox, relays, directories } = this.d;
-    let shop: Inbox | null = null, stuck: Outgoing | null = null, waiting = '', justSent = false;
+    let shop: Inbox | null = null, stuck: Outgoing | null = null, waiting = '';
     for (const item of [...this.own(orderId).outbox]) {
       const r = this.own(orderId), same = (o: Outgoing) => o.wrap.id === item.wrap.id;
       if (!r.outbox.some(same)) continue;
-      // Behind a message no relay took, the rest wait, so nothing overtakes what it follows. But an
-      // owed notice doesn't wait for anything.
-      const sentBefore = justSent;
-      if (item.to === 'shop') justSent = false;
-      if (stuck && (item.to === 'me' ? !sentBefore : !isOwedNotice(r, item))) continue;
+      // Behind a message for the shop that no relay took, the rest for the shop wait, so nothing overtakes
+      // what it follows; but an owed notice doesn't wait for anything. The buyer's copies go to the buyer's
+      // own inbox, on their own: only one whose shop message is still to go, never tried, waits with it.
+      if (stuck && (item.to === 'me' ? !!twinOf(r.outbox, item) && !twinOf(r.outbox, item)!.tried : !isOwedNotice(r, item))) continue;
       const drop = (): Partial<OrderRecord> => ({ outbox: this.own(orderId).outbox.filter((o) => !same(o)) });
       // An invoice nobody can pay any more is no news to the shop. And if the shop never heard of it, it was never shown.
       if (item.what === 'payment-request' && item.to === 'shop' && r.attempts.find((a) => a.hash === item.hash)!.expiresAt <= this.now()) {
@@ -418,7 +439,9 @@ export class Orders {
       else inbox = shop ??= inboxFrom(await mailbox.ask([...new Set([...relays, ...directories])], [{ kinds: [DM_RELAYS_KIND], authors: [recipient] }]), recipient);
       if (inbox.state !== 'ok') {
         if (item.to === 'me') continue; // the buyer's own copy can wait
-        return SHOP_INBOX_PROBLEM[inbox.state];
+        stuck ??= item;
+        waiting ||= SHOP_INBOX_PROBLEM[inbox.state];
+        continue;
       }
       const goes = (now: OrderRecord): boolean => now.outbox.some(same) && (!finished(now) || finishing(now).outbox.some(same));
       if (!goes(this.own(orderId))) { if (finished(this.own(orderId))) this.update(orderId, { outbox: finishing(this.own(orderId)).outbox }); continue; }
@@ -450,11 +473,10 @@ export class Orders {
           if (item.what === 'paid' && now.attempts.find((a) => a.hash === item.hash)?.notice === 'tried') this.patchAttempt(orderId, item.hash!, { notice: 'pending' }, { outbox });
           else this.update(orderId, { outbox });
         }
-        stuck = item;
-        waiting = 'None of the shop’s inbox relays took the message yet. This TV keeps trying.';
+        stuck ??= item;
+        waiting ||= 'None of the shop’s inbox relays took the message yet. This TV keeps trying.';
         continue;
       }
-      if (item.to === 'shop') justSent = true;
       if (item.to === 'shop' && item.hash && ['receipt', 'paid', 'unpaid'].includes(item.what)) this.patchAttempt(orderId, item.hash, item.what === 'receipt' ? { receipt: 'sent', preimage: undefined } : item.what === 'paid' ? { notice: 'sent' } : { correction: 'sent' }, drop());
       else this.update(orderId, { ...drop(), ...(item.to === 'shop' && item.what === 'order' ? { stage: 'sent' } : {}), ...(item.to === 'shop' && item.what === 'cancel' ? { cancelNotice: 'sent' } : {}) });
     }
@@ -471,23 +493,29 @@ export class Orders {
       const watching = this.watched(r).length > 0;
       if (!hasWork(r) && !watching) continue;
       if (!only && r.stage === 'sending' && !r.cancelled && this.now() - r.createdAt > KEEP_TRYING_S) continue;
+      // Each step on its own: one that fails, or that the phone won't sign, doesn't keep the next from its try.
+      const step = (job: () => Promise<unknown>) => job().catch(() => { /* still pending; tried again next time */ });
       await this.locked(r.orderId, async () => {
-        if (this.own(r.orderId).outbox.length) await this.flush(r.orderId);
-        if (watching) await this.poll(r.orderId);
-        if (!only && (this.phoneRest.get(r.orderId) ?? 0) > this.now()) return;
-        await this.tellAboutPayments(r.orderId);
-        await this.sendCancellation(r.orderId);
-      }).catch(() => { /* still pending; tried again next time */ });
+        if (watching) await step(() => this.poll(r.orderId));
+        // The owed notices first: a buyer's copy still to be signed is asked for before its shop message goes.
+        if (only || (this.phoneRest.get(r.orderId) ?? 0) <= this.now()) {
+          await step(() => this.tellAboutPayments(r.orderId));
+          await step(() => this.sendCancellation(r.orderId));
+        }
+        if (this.own(r.orderId).outbox.length) await step(() => this.flush(r.orderId));
+      }).catch(() => { /* not this buyer's any more */ });
     }
   }
 
   /** The receipts and "I've paid" messages that are owed. The same time stamp on every try, so each stays one and the same message. */
   private async tellAboutPayments(orderId: string): Promise<string> {
-    let waiting = '';
-    for (const { hash } of this.own(orderId).attempts) {
+    let waiting = '', failed: unknown = null;
+    // Each invoice's message on its own: one the phone won't sign doesn't hold back the next.
+    for (const { hash } of this.own(orderId).attempts) try {
       const r = this.own(orderId), a = r.attempts.find((x) => x.hash === hash)!;
       const about = { shop: r.merchant, orderId, amountSats: a.amountSats };
-      const queued = (what: Outgoing['what']) => r.outbox.some((o) => o.what === what && o.to === 'shop' && o.hash === hash);
+      // Queued, with the buyer's copy too: then it only has to go. Otherwise `post` asks for what is missing.
+      const queued = (what: Outgoing['what']) => r.outbox.some((o) => o.what === what && o.to === 'shop' && o.hash === hash && !o.copyOwed);
       if (a.receipt === 'pending' && a.provenAt && a.preimage) {
         waiting = queued('receipt') ? await this.flush(orderId) : await this.post(orderId, 'receipt', receiptMessage({ ...about, invoice: a.invoice, preimage: a.preimage, at: a.provenAt }), hash);
       } else if ((a.notice === 'pending' || a.notice === 'tried') && a.saidPaidAt && !finished(r)) {
@@ -497,14 +525,17 @@ export class Orders {
         if (a.verifying && (await this.lastWord(orderId, hash))) continue;
         waiting = queued('unpaid') ? await this.flush(orderId) : await this.post(orderId, 'unpaid', unpaidMessage({ shop: r.merchant, orderId, paymentHash: hash, at: this.now() }), hash);
       }
+    } catch (e) {
+      failed ??= e;
     }
+    if (failed) throw failed;
     return waiting;
   }
 
   private async sendCancellation(orderId: string): Promise<string> {
     const r = this.own(orderId);
     if (r.cancelNotice !== 'pending' || !r.cancelledAt) return '';
-    if (r.outbox.some((o) => o.what === 'cancel' && o.to === 'shop')) return this.flush(orderId);
+    if (r.outbox.some((o) => o.what === 'cancel' && o.to === 'shop' && !o.copyOwed)) return this.flush(orderId);
     return this.post(orderId, 'cancel', cancelMessage({ shop: r.merchant, orderId, at: r.cancelledAt }));
   }
 
@@ -852,6 +883,6 @@ export class Orders {
     const r = this.own(orderId);
     if (r.attempts.find((a) => a.hash === hash)?.provenAt) return;
     // Paid after all: whatever said otherwise isn't sent any more.
-    this.patchAttempt(orderId, hash, { provenAt: Math.floor(this.now()), preimage, receipt: 'pending', notice: undefined, notPaid: undefined, correction: undefined }, { problem: undefined, outbox: r.outbox.filter((o) => o.what !== 'unpaid' || o.hash !== hash) });
+    this.patchAttempt(orderId, hash, { provenAt: Math.floor(this.now()), preimage, receipt: 'pending', notice: undefined, notPaid: undefined, correction: undefined }, { problem: undefined, outbox: retire(r.outbox, (o) => o.what === 'unpaid' && o.hash === hash) });
   }
 }

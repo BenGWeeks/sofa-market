@@ -31,6 +31,8 @@ export interface Outgoing {
   hash?: string;
   /** Saved right before its first try at a relay: from then on the shop may have it, answer or not. */
   tried?: true;
+  /** The shop's message is signed and saved, the buyer's copy not yet: it is asked for next, not this one again. */
+  copyOwed?: true;
 }
 
 /** When a message was written, and its id to break a tie: tells newer from older for good. */
@@ -261,9 +263,28 @@ export const canCancel = (r: OrderRecord, now: number): boolean => {
 
 /** Something is still to be sent, without the buyer doing anything. */
 export const hasWork = (r: OrderRecord): boolean => r.mode === 'live' && (r.outbox.length > 0 || r.cancelNotice === 'pending' || r.attempts.some((a) => a.receipt === 'pending' || a.notice === 'pending' || a.correction === 'pending'));
-/** What to say once the buyer's cancellation is saved: it follows the saved status, not the button. */
-export const cancelledSay = (r: OrderRecord | undefined, accepted: string): string =>
-  !r?.cancelled ? '' : r.cancelNotice ? accepted : 'Cancelled on this TV. The order never reached the shop, so there was nothing to tell it.';
+/**
+ * What to say after the buyer's action, from that message's own saved status, read when it is done: never
+ * from the rest of the queue. `ok`: the shop's inbox relay took it. null: nothing of its own to say.
+ */
+export function ownSay(r: OrderRecord | undefined, what: 'paid' | 'receipt' | 'unpaid' | 'cancel', hash = ''): { text: string; ok: boolean } | null {
+  const took = 'The shop’s inbox relay accepted it.', later = 'It isn’t in the shop’s inbox yet. This TV keeps trying.';
+  if (!r) return null;
+  if (what === 'cancel') {
+    if (r.cancelled === 'shop') return { text: 'The shop had already cancelled this order.', ok: true };
+    if (r.cancelled !== 'buyer') return null;
+    if (!r.cancelNotice) return { text: 'Cancelled on this TV. The order never reached the shop, so there was nothing to tell it.', ok: true };
+    return r.cancelNotice === 'sent' ? { text: `Cancelled. ${took}`, ok: true } : { text: `Cancelled. ${later}`, ok: false };
+  }
+  if (what === 'receipt') {
+    const a = r.attempts.filter((x) => x.provenAt).sort((x, y) => y.provenAt! - x.provenAt!)[0];
+    if (!a?.receipt) return null;
+    return a.receipt === 'sent' ? { text: `That’s right. ${took}`, ok: true } : { text: `That’s right. The receipt isn’t in the shop’s inbox yet. This TV keeps trying.`, ok: false };
+  }
+  const a = r.attempts.find((x) => x.hash === hash), state = what === 'paid' ? a?.notice : a?.correction;
+  if (state === 'sent') return { text: took, ok: true };
+  return what === 'paid' && state ? { text: later, ok: false } : null;
+}
 /** "I've paid" may have reached the shop: it went to a relay, whether or not the relay said so. */
 export const mayHaveTold = (a: PaymentAttempt): boolean => a.notice === 'tried' || a.notice === 'sent';
 
