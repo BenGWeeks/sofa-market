@@ -246,6 +246,25 @@ Everything in a review comes from a stranger, so:
 If no relay answers about reviews, or about comments, the section says which, quietly, and still
 shows the other. If none were found, it says "No reviews yet."
 
+## Your account
+
+The foot of the menu says who is signed in: your Nostr display name (else your name, else a short
+npub) and your picture, or your initial if there is none or it won't load. Signed out, it says "Sign
+in", and OK there opens the same phone pairing as Settings. You sign in only with a NIP-46 remote
+signer on your phone. OK on your name opens the Account page, which shows:
+
+- your name, npub, nip05 and about;
+- a QR code of `nostr:npub…` to open your profile on your phone;
+- "Sign out", which asks first.
+
+Settings links to the same page. Only your own profile (kind 0) is asked for, from the relays the
+app already reads, at most once a session per account (the last 16 profile lookups are remembered), whatever
+the answer (a profile, none, or no relay answering; then whatever was shown stays shown). It is kept on this TV (`sofa-market:accounts`, up to 4 keys, with "no profile" kept as
+just that), so it shows at once next time. The picture follows the same rules as every other picture:
+public https addresses only. Your phone's signer is never asked to sign anything here. With ordering
+switched off, signing in asks only for your public key, the connection to the phone is closed once
+it arrives, and the TV keeps nothing but that key.
+
 ## Voice search: Sofa listens, not this page
 
 The page never uses the microphone, asks for permission or sends audio anywhere. The Speak
@@ -337,8 +356,11 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
 ## Safety
 
 - **Ordering is switched off.** The code that sends events refuses to run (`Dispatcher` and
-  `publishToRelays` both check), no phone signer is connected, and the cart, checkout, orders and
-  account screens aren't in the built app. `tests/ordering.test.ts` covers this.
+  `publishToRelays` both check), and the cart, checkout and orders screens aren't in the built app.
+  `tests/ordering.test.ts` covers this. You can sign in with your phone, but only so the menu can show
+  your name and picture. The phone is asked for your public key and nothing else: no signing, no
+  encryption. The connection is closed as soon as the key arrives, and only the key is kept (no
+  client secret). A sign-in that answers after you cancel is ignored.
 - **No keys and no wallet on the TV.**
 - **Strangers' addresses.** Pictures are loaded only over https from public names, never from an IP
   address or a home-network name. A Content-Security-Policy lets only the app's own scripts run.
