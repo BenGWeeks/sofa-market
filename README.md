@@ -24,8 +24,8 @@ design. It is not affiliated with any marketplace.
 
 ![Sofa Market home screen](docs/screenshots/home.jpg)
 
-> **It is for browsing. To buy something, you open it on your phone.** The TV never orders or pays for
-> anything, and never signs or publishes with your key (it only sends the encrypted requests that pair your phone).
+> **It is for browsing. To buy something, you open it on your phone.** In the normal build the TV never places
+> orders or pays. The only events it publishes are encrypted sign-in requests, signed with its own temporary key.
 
 ## What it does (v1)
 
