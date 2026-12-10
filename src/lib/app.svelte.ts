@@ -180,9 +180,19 @@ export class AppState {
     }, newSeed(), now));
   }
   /** On Home: the half hour only counts from leaving it. */
-  enterHome(): Visit { const v = this.visit(); v.leftAt = 0; return v; }
+  enterHome(): Visit {
+    const v = this.visit(); v.leftAt = 0; this.#onHome = true;
+    // What was looked at came while Home wasn't showing: "Recently viewed" fills now.
+    if (this.#recallFor === v) v.recall();
+    this.#recallFor = null;
+    return v;
+  }
   /** Suggestions are only worked out while Home is open. What is done by then is kept. */
-  leaveHome(): void { if (this.#visit) this.#visit.leftAt = Date.now(); this.#stopSuggesting(); }
+  leaveHome(): void { if (this.#visit) this.#visit.leftAt = Date.now(); this.#onHome = false; this.#stopSuggesting(); }
+  /** Home is showing. (A list opened first makes a visit too, but isn't Home.) */
+  #onHome = false;
+  /** A visit whose "Recently viewed" is to be filled when Home next shows it. */
+  #recallFor: Visit | null = null;
   setFilters(change: Partial<Filters>): void { this.place.set(change); this.#startOver(); }
   setCountry(code: string): void { this.place.move(code); this.#startOver(); }
   #startOver(): void { this.#stopSuggesting(); this.#visit?.withdraw('suggested'); this.#visit?.refilter(); }
@@ -202,7 +212,8 @@ export class AppState {
     this.looksStore = store.kept ? 'kept' : 'session';
     this.looksTick++;
     const visit = this.#visit;
-    if (visit && !visit.leftAt) { visit.recall(); void this.suggest(visit); }
+    if (visit && this.#onHome) { visit.recall(); void this.suggest(visit); }
+    else if (visit) this.#recallFor = visit;
   }
   /** Where what was looked at is kept: not read yet, on this TV, or (its storage unavailable) for this session only. */
   looksStore = $state<'loading' | 'kept' | 'session'>('loading');
@@ -220,7 +231,7 @@ export class AppState {
   /** Work out the row for this visit, if it has none yet. Home is usable all along. */
   async suggest(visit: Visit): Promise<void> {
     // Only on Home, and only once whether suggestions are wanted is known.
-    if (this.looksStore === 'loading' || visit.leftAt) return;
+    if (this.looksStore === 'loading' || !this.#onHome || visit !== this.#visit) return;
     if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops)) return;
     this.#stopSuggesting();
     const mine = this.#suggesting = { visit, stop: new AbortController() }, { signal } = mine.stop;

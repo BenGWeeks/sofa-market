@@ -14,12 +14,12 @@ const set = (kind: string, n: number, from = 0, extra: string[][] = []) => Array
 const PLEB = 'relay.plebeian.market', CONDUIT = 'relay.conduit.market', GENERAL = 'relay.ditto.pub';
 
 let stop: (() => void) | undefined, app: AppState, flush: () => void;
-async function start(relays: Record<string, FakeRelay>) {
+async function start(relays: Record<string, FakeRelay>, at = '/') {
   stop?.();
   vi.resetModules();
   globalThis.WebSocket = FakeSocket;
   setRelays(relays);
-  history.replaceState(null, '', '/');
+  history.replaceState(null, '', at);
   document.body.innerHTML = '<div id="app"></div>';
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
@@ -857,10 +857,10 @@ describe('suggestions', () => {
     expect(suggested()).toBeUndefined();
   });
 
-  /** Three things looked at, as kept on this TV. */
-  const three = (on = true) => ({ on, refused: [], looks: [1, 2, 3].map((i) => { const e = events.find((x) => x.tags[0]![1] === `food ${i}`)!; return { address: `30402:${e.pubkey}:food ${i}`, id: e.id, title: `food ${i}`, text: `food ${i}. Food & Drink`, at: Date.now() - i * 1000, how: 2 }; }) });
+  /** Things looked at (three, unless said), as kept on this TV. */
+  const three = (on = true, n = 3) => ({ on, refused: [], looks: Array.from({ length: n }, (_, k) => k + 1).map((i) => { const e = events.find((x) => x.tags[0]![1] === `food ${i}`)!; return { address: `30402:${e.pubkey}:food ${i}`, id: e.id, title: `food ${i}`, text: `food ${i}. Food & Drink`, at: Date.now() - i * 1000, how: 2 }; }) });
   const idb = () => indexedDB as unknown as { delay: number };
-  afterEach(() => { idb().delay = 0; });
+  afterEach(() => { idb().delay = 0; (indexedDB as unknown as { fail: boolean }).fail = false; });
 
   it('aren’t worked out before it is known whether they are wanted, nor once Home is left', async () => {
     // Saved as off, and slow to read: nothing is worked out meanwhile, nor after.
@@ -875,6 +875,61 @@ describe('suggestions', () => {
     expect(asked).toBe(0);
     app.router.tabTo({ name: 'home' }); await pass(9000); suggested(); await pass(5000);
     expect(asked).toBeGreaterThan(0);
+  });
+
+  it('fills “Recently viewed” on coming back to Home when what was looked at came while away', async () => {
+    remembered(three(true, 5)); idb().delay = 800; server();
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(3000);
+    app.router.tabTo({ name: 'home' }); await pass(3000);
+    expect(row('Recently viewed')!.cards).toEqual(['food 1', 'food 2', 'food 3', 'food 4', 'food 5']);
+  });
+
+  it('are never worked out on a list, even one opened before Home ever showed', async () => {
+    remembered(three()); idb().delay = 800; server();
+    await start({ [PLEB]: { after: 10, events } }, '/?q=food');
+    expect(app.router.current.screen.name).toBe('search');
+    app.router.push({ name: 'list', id: 'food' }); await pass(9000);
+    expect(asked).toBe(0);
+    app.router.tabTo({ name: 'home' }); await pass(9000); suggested(); await pass(5000);
+    expect(asked).toBeGreaterThan(0);
+  });
+
+  it('says when a change in Settings couldn’t be saved, keeps it once it can be, and a later Clear that works says so', async () => {
+    const fake = indexedDB as unknown as { fail: boolean };
+    const kept = () => JSON.parse(localStorage.getItem('fake-idb:sofa-market:kv:looked-at') ?? 'null') as { on: boolean } | null;
+    const button = () => document.querySelector<HTMLButtonElement>('[data-key="suggestions"]')!;
+    remembered(three()); server();
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(2000);
+    fake.fail = true;
+    button().click(); await pass(300);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Couldn’t save this; it lasts for this session only.']);
+    expect(button().textContent).toBe('Suggestions: off (this session only)');
+    expect(kept()!.on).toBe(true);
+    // Storage works again: the next change is kept, and so is the setting itself.
+    fake.fail = false;
+    button().click(); await pass(300); button().click(); await pass(300);
+    expect(button().textContent).toBe('Suggestions: off');
+    expect(kept()!.on).toBe(false);
+    // A failed write, then storage back: Clear says it is cleared, as it is.
+    fake.fail = true; button().click(); await pass(300); fake.fail = false;
+    app.toasts = [];
+    click('clear-looks'); await pass(300);
+    [...document.querySelector('[role="dialog"]')!.querySelectorAll('button')].find((b) => b.textContent === 'Clear it')!.click();
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    await pass(300);
+    expect(app.toasts.map((t) => t.text)).toEqual(['Viewing history cleared.']);
+    expect(kept()).toBeNull();
+    // After a restart, off stays off.
+    remembered({ on: false, looks: [], refused: [] }); fake.fail = true;
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(2000);
+    button().click(); await pass(300);
+    fake.fail = false;
+    await start({ [PLEB]: { after: 10, events } });
+    app.router.tabTo({ name: 'settings' }); await pass(2000);
+    expect(button().textContent).toBe('Suggestions: off');
   });
 
   it('can’t be switched or cleared in Settings until it is known what is kept, and says when it is for this session only', async () => {
