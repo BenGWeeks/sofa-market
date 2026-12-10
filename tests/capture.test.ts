@@ -32,7 +32,7 @@ import { MERCHANT, MERCHANT_SK, signed } from './helpers/fakes';
 import { LocalNet, LocalPhone, type LocalProvider, type LocalRelay } from './helpers/servers';
 import { openIndependently } from './helpers/independent';
 import { nodeId } from './helpers/invoice';
-import { chat, statusUpdate, wrapFrom } from './helpers/shop';
+import { chat, shippingUpdate, statusUpdate, wrapFrom } from './helpers/shop';
 
 const READ = ['wss://read-one.example', 'wss://read-two.example'], DIRECTORY = 'wss://directory.example';
 const SHOP_INBOX = ['wss://shop-inbox.example', 'wss://shop-inbox-two.example'], MY_INBOX = 'wss://my-inbox.example', SIGNER = 'wss://signer.example';
@@ -128,6 +128,10 @@ beforeAll(async () => {
   await shopSays(chat({ order: PAID, to: BUYER, at: now + 2, content: TRACKING }));
   expect(await orders.check()).toBe('');
 
+  // Sent, and received: "I've received it" sends nothing, and closes it, so the next order can be placed.
+  await shopSays(shippingUpdate({ order: PAID, to: BUYER, at: now + 3, status: 'shipped' }));
+  expect(await orders.check()).toBe('');
+  expect(await orders.received(PAID)).toBe('');
   // The app empties the cart after an order; this is a new one with the same thing in it.
   cart.clearOrdered(MERCHANT, cart.revision(MERCHANT));
   cart.add(parseProduct(listing)!);

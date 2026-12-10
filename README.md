@@ -294,6 +294,11 @@ money on to the shop.
 "Paid" appears only when what is proven equals the agreed total. Otherwise the screen shows what was paid and
 what was agreed, shows no more invoices for that order, and can ask the shop to put it right.
 
+**One open order at a time.** An order is open from placing until it is cancelled, the shop says it is completed,
+or you say "I've received it" (there once the shop says it has sent it; your word, kept on this TV, sent nowhere).
+While one is open, checkout says "Finish your current order first" and offers to open it, and the order code refuses
+another, also one placed at the same moment with another shop. Practice orders aren't held back.
+
 **One invoice at a time.** Once an invoice exists for an order, no other is shown for it until the first is done
 with: proven paid, or you say it wasn't, which is only possible after the invoice itself has run out. Time
 alone never ends that. The TV asks the provider until a day after it ran out, and stopping changes nothing.
@@ -319,20 +324,8 @@ button comes back. "Check for an answer" hides it at once, whatever it finds. No
 showing, and the screen says so: if the shop cancels meanwhile, this TV can't take the code back. A cancellation,
 or a newer payment request, that was still good when the phone had opened it counts, even if it runs out before it
 is taken in; one that had already run out by then counts for nothing. Messages that have run out leave the
-screen when they do. What the reveal reads about your other orders is noted down on them as well. If one of them is
-busy, only the decision is written down on the TV first (which message, whether it cancels, replaces the request,
-moves the order on or just answers, and until when it holds; never its words, shipping details or tracking). Only
-what the TV would act on is noted: the newest status, shipping update and request, if newer than what it has taken
-in already. A "pending" counts as an answer. One note per message is kept, told apart by buyer, order and message; when
-there are many, the oldest answers make room first, and a decision is never dropped. That order then shows no code,
-asks for no invoice and sends nothing (checked again right before each message goes) until it has taken the notes
-in. If a note can't be written, the order is blocked the same way for as long as the TV runs, until a reading takes
-the news in. A cancellation or an answer is taken in from
-the note itself, once the order is free or after a restart; the other two need the shop's message, read again from
-the relays, or anything newer from the shop for that order taken in after the note. A stored note that isn't
-exactly the five fields is deleted. If the note can't be written, the reveal shows no code, and any later reading
-that takes in that order's news (a check, another order's reveal, or the order becoming free) lifts the block. Other
-orders' invoices wait for the next check.
+screen when they do. The reveal takes in only its own order's news; what it read about your other orders is
+taken in at the next ordinary check.
 Reading completely means a full answer from **every** relay on your list, with no message left unopened. An invoice
 is also only fetched after such a reading. A cancellation counts even when the rest couldn't be read. The screen
 says which relay didn't answer. Watching for the payment (asking the provider, entering a proof) goes on as
@@ -346,10 +339,8 @@ TV can't save it, no code shows until it can.
 
 **Known issues:**
 - Don't change your inbox relays while an order is open; the TV uses the list it read when you pressed Show code.
-- A note waiting for a message that has gone from the relays keeps its order blocked until the shop says something
-  newer: no code, and nothing is sent to the shop from this TV. A proof of payment entered here is still kept on the TV.
-- "Newer" means taken in after the note. A message the shop sent earlier, which no relay gave this TV until after
-  its replacement had gone, would count as newer.
+- An order that is paid but that the shop never marks as sent or completed stays open, and can't be cancelled from
+  here once paid: no other order can be placed from this TV until the shop answers.
 - A cancellation the shop sends seconds before the code shows, or while it shows, can still reach your relays too
   late for this TV to hear it before you scan.
 - If the TV can't save a newer inbox list and is then restarted, an older list from a relay that hasn't heard of the

@@ -31,7 +31,7 @@ import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
 import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
-import { agreedOf, canCancel, hasWork, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
+import { agreedOf, canCancel, canReceive, hasWork, isOpen, isNewer, provenOf, recordFromDraft, stepOf, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { supersedes } from './parse';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -50,7 +50,6 @@ export interface OrderDeps extends FreshDeps {
   refreshRates(): Promise<RatesNow>;
   skipStore?: SkipStore;
   listStore?: ListStore;
-  journal?: JournalStore;
   /** Unix seconds. */
   now?: () => number;
   lud16Payment?: typeof LUD16_PAYMENT;
@@ -90,17 +89,8 @@ export const WATCH_S = 24 * 3600;
 export const SHOW_S = 90;
 /** Less than this left, and the code isn't worth showing. */
 const MIN_SHOW_S = 10;
-const MAX_JOURNAL = 100;
-const DECISIONS = ['cancelled', 'superseded', 'moved-on', 'answered'] as const;
-interface JournalEntry { orderId: string; buyer: string; id: string; decision: (typeof DECISIONS)[number]; until: number | null }
-export interface JournalStore { load(): unknown; save(entries: JournalEntry[]): void }
-/** Kept on the TV: what a reveal read about an order that was busy, until it is taken in. */
-export const localJournal = (key = 'sofa-market:journal'): JournalStore => ({
-  load: () => { try { return JSON.parse(localStorage.getItem(key) ?? '[]') as unknown; } catch { return []; } },
-  save: (entries) => { if (entries.length) localStorage.setItem(key, JSON.stringify(entries)); else localStorage.removeItem(key); },
-});
 type Shown = { hash: string; until: number; seconds: number };
-const WAITING_NEWS = 'This TV still has to take in what the shop said about this order. Check for an answer, then try again.';
+const FINISH_FIRST = 'Finish your current order first: this TV takes one open order at a time.';
 const TRY_AGAIN = 'Something new came in while this TV was reading. Try again.';
 const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
 /** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
@@ -135,8 +125,6 @@ export class Orders {
   private lists = new Map<string, { list: KnownList; saved: boolean }>();
   /** The reveal under way: leaving the page stops it. */
   private reveals = new Set<{ stopped: boolean }>();
-  /** Orders whose news couldn't be written down: blocked until a reading takes it in. */
-  private unwritten = new Set<string>();
   /** The buyer's own copies, sent from here: when they turn up in the inbox, that's no news. */
   private ownWraps = new Set<string>();
 
@@ -180,7 +168,6 @@ export class Orders {
 
   /** Forget what was read for the last account. Called when somebody signs out, or another signs in. */
   forget(): void {
-    this.unwritten.clear();
     this.reader?.inbox.close();
     this.reader = null;
     this.ownInbox = null;
@@ -280,12 +267,17 @@ export class Orders {
     const under = this.placing.get(form.merchant);
     // Somebody else's order is nobody's business: they only hear "not now".
     if (under) return { state: 'refused', reason: under.buyer === agreed.buyer ? 'An order with this shop is already being placed. Wait for that one.' : 'Try again in a moment.' };
+    if (this.d.dispatcher.mode === 'live' && [...this.placing.values()].some((p) => p.buyer === agreed.buyer)) return { state: 'refused', reason: `${FINISH_FIRST} Nothing was sent.` };
     this.placing.set(form.merchant, { orderId: form.orderId, buyer: agreed.buyer });
     this.d.onChange?.();
     try { return await this.placeNow(form, agreed, cart, orHere); } finally {
       this.placing.delete(form.merchant);
       this.d.onChange?.();
     }
+  }
+  /** This buyer's open order, or ''. There is only ever one: see isOpen. */
+  openOrder(buyer: string): string {
+    return this.d.history.records.find((r) => r.buyer === buyer && isOpen(r))?.orderId ?? '';
   }
   /** The order this buyer is placing with this shop at the moment, or ''. */
   underWay(merchant: string, buyer: string): string {
@@ -298,6 +290,8 @@ export class Orders {
       const { dispatcher, history } = this.d;
       const mode: Mode = dispatcher.mode, cartRev = cart[0]?.rev ?? '';
       if (history.get(form.orderId) || history.spent(cartRev)) return refuse('This order has already been placed. See Orders.');
+      // One open order at a time, so nothing read for one order is ever held back for another.
+      if (mode === 'live' && this.openOrder(agreed.buyer)) return refuse(FINISH_FIRST);
       const account = this.d.account();
       if (mode === 'live' && !account) return refuse('Sign in with your phone first.');
       if (account?.pubkey === form.merchant) return refuse('This is your own shop.');
@@ -367,9 +361,6 @@ export class Orders {
    */
   private async flush(orderId: string): Promise<string> {
     const { dispatcher, mailbox, relays, directories } = this.d;
-    // Nothing goes out while the shop's news about this order waits to be taken in.
-    try { this.settleJournal(orderId); } catch { /* still waiting */ }
-    if (this.waitingNews(orderId)) return WAITING_NEWS;
     let shop: Inbox | null = null;
     for (const item of [...this.own(orderId).outbox]) {
       const r = this.own(orderId);
@@ -389,8 +380,6 @@ export class Orders {
         return SHOP_INBOX_PROBLEM[inbox.state];
       }
       this.own(orderId);
-      // Again right before it goes: news may have been written down while the shop's relays were looked up.
-      if (this.waitingNews(orderId)) return WAITING_NEWS;
       if (item.to === 'me') this.ownWraps.add(item.wrap.id);
       const { accepted } = await dispatcher.deliver(item.wrap, { recipient, buyer: r.buyer, relays: inbox.relays }, mailbox, 'live');
       if (!accepted.length) {
@@ -409,7 +398,6 @@ export class Orders {
   async work(only?: string): Promise<void> {
     const buyer = this.d.account()?.pubkey;
     if (!buyer) return;
-    this.replayJournal();
     for (const r of this.d.history.records.filter((x) => x.mode === 'live' && x.buyer === buyer && (!only || x.orderId === only))) {
       const watching = this.watched(r).length > 0;
       if (!hasWork(r) && !watching) continue;
@@ -495,7 +483,6 @@ export class Orders {
         if (!ear || ear.broken() || ear.heard().some((id) => !this.ownWraps.has(id))) return { problem: TRY_AGAIN };
         const r = this.own(orderId), a = due(), now = this.now();
         if (!a || stepOf(r, now) !== 'pay') return { problem: '' };
-        if (this.waitingNews(orderId)) return { problem: WAITING_NEWS };
         const seconds = Math.min(left(), a.expiresAt - now, (r.request?.expiresAt ?? Infinity) - now);
         return seconds < MIN_SHOW_S ? { problem: TRY_AGAIN } : { hash: a.hash, until: now + seconds, seconds };
       } finally {
@@ -507,16 +494,15 @@ export class Orders {
   }
 
   /**
-   * `held`: an order whose lock the caller has already. Then only that order fetches an invoice; the
-   * others take in what was read now if they are free, or write it down to take in once they are.
-   * `stop`: open nothing more. `inbox`: the relays to read, as the caller already has them.
+   * `held`: an order whose lock the caller has already. Then only that order takes in what was read,
+   * and fetches an invoice; the others do at the next check. `stop`: open nothing more. `inbox`: the
+   * relays to read, as the caller already has them.
    */
   private async read(about: string, { held = '', stop, inbox: given }: { held?: string; stop?: () => boolean; inbox?: Inbox } = {}): Promise<string> {
     const account = this.d.account(), at = this.now();
     if (!account) return 'Sign in with your phone to read the shop’s answer.';
     const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
     if (!mine.length) return '';
-    this.replayJournal(held);
     const inbox = given ?? (await this.myInbox(account.pubkey));
     const listProblem = buyerInboxProblem(inbox) || (this.listSaved(account.pubkey) ? '' : 'This TV couldn’t save which relays your inbox is on, so it can’t be sure to read them all. Free some space on the TV, then check again.');
     if (inbox.state !== 'ok') { this.ownInbox = null; return listProblem; }
@@ -535,14 +521,12 @@ export class Orders {
     if (!all) this.ownInbox = null; // the list may have changed: looked up again next time
     for (const { orderId } of mine) {
       const job = async () => {
-        this.absorb(orderId, reader.about(this.own(orderId), this.now()));
+        this.take(orderId, reader.about(this.own(orderId), this.now()));
         unnoted.delete(orderId);
-        if (all && (!held || orderId === held)) await this.offer(orderId);
+        if (all) await this.offer(orderId);
       };
       if (orderId === held) await job().catch((e: unknown) => { problem ||= messageOf(e); });
-      // Not written down: then what it says can't be kept, and nothing is shown.
-      else if (held) { try { this.noteFor(orderId, reader.about(this.own(orderId), this.now())); } catch { problem ||= TRY_AGAIN; } }
-      else await this.locked(orderId, job).catch((e: unknown) => { problem ||= messageOf(e); });
+      else if (!held) await this.locked(orderId, job).catch((e: unknown) => { problem ||= messageOf(e); });
     }
     reader.tidy(unnoted);
     this.d.onChange?.();
@@ -554,98 +538,8 @@ export class Orders {
    * all passed gamma.fromShop: from the shop, naming this order, in date. What is older than
    * something already noted changes nothing, however late or often a relay brings it up.
    */
-  /**
-   * What a reveal read about another order: taken in now if that order is free. If it is busy, only
-   * the decisions are written down (which message, what it decides, until when it holds), one note per
-   * message, and the order is blocked until they are taken in: no code, nothing sent. If they can't be
-   * written, it is blocked for as long as this TV runs, until a reading takes them in; and this throws.
-   */
-  /** A reading's news for an order, taken in: whatever was held back for it then has its answer. */
-  private absorb(orderId: string, messages: OrderMessage[]): void {
-    const applied = this.take(orderId, messages);
-    this.unwritten.delete(orderId);
-    this.settleJournal(orderId, applied);
-  }
-  private noteFor(orderId: string, messages: OrderMessage[]): void {
-    if (!this.busy.has(orderId)) { try { this.absorb(orderId, messages); return; } catch { /* written down instead */ } }
-    const r = this.own(orderId), entries = this.journal();
-    // Only what take() would act on: the newest of each kind, if newer than the one taken in. A "pending" needs no re-read.
-    const newest = (type: OrderMessage['type'], than?: Mark) => messages.filter((m) => m.type === type && isNewer([m.at, m.id], than)).at(-1);
-    const status = newest('status', r.heard?.status), shipping = newest('shipping', r.heard?.shipping), request = newest('payment-request', r.request && [r.request.at, r.request.id]);
-    for (const m of messages) {
-      const decision = m.type === 'status' && m.status === 'cancelled' ? (r.cancelled ? null : 'cancelled')
-        : m === status && m.type === 'status' ? (m.status === 'pending' ? 'answered' : 'moved-on')
-        : m === shipping ? 'moved-on'
-        : m === request ? 'superseded'
-        : ['status', 'shipping', 'payment-request'].includes(m.type) ? null : 'answered';
-      if (decision && !entries.some((e) => e.buyer === r.buyer && e.orderId === orderId && e.id === m.id)) entries.push({ orderId, buyer: r.buyer, id: m.id, decision, until: m.expiresAt });
-    }
-    // Full: the oldest answers make room. A decision is never dropped, so there may be more than the cap.
-    for (let i = 0; entries.length > MAX_JOURNAL && i < entries.length; ) if (entries[i]!.decision === 'answered') entries.splice(i, 1); else i++;
-    try { this.d.journal?.save(entries); } catch (e) { this.unwritten.add(orderId); throw e; }
-    // Once free, it takes in what the reader holds for it, as a reading would.
-    void this.locked(orderId, async () => {
-      const now = this.d.history.get(orderId);
-      if (now && now.buyer === this.d.account()?.pubkey) this.absorb(orderId, this.readerFor(now.buyer).about(now, this.now()));
-    }).catch(() => {});
-  }
-  private journal(): JournalEntry[] {
-    const loaded = this.d.journal?.load(), all: unknown[] = Array.isArray(loaded) ? loaded : [];
-    // Each note is the five fields and nothing else. Anything that isn't one (from a build that was never
-    // given out, say) is deleted from storage, not just skipped; any other field beside the five is dropped.
-    const whole = (x: unknown): x is JournalEntry => {
-      const e = x as Partial<Record<keyof JournalEntry, unknown>> | null;
-      return !!e && typeof e === 'object' && !Array.isArray(e) && typeof e.orderId === 'string' && typeof e.buyer === 'string' && typeof e.id === 'string'
-        && DECISIONS.includes(e.decision as JournalEntry['decision']) && (e.until === null || (typeof e.until === 'number' && Number.isFinite(e.until)));
-    };
-    const kept = all.filter(whole).map(({ orderId, buyer, id, decision, until }) => ({ orderId, buyer, id, decision, until }));
-    if (kept.length !== all.length || all.some((x) => Object.keys(x as object).length !== 5)) try { this.d.journal?.save(kept); } catch { /* tidied next time */ }
-    return kept;
-  }
-  /** Is something written down for this order that it hasn't taken in yet? */
-  private waitingNews(orderId: string): boolean {
-    const r = this.d.history.get(orderId);
-    return !!r && (this.unwritten.has(orderId) || this.journal().some((e) => e.orderId === orderId && e.buyer === r.buyer));
-  }
-  /**
-   * Take in what was written down for one order. A cancellation or an answer is taken in from the
-   * note itself; a newer request or a step on needs its message, read again from the relays.
-   */
-  /** `applied`: a reading has just taken in something newer for this order than these notes. */
-  private settleJournal(orderId: string, applied = false): void {
-    const entries = this.journal(), r = this.d.history.get(orderId), buyer = this.d.account()?.pubkey;
-    // Only the signed-in buyer's own: anybody else's note doesn't even pick a reader.
-    if (!r || !buyer || r.buyer !== buyer) return;
-    const mine = entries.filter((e) => e.orderId === orderId && e.buyer === buyer);
-    if (!mine.length) return;
-    const reader = this.readerFor(r.buyer), done = new Set<JournalEntry>();
-    // Newest note first: one written later whose message is still there came after an earlier one that is gone.
-    let newer = applied;
-    for (const e of [...mine].reverse()) {
-      if (e.decision === 'cancelled') { if (!this.own(orderId).cancelled) this.update(orderId, { cancelled: 'shop', ...retired(this.own(orderId)) }); }
-      else if (e.decision === 'answered') this.update(orderId, { answered: true });
-      else {
-        // Still good when it was read, so it counts even if it has run out since.
-        const m = reader.about(r, e.until === null ? this.now() : Math.min(this.now(), e.until - 1)).find((x) => x.id === e.id);
-        // Gone: only something newer for this order answers it.
-        if (!m) { if (!newer) continue; }
-        else { this.take(orderId, [m]); newer = true; }
-      }
-      done.add(e);
-    }
-    if (done.size) this.d.journal?.save(entries.filter((e) => !done.has(e)));
-  }
-  /** For the orders that are free, and `held`, whose lock the caller has. */
-  private replayJournal(held = ''): void {
-    const buyer = this.d.account()?.pubkey;
-    for (const orderId of new Set(this.journal().filter((e) => e.buyer === buyer).map((e) => e.orderId))) {
-      if (orderId === held || !this.busy.has(orderId)) try { this.settleJournal(orderId); } catch { /* tried again next time */ }
-    }
-  }
-
-  /** True if something newer than what the record had was taken in. */
-  private take(orderId: string, messages: OrderMessage[]): boolean {
-    if (!messages.length) return false;
+  private take(orderId: string, messages: OrderMessage[]): void {
+    if (!messages.length) return;
     const r = this.own(orderId), heard = { ...r.heard }, patch: Partial<OrderRecord> = { answered: true, heard };
     const markOf = (m: OrderMessage): Mark => [m.at, m.id];
     const newest = <T extends OrderMessage['type']>(type: T, than?: Mark) => messages.filter((m): m is MessageOf<T> => m.type === type && isNewer(markOf(m), than)).at(-1);
@@ -664,10 +558,8 @@ export class Orders {
       };
     }
     // Once cancelled, always cancelled, whatever came before or after it: nobody should pay for it any more.
-    const cancelled = !r.cancelled && messages.some((m) => m.type === 'status' && m.status === 'cancelled');
-    if (cancelled) Object.assign(patch, { cancelled: 'shop', ...retired(r) });
+    if (!r.cancelled && messages.some((m) => m.type === 'status' && m.status === 'cancelled')) Object.assign(patch, { cancelled: 'shop', ...retired(r) });
     this.update(orderId, patch);
-    return !!(status || shipping || request || cancelled);
   }
 
   // --- an invoice to pay --------------------------------------------------------------------------
@@ -675,8 +567,6 @@ export class Orders {
   /** Get one if one is due. Whatever goes wrong is noted, and only tried again when the buyer or the shop asks. */
   private async offer(orderId: string): Promise<void> {
     const r = this.own(orderId), { request } = r;
-    // News waiting to be taken in may change what is owed: nothing is fetched or asked for until it has been.
-    if (this.waitingNews(orderId)) return;
     if (!wantsInvoice(r, this.now(), (this.d.lud16Payment ?? LUD16_PAYMENT) === 'straight-away')) return;
     const stop = (problem: string) => { this.update(orderId, { problem }); };
     let pay = request?.lightning ?? '';
@@ -796,6 +686,15 @@ export class Orders {
         this.update(orderId, { cancelled: 'buyer', cancelledAt: Math.floor(this.now()), cancelNotice: 'pending', problem: undefined, ...retired(r) });
       }
       return this.sendCancellation(orderId);
+    });
+  }
+
+  /** "I've received it": the buyer's word, kept on this TV, nothing sent. It closes the order. */
+  received(orderId: string): Promise<string> {
+    return this.locked(orderId, async () => {
+      if (!canReceive(this.own(orderId))) return 'Only an open order the shop has sent can be marked as received.';
+      this.update(orderId, { receivedAt: Math.floor(this.now()) });
+      return '';
     });
   }
 

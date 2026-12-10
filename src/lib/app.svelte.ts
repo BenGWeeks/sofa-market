@@ -14,7 +14,7 @@ import { Favourites, localFavouriteStore } from './market/favourites';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
 import { KIND, type Market, type MerchantProfile, type Product } from './market/model';
-import { localJournal, Orders } from './market/orders';
+import { Orders } from './market/orders';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
@@ -89,7 +89,6 @@ export class AppState {
     check: (address) => this.catalog.check(address, Date.now(), 0),
     skipStore: localSkipStore(),
     listStore: localListStore(),
-    journal: localJournal(),
     fetch: (input, init) => fetch(input, init),
     account: () => (this.signer && this.userPubkey ? { signer: this.signer, pubkey: this.userPubkey } : null),
     rates: () => ({ rates: this.rates, at: this.ratesAt }),
@@ -107,6 +106,8 @@ export class AppState {
   constructor() {
     // With ordering off there is nothing to sign, so the phone's signer isn't even contacted.
     if (!ORDERING) return;
+    // A note store from a test build that was never given out: one open order at a time made it unneeded.
+    try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
     this.followSession();
   }
 
@@ -187,6 +188,8 @@ export class AppState {
   /** The orders of whoever is signed in, and nobody else's. */
   myOrders(): OrderRecord[] { void this.historyTick; return ordersOf(this.history.records, this.userPubkey, PREVIEW_BUYER); }
   myOrder(orderId: string): OrderRecord | undefined { return this.myOrders().find((r) => r.orderId === orderId); }
+  /** The signed-in buyer's open order, or '': only one at a time. */
+  openOrder(): string { void this.historyTick; return this.userPubkey ? this.orders?.openOrder(this.userPubkey) ?? '' : ''; }
   /** The order being placed with this shop at the moment, or ''. */
   placingWith(merchant: string): string { void this.historyTick; return this.orders?.underWay(merchant, this.userPubkey || PREVIEW_BUYER) ?? ''; }
   addressesChanged(): void { this.addressTick++; }

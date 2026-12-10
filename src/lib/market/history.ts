@@ -115,6 +115,8 @@ export interface OrderRecord {
   cancelled?: 'buyer' | 'shop';
   cancelledAt?: number;
   cancelNotice?: 'pending' | 'sent';
+  /** When the buyer said "I've received it" (their word, kept on this TV only). */
+  receivedAt?: number;
 }
 
 /** A checkout under way: the order id it will have, so starting again doesn't make another order. */
@@ -211,8 +213,14 @@ export function progress(r: OrderRecord, now = Date.now() / 1000): string {
   if (step === 'cancelled' && r.cancelled === 'shop') return 'Cancelled by the shop';
   // Once it is paid, or the shop has gone on, what the shop says about it is the news.
   const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
+  if (r.receivedAt) return 'Received';
   return (step === 'paid' || step === 'moved-on') && said ? statusLabel(said) : LABELS[step];
 }
+
+/** One live order is open at a time: from placing until it is cancelled, completed, or the buyer has received it. */
+export const isOpen = (r: OrderRecord): boolean => r.mode === 'live' && !r.cancelled && r.orderStatus !== 'completed' && !r.receivedAt;
+/** "I've received it" is there once the shop has sent it. */
+export const canReceive = (r: OrderRecord): boolean => isOpen(r) && (r.shippingStatus === 'shipped' || r.shippingStatus === 'delivered');
 
 /** May an invoice be fetched now? Only if none is unresolved and the shop's latest word is agreed to. */
 export const wantsInvoice = (r: OrderRecord, now: number, unasked: boolean): boolean =>
@@ -236,7 +244,7 @@ export const ordersOf = (records: OrderRecord[], pubkey: string, preview: string
 
 const FIELDS = new Set<string>([
   'orderId', 'merchant', 'buyer', 'createdAt', 'totalSats', 'agreedSats', 'lines', 'mode', 'cartRev', 'stage', 'pays', 'outbox', 'answered', 'heard',
-  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice',
+  'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice', 'receivedAt',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
   'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice', 'correction', 'verifying',

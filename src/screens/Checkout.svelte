@@ -89,6 +89,8 @@
   }
   /** Pressed "Buy" again while this shop's order is still on its way: that one is shown, not a second form. */
   const underWay = $derived(!busy && !!app.placingWith(merchant));
+  /** One open order at a time: while there is one, this is where it is. */
+  const current = $derived(!busy && app.mode === 'live' ? app.openOrder() : '');
   onMount(load);
   // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
   const keepFresh = setInterval(() => {
@@ -297,6 +299,16 @@
       <p>This TV is still placing your last order with this shop. {app.mode === 'live' ? 'Approve it on your phone if it asks.' : ''} It opens here when that’s done.</p>
       <p class="muted">There is nothing to do again.</p>
       <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.tabTo({ name: 'orders' })}>All orders</button></div>
+    </div>
+  {:else if current}
+    <div class="panel stack" data-key="finish-first">
+      <h2>Finish your current order first</h2>
+      <p>This TV takes one order at a time. Your last one is still open: it closes when it’s completed, or cancelled, or once it has been sent and you say you’ve received it.</p>
+      <p class="muted">Nothing has been sent, and your cart is still here.</p>
+      <div class="row">
+        <button class="btn primary" data-focusable data-autofocus data-key="open-current" onclick={() => app.router.push({ name: 'order', orderId: current })}>Open that order</button>
+        <button class="btn" data-focusable data-key="back-cart" onclick={() => app.router.tabTo({ name: 'cart' })}>Back to the cart</button>
+      </div>
     </div>
   {:else if loading}<Loading />
   {:else if !cart.length}<p class="empty">Nothing in the cart for this shop.</p>

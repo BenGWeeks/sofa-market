@@ -353,6 +353,34 @@ describe('"Buy from the shop" pressed again while the order is being placed', ()
   });
 });
 
+describe('one open order at a time', () => {
+  it('Buy says to finish the open order first and opens it; once it has been received, checkout is back', async () => {
+    localStorage.setItem('sofa-market:journal', '[]');
+    await start({ name: 'product', address: BOOK }, () => app.history.add(order({ orderStatus: 'confirmed', heard: { status: [NOW - 500, 'aa'] } })));
+    expect(localStorage.getItem('sofa-market:journal')).toBeNull(); // a test build's note store, deleted on load
+    await until(() => expect(button('Buy from the shop')).toBeTruthy());
+    await press('Buy from the shop');
+    await until(() => expect(page()).toMatch(/Finish your current order first/));
+    expect(button('f-email') ?? button('place')).toBeUndefined();
+    await press('Open that order');
+    await until(() => expect(app.router.current.screen).toEqual({ name: 'order', orderId: ORDER_ID }));
+    // Not before it has been sent.
+    expect(button('received')).toBeUndefined();
+    app.history.update(ORDER_ID, { shippingStatus: 'shipped', heard: { status: [NOW - 500, 'aa'], shipping: [NOW - 400, 'bb'] } });
+    app.historyChanged();
+    await settle();
+    const sent = relays['shop-inbox.example']!.events.length;
+    await press('received');
+    await until(() => expect(app.history.get(ORDER_ID)!.receivedAt).toBeGreaterThan(0));
+    expect(relays['shop-inbox.example']!.events.length).toBe(sent); // nothing is sent
+    expect(button('received')).toBeUndefined();
+    expect(page()).toMatch(/Received/);
+    app.router.push({ name: 'checkout', merchant: MERCHANT });
+    await until(() => expect(button('f-email')).toBeTruthy());
+    expect(page()).not.toMatch(/Finish your current order first/);
+  });
+});
+
 describe('what one person started isn’t finished in front of the next', () => {
   const gone = (what: RegExp) => { expect(everything()).not.toMatch(what); expect(app.router.dialogs).toEqual([]); expect(app.cart.lines).toEqual([]); };
   const slowShop = () => { for (const m of MARKETS) relays[m]!.after = 2000; };

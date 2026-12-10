@@ -188,7 +188,6 @@ export class World {
     this.dispatcher = new Dispatcher(true, { now: () => this.now });
     this.deps = {
       dispatcher: this.dispatcher, history: this.history, mailbox: this.mailbox, relays: READ, marketRelays: [MARKET], directories: [DIRECTORY], fetch: this.fetch, skipStore: skip, listStore,
-      journal: { load: () => JSON.parse(this.disk.get('journal') ?? '[]') as unknown, save: (entries) => { if (this.storageFull) throw new Error('QuotaExceededError'); this.disk.set('journal', JSON.stringify(entries)); } },
       check: this.check,
       account: () => (this.signedIn ? { signer: this.phone, pubkey: this.phone.pubkey } : null),
       rates: () => this.rates,
