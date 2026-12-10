@@ -14,7 +14,7 @@
  */
 import { Bounded } from '../bounded';
 import { extend, listed, merged, type Catalog, type Listings } from './catalog';
-import { CATEGORIES, categoryLabel, categoryOf, homeworthy, sensitive, tagsFor, unsuitableShops, type CategoryId } from './curate';
+import { CATEGORIES, categoryLabel, categoryOf, homeworthy, tagsFor, unsuitableShops, type CategoryId } from './curate';
 import type { Place } from './place.svelte';
 import type { Product, ShippingOption } from './model';
 import { toSats, type Rates } from './price';
@@ -166,6 +166,10 @@ export class Visit {
     this.#queue.unshift(spec);
     this.#lay();
   }
+
+  /** Take such a row out of what is still to come. One on screen stays until the rows start over. */
+  withdraw(id: string): void { this.#extra = this.#extra.filter((s) => s.id !== id); this.#queue = this.#queue.filter((s) => s.id !== id); }
+  has(id: string): boolean { return this.#laid.has(id); }
 
   /** What a card stands for now: the newest version we have, else what we remembered. */
   saved(address: string): Product | undefined { return this.#saved.get(address); }
@@ -410,4 +414,3 @@ export class Visit {
 
 /** A new seed every time: the order of things is for fun, so nothing about the viewer goes into it. */
 export const newSeed = (): string => `${Date.now().toString(36)}${chance(String(Math.random())).toString(36).slice(2)}`;
-export const learnable = (p: Product): boolean => !p.test && !sensitive(p);

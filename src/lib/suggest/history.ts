@@ -1,0 +1,88 @@
+/**
+ * What was looked at on this TV, to suggest more like it. It is kept here and nowhere else: never
+ * published, never sent anywhere, and separate from orders. Nothing about adult, drug, weapon or
+ * health listings is ever written down. With "Suggestions" off, nothing is written at all.
+ */
+import { categoryLabel, categoryOf, meansSomething, sensitive } from '../market/curate';
+import type { Product } from '../market/model';
+
+export const MAX_LOOKS = 200, MAX_REFUSED = 200;
+export const KEEP_MS = 90 * 86_400_000;
+/** Going straight back out isn't interest. */
+export const MIN_LOOK_MS = 3000;
+const LONG_LOOK_MS = 12_000;
+const ADDRESS = /^30402:[0-9a-f]{64}:[^\0]{0,200}$/, ID = /^[0-9a-f]{64}$/;
+export const TEXT_MAX = 480;
+
+/** One listing looked at. `how`: 1 a look, 2 a long one, 3 its phone code was opened. */
+export interface Look { address: string; id: string; title: string; text: string; at: number; how: 1 | 2 | 3 }
+/** "Not interested". The text is kept so that others just like it stay away too. */
+export type Refused = Omit<Look, 'how'>;
+
+/** A stranger's words, cut to a fixed length: data for the model, and nothing else. */
+export function describe(p: Product): string {
+  const kind = categoryOf(p), about = (p.summary || p.description).replace(/\s+/g, ' ').trim();
+  return [p.title, kind === 'other' ? '' : categoryLabel(kind), p.tags.filter(meansSomething).slice(0, 8).join(', '), about]
+    .filter(Boolean).join('. ').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').slice(0, TEXT_MAX).trim();
+}
+export const learnable = (p: Product): boolean => !p.test && !p.contentWarning && !sensitive(p);
+
+export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void }
+export const localHistory = (key = 'sofa-market:looked-at'): HistoryStore => ({
+  load: () => { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
+  save: (v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* not remembered, still works */ } },
+  clear: () => { try { localStorage.removeItem(key); } catch { /* nothing to clear */ } },
+});
+
+const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
+function entry(v: unknown, now: number): Refused | null {
+  const e = v as Record<string, unknown> | null;
+  if (!e || typeof e !== 'object' || typeof e.address !== 'string' || !ADDRESS.test(e.address) || typeof e.id !== 'string' || !ID.test(e.id)) return null;
+  if (typeof e.at !== 'number' || !(e.at <= now + 60_000) || now - e.at > KEEP_MS) return null;
+  const title = str(e.title, 200), text = str(e.text, TEXT_MAX);
+  return title && text ? { address: e.address, id: e.id, title, text, at: e.at } : null;
+}
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v.slice(0, 500) : []);
+
+export class Looks {
+  on = true;
+  /** The latest first. */
+  looks: Look[] = [];
+  refused: Refused[] = [];
+  constructor(private readonly store: HistoryStore, now = Date.now()) {
+    const s = store.load() as { on?: unknown; looks?: unknown; refused?: unknown } | null;
+    if (!s || typeof s !== 'object') return;
+    this.on = s.on !== false;
+    for (const v of list(s.looks)) { const e = entry(v, now), how = (v as { how?: unknown } | null)?.how; if (e) this.looks.push({ ...e, how: how === 3 ? 3 : how === 2 ? 2 : 1 }); }
+    for (const v of list(s.refused)) { const e = entry(v, now); if (e) this.refused.push(e); }
+    this.#trim(now);
+  }
+  #trim(now: number): void {
+    const fresh = <T extends Refused>(l: T[], max: number) => l.filter((e) => now - e.at <= KEEP_MS).sort((a, b) => b.at - a.at).slice(0, max);
+    this.looks = fresh(this.looks, MAX_LOOKS);
+    this.refused = fresh(this.refused, MAX_REFUSED);
+  }
+  #save(now: number): void { this.#trim(now); this.store.save({ on: this.on, looks: this.looks, refused: this.refused }); }
+
+  #note(p: Product, how: Look['how'], now: number): void {
+    if (!this.on || !learnable(p)) return;
+    const had = this.looks.find((l) => l.address === p.address);
+    this.looks = [{ address: p.address, id: p.id, title: p.title.slice(0, 200), text: describe(p), at: now, how: had && had.how > how ? had.how : how }, ...this.looks.filter((l) => l !== had)];
+    this.#save(now);
+  }
+  /** Its page was open for this long. */
+  looked(p: Product, ms: number, now = Date.now()): void { if (ms >= MIN_LOOK_MS) this.#note(p, ms >= LONG_LOOK_MS ? 2 : 1, now); }
+  /** They opened its phone code. */
+  wanted(p: Product, now = Date.now()): void { this.#note(p, 3, now); }
+
+  refuse(p: Product, now = Date.now()): void {
+    if (!this.on || !learnable(p)) return;
+    this.refused = [{ address: p.address, id: p.id, title: p.title.slice(0, 200), text: describe(p), at: now }, ...this.refused.filter((r) => r.address !== p.address)];
+    this.#save(now);
+  }
+  unrefuse(address: string, now = Date.now()): void { this.refused = this.refused.filter((r) => r.address !== address); this.#save(now); }
+
+  set(on: boolean, now = Date.now()): void { this.on = on; this.#save(now); }
+  /** Everything that was remembered is gone; only whether suggestions are on is kept. */
+  clear(now = Date.now()): void { this.looks = []; this.refused = []; this.store.clear(); if (!this.on) this.#save(now); }
+}

@@ -19,8 +19,18 @@
   </div>
   {#if row.cards.length}
     <div class="strip" data-strip={row.id}>
-      {#each row.cards as p (p.address)}<ProductCard product={p} name="{row.id}-" shops={!row.shop} />{/each}
-      {#if row.done}
+      {#each row.cards as p (p.address)}
+        {#if row.id === 'suggested'}
+          {@const no = app.isRefused(p)}
+          <div class="cell" class:no>
+            <ProductCard product={p} name="{row.id}-" />
+            <!-- Its room is always kept, so nothing moves; it shows for the one in focus. -->
+            <p class="why small">{no ? 'Thanks. You won’t see this suggested again.' : app.because.get(p.address) ?? ''}</p>
+            <button class="btn" data-focusable data-key="no-{p.address}" aria-label={no ? `Undo: ${p.title}` : `Not interested in ${p.title}`} onclick={() => app.toggleRefused(p)}>{no ? 'Undo' : 'Not interested'}</button>
+          </div>
+        {:else}<ProductCard product={p} name="{row.id}-" shops={!row.shop} />{/if}
+      {/each}
+      {#if row.done && row.id !== 'suggested'}
         <button class="all" data-focusable data-key="all-{row.id}" onclick={seeAll}><span>See all</span><span class="small muted">{row.shop ? 'Visit the shop' : row.label}</span></button>
       {/if}
     </div>
@@ -46,6 +56,11 @@
   .head h2 { font-size: 1.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Five cards and a glimpse of the sixth. The padding leaves room for the focus ring, which a strip would clip. */
   .strip { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 5 * 1.8rem) / 5.3); gap: 1.8rem; overflow-x: auto; scrollbar-width: none; padding: 1rem; margin: -1rem; }
+  .cell { display: grid; align-content: start; gap: 0.8rem; min-width: 0; }
+  .cell .btn { min-height: 3.2rem; padding: 0.3rem 1rem; font-size: 1.3rem; width: 100%; }
+  .why { height: calc(1.3em * 3); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; visibility: hidden; }
+  .cell:focus-within .why { visibility: visible; }
+  .cell.no :global(.card) { opacity: 0.4; }
   .still { overflow: hidden; }
   .all { display: grid; place-content: center; justify-items: center; gap: 0.5rem; padding: 1rem; border-radius: calc(var(--radius) * 1.3); background: var(--surface); font-weight: 700; font-size: 1.7rem; text-align: center; }
   .ghost { border-radius: calc(var(--radius) * 1.3); background: var(--surface); overflow: hidden; }

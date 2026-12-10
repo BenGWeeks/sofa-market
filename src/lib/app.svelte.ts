@@ -18,6 +18,8 @@ import { KIND, type Market, type MerchantProfile, type Product } from './market/
 import { localPlaceStore, type Filters } from './market/filters';
 import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
+import { localHistory, Looks } from './suggest/history';
+import { canSuggest, Suggester } from './suggest/suggestions';
 import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
@@ -170,15 +172,53 @@ export class AppState {
     this.#visit?.end();
     return (this.#visit = new Visit({
       catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
-      favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => [],
+      favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
       ...(this.config.curatorPubkey ? { featured: () => this.catalog.featured() } : {}),
     }, newSeed(), now));
   }
   /** On Home: the half hour only counts from leaving it. */
   enterHome(): Visit { const v = this.visit(); v.leftAt = 0; return v; }
   leaveHome(): void { if (this.#visit) this.#visit.leftAt = Date.now(); }
-  setFilters(change: Partial<Filters>): void { this.place.set(change); this.#visit?.refilter(); }
-  setCountry(code: string): void { this.place.move(code); this.#visit?.refilter(); }
+  setFilters(change: Partial<Filters>): void { this.place.set(change); this.#startOver(); }
+  setCountry(code: string): void { this.place.move(code); this.#startOver(); }
+  #startOver(): void { this.#visit?.withdraw('suggested'); this.#visit?.refilter(); }
+
+  // --- suggestions ----------------------------------------------------------------------------
+  /** What was looked at, on this TV only. */
+  looks = new Looks(localHistory());
+  /** Bumped when that, or the setting, changes. */
+  looksTick = $state(0);
+  get remembering(): boolean { void this.looksTick; return this.looks.on; }
+  /** The server has a model to compare things with. */
+  canSuggest = $state(false);
+  #suggester = new Suggester((input, init) => fetch(input, init));
+  #suggesting = 0;
+  /** Why each suggested card is there. */
+  because = $state.raw<ReadonlyMap<string, string>>(new Map());
+
+  /** Work out the row for this visit, if it has none yet. Home is usable all along. */
+  async suggest(visit: Visit): Promise<void> {
+    const run = ++this.#suggesting;
+    if (!this.looks.on || visit.has('suggested')) return;
+    this.canSuggest = await canSuggest((input, init) => fetch(input, init));
+    const wanted = () => run === this.#suggesting && visit === this.#visit && this.looks.on;
+    if (!this.canSuggest || !wanted()) return;
+    const picks = await this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { wanted });
+    if (!picks.length || !wanted()) return;
+    this.because = new Map(picks.map((p) => [p.product.address, p.because]));
+    visit.offer({ id: 'suggested', label: 'Suggested for you', products: picks.map((p) => p.product) });
+  }
+  looked(p: Product, ms: number): void { this.looks.looked(p, ms); this.looksTick++; }
+  isRefused(p: Product): boolean { void this.looksTick; return this.looks.refused.some((r) => r.address === p.address); }
+  toggleRefused(p: Product): void { if (this.isRefused(p)) this.looks.unrefuse(p.address); else this.looks.refuse(p); this.looksTick++; }
+  setSuggestions(on: boolean): void { this.looks.set(on); this.looksTick++; this.#forgetSuggested(); }
+  clearLooks(): void { this.looks.clear(); this.looksTick++; this.#forgetSuggested(); this.toast('Viewing history cleared.'); }
+  /** Rows made from what was looked at go at once, not at the next visit. */
+  #forgetSuggested(): void {
+    this.#suggesting++;
+    this.because = new Map();
+    this.#startOver();
+  }
   /** With a filter on, also what the shops that fit it sell: the newest listings alone hold few. */
   fitting(list: Promise<Listings>, is: (p: Product) => boolean): Promise<Listings> {
     if (!this.place.on) return list;
@@ -279,6 +319,8 @@ export class AppState {
     // They went elsewhere while it was being checked.
     if (this.router.current !== here || this.router.dialogs.length) return;
     if (!now) { this.toast('The shop has taken this listing down.', 'error'); return; }
+    this.looks.wanted(now);
+    this.looksTick++;
     this.router.openDialog({ kind: 'phone', product: now.title, address: now.address, pubkey: now.pubkey, unchecked, ...this.phoneLink(now) });
   }
 

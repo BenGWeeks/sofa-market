@@ -16,6 +16,8 @@
     near.observe(end);
     return () => near.disconnect();
   });
+  // Once what's for sale is in, so it never slows the rest down.
+  $effect(() => { if (visit.ended && !visit.down) void app.suggest(visit); });
   onMount(() => () => app.leaveHome());
 </script>
 

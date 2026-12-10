@@ -77,6 +77,10 @@
     try { await app.openOnPhone(product); } finally { checking = false; }
   }
   onMount(load);
+  // How long it was looked at, for suggestions (only on this TV, and only if they are on).
+  let since = 0;
+  $effect(() => { if (product && !unsure) since ||= Date.now(); });
+  onMount(() => () => { if (since && product) app.looked(product, Date.now() - since); });
   /** "Small", "Blue, Large": what makes an option different, from its specs or the end of its title. */
   const optionNames = $derived([...new Set(options.filter(inStock).map((o) => o.specs.filter(([k]) => !/^sku$/i.test(k)).map(([, v]) => v).join(', ') || o.title.replace(product?.title ?? '', '').replace(/^[\s\-–—:·]+/, '') || o.title))]);
 

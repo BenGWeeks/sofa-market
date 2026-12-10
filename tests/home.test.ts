@@ -255,3 +255,81 @@ it('a card’s price fits its one line, so nothing moves when exchange rates arr
   expect(card(420_000_000)).toEqual({ amount: '4.2 BTC', per: '' });
   expect(card(21_000, 'SATS', 'hour')).toEqual({ amount: '21,000 sats', per: ' / hour' });
 });
+
+describe('suggestions', () => {
+  const events = [...set('clothing', 20), ...set('food', 20), ...set('art', 20), ...set('electronics', 20), ...set('books', 20)];
+  const KINDS = ['clothing', 'food', 'art', 'electronics', 'books'];
+  let asked = 0;
+  /** Our own little server, with a made-up model: alike means the same kind. */
+  const server = (can = true) => vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/capabilities') return new Response(JSON.stringify({ dictation: false, suggestions: can }));
+    if (url !== '/api/vectors') throw new Error('offline');
+    asked++;
+    const { items } = JSON.parse(String(init!.body)) as { items: { id: string; text: string }[] };
+    return new Response(JSON.stringify({ vectors: items.map((i) => { const v = new Int8Array(384); v[KINDS.findIndex((k) => i.text.startsWith(k))] = 100; v[10 + (parseInt(i.id.slice(0, 4), 16) % 370)] = 45; return Buffer.from(v.buffer).toString('base64'); }) }));
+  });
+  const look = async (title: string, shop: number, ms: number) => { app.router.push({ name: 'product', address: `30402:${pk(shop)}:${title}` }); await pass(1500); await pass(ms); await goBack(); };
+  const suggested = () => { for (let i = 0; i < 6; i++) app.visit().more(); return row('Suggested for you'); };
+  beforeEach(() => { asked = 0; });
+
+  it('appear once three things were looked at, with a reason, and can be refused and undone', async () => {
+    server();
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    await look('food 1', 1, 5000); await look('food 2', 2, 5000);
+    await pass(3000); expect(suggested()).toBeUndefined();
+    expect(asked).toBe(0);
+    await look('food 3', 3, 200); // in and out again: not a sign
+    await pass(3000); expect(suggested()).toBeUndefined();
+    await look('art 4', 4, 5000);
+    await pass(3000); suggested(); await pass(3000);
+    const cells = [...suggested()!.el.querySelectorAll<HTMLElement>('.cell')];
+    expect(cells.length).toBeGreaterThanOrEqual(5);
+    expect(cells[0]!.querySelector('.why')!.textContent).toMatch(/^Because you looked at “(food|art) \d”$/);
+    const titles = suggested()!.cards;
+    expect(titles).not.toContain('food 1');
+
+    const no = cells[0]!.querySelector<HTMLElement>('.btn')!;
+    expect(no.textContent).toBe('Not interested');
+    no.focus(); no.click(); flush();
+    expect(no.textContent).toBe('Undo');
+    expect(document.activeElement).toBe(no);
+    expect(suggested()!.cards).toEqual(titles); // nothing moves
+    expect(app.looks.refused).toHaveLength(1);
+    no.click(); flush();
+    expect(app.looks.refused).toHaveLength(0);
+  });
+
+  it('never appear without a model, and Home is the same as ever', async () => {
+    server(false);
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    for (const i of [1, 2, 3, 4]) await look(`food ${i}`, i, 5000);
+    await pass(3000); suggested(); await pass(5000);
+    expect(suggested()).toBeUndefined();
+    expect(asked).toBe(0);
+    expect(rows().length).toBeGreaterThan(4);
+  });
+
+  it('can be switched off and cleared in Settings, at once', async () => {
+    server();
+    await start({ [PLEB]: { after: 10, events } });
+    await pass(9000);
+    for (const i of [1, 2, 3]) await look(`food ${i}`, i, 5000);
+    expect(app.looks.looks).toHaveLength(3);
+    await pass(3000); suggested(); await pass(5000); expect(suggested()).toBeDefined();
+    app.router.tabTo({ name: 'settings' }); await pass(300);
+    click('suggestions'); await look('food 4', 4, 5000);
+    expect(app.looks.looks).toHaveLength(3); // nothing new is written
+    click('clear-looks'); await pass(300);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[data-autofocus]')!.textContent).toBe('Cancel');
+    [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Clear it')!.click();
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+    await pass(300);
+    expect(app.looks.looks).toHaveLength(0);
+    expect(localStorage.getItem('sofa-market:looked-at')).not.toMatch(/food/);
+    app.router.tabTo({ name: 'home' }); await pass(9000);
+    expect(suggested()).toBeUndefined();
+  });
+});

@@ -3,6 +3,8 @@
   import { app, shortKey } from '../lib/app.svelte';
   import type { SavedAddress } from '../lib/market/addresses';
   import type { Delivery } from '../lib/market/order';
+  import { onMount } from 'svelte';
+  import { canSuggest } from '../lib/suggest/suggestions';
   import { countryName, shortCountry } from '../lib/market/places';
   import { ORDERING } from '../lib/ordering';
   import logoUrl from '../../assets/brand/logo.svg';
@@ -57,6 +59,12 @@
   function toggleFiat() {
     app.fiat = app.fiat ? '' : app.config.fiatCurrency || 'GBP';
   }
+  onMount(() => void canSuggest((input, init) => fetch(input, init)).then((yes) => { app.canSuggest = yes; }));
+  const clearLooks = () => app.router.openDialog({
+    kind: 'confirm', title: 'Clear viewing history?', danger: true, confirmLabel: 'Clear it',
+    body: 'This TV forgets everything you looked at, and everything you said you weren’t interested in. Your saved shops stay.',
+    onConfirm: () => app.clearLooks(),
+  });
 </script>
 
 <section class="screen">
@@ -113,6 +121,16 @@
     <h2>Delivery</h2>
     <p>You are in <strong>{countryName(app.place.country)}</strong>. <span class="muted">“Delivers to {shortCountry(app.place.country)}” and delivery prices go by this.</span></p>
     <div class="row"><button class="btn" data-focusable data-key="country" onclick={() => app.router.openDialog({ kind: 'country' })}>Change country</button></div>
+  </div>
+
+  <div class="panel stack">
+    <h2>Suggestions</h2>
+    <p>This TV can remember what you look at, to suggest more like it on Home. <span class="muted">That stays on this TV, for 90 days at most. It is never published or sent anywhere, and health, adult, drug and weapon listings are never remembered.</span></p>
+    {#if app.remembering && !app.canSuggest}<p class="small muted">“Suggested for you” also needs its model on this TV (<code>npm run model</code>). Until then, only “Recently viewed” uses this.</p>{/if}
+    <div class="row">
+      <button class="btn" data-focusable data-key="suggestions" aria-pressed={app.remembering} onclick={() => app.setSuggestions(!app.looks.on)}>Suggestions: {app.remembering ? 'on' : 'off'}</button>
+      <button class="btn" data-focusable data-key="clear-looks" onclick={clearLooks}>Clear viewing history</button>
+    </div>
   </div>
 
   <div class="panel about">
