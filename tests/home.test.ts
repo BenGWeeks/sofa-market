@@ -448,30 +448,37 @@ describe('suggestions', () => {
     const from = (kind: string) => deep.filter((e) => e.tags[0]![1]!.startsWith(kind)).slice(3, 8);
 
     async function visit(looks: object[], shelf: string, scrolls: number) {
-      const asked: string[] = [], relay = (events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { asked.push(JSON.stringify(f)); return 10; }) as never, events });
+      // What each relay is asked, in the order it is asked.
+      const by: Record<string, string[]> = {}, relay = (name: string, events: FakeRelay['events']): FakeRelay => ({ after: ((f: object) => { (by[name] ??= []).push(JSON.stringify(f)); return 10; }) as never, events });
       vi.setSystemTime(NOW * 1000 + 2_000_000);
       vi.spyOn(Math, 'random').mockReturnValue(0.4);
       localStorage.clear();
       localStorage.setItem('sofa-market:last-visit', shelf);
       if (looks.length) localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks, refused: [] }));
       server();
-      await start({ [PLEB]: relay(events), [CONDUIT]: relay([]), [GENERAL]: relay([...events.slice(0, 572), ...who]), 'nos.lol': relay([]), 'relay.damus.io': relay([]), 'relay.primal.net': relay([]) });
+      await start({ [PLEB]: relay(PLEB, events), [CONDUIT]: relay(CONDUIT, []), [GENERAL]: relay(GENERAL, [...events.slice(0, 572), ...who]), 'nos.lol': relay('nos.lol', []), 'relay.damus.io': relay('damus', []), 'relay.primal.net': relay('primal', []) });
       await pass(2000);
       const scroll = async () => { for (let i = 0; i < 8; i++) { if (i < scrolls) app.visit().more(); await pass(300); } };
       await scroll(); await pass(30_000); await scroll();
       const pictures = [...new Set([...document.querySelectorAll('.content img')].map((i) => i.getAttribute('src')!))].sort();
       const personal = document.querySelectorAll('.shelf[aria-label="Recently viewed"] img, .shelf[aria-label="Suggested for you"] img').length;
-      return { asked, pictures, personal, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
+      const seen = { pictures, personal, shelf: localStorage.getItem('sofa-market:last-visit')!, rows: rows().map(({ label, cards }) => ({ label, cards })) };
+      // Then "Delivers to UK" on, which asks for the shops that deliver here, and off again.
+      click('filter-to'); await pass(9000); click('filter-to'); await pass(3000);
+      return { ...seen, by, asked: Object.values(by).flat() };
     }
 
     it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
       const { shelf } = await visit([], '', 0);
       expect((JSON.parse(shelf) as { products: unknown[] }).products.length).toBeGreaterThan(80);
       const recent = fresh.slice(0, 4), none = await visit([], shelf, 8), a = await visit(looked([...recent, ...from('food')]), shelf, 8), b = await visit(looked([...from('art'), ...gone]), shelf, 2), c = await visit(looked(gone), shelf, 8);
-      expect(a.rows.find((r) => r.label === 'Recently viewed')?.cards).toEqual([...recent, ...from('food')].map((e) => e.tags[0]![1]).slice(0, 12));
+      // Latest first, but one that arrives late goes at the end rather than move the others: the same ones, then.
+      expect(a.rows.find((r) => r.label === 'Recently viewed')?.cards.sort()).toEqual([...recent, ...from('food')].map((e) => e.tags[0]![1]!).slice(0, 12).sort());
       expect(a.rows.map((r) => r.label)).toContain('Suggested for you');
       expect(a.asked.length).toBeGreaterThan(40);
-      for (const [name, is] of Object.entries({ a, b, c })) expect({ name, extra: is.asked.filter((f) => !none.asked.includes(f)).map((f) => f.slice(0, 200)), same: is.asked.join() === none.asked.join() }).toEqual({ name, extra: [], same: true });
+      // Every relay is asked exactly the same things, as many times, in the same order, filter and all.
+      expect(none.asked.some((f) => /"authors":\[(?:"[0-9a-f]{64}",?){12}\]/.test(f))).toBe(true);
+      for (const [name, is] of Object.entries({ a, b, c })) for (const r of Object.keys(none.by)) expect({ name, r, extra: is.by[r]!.filter((f) => !none.by[r]!.includes(f)).map((f) => f.slice(0, 300)), same: is.by[r]!.join('\n') === none.by[r]!.join('\n') }).toEqual({ name, r, extra: [], same: true });
       // The same pictures, from the same servers, whatever was looked at: the rows about the viewer have none.
       expect(a.pictures.length).toBeGreaterThan(40);
       expect([a.personal, b.personal]).toEqual([0, 0]);

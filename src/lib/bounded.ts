@@ -9,6 +9,8 @@ export class Bounded<K, V> {
     if (value !== undefined) { this.#map.delete(key); this.#map.set(key, value); }
     return value;
   }
+  /** Without counting as a use: what is looked at doesn't change what is kept, or the order of `entries`. */
+  peek(key: K): V | undefined { return this.#map.get(key); }
   set(key: K, value: V): void {
     this.#map.delete(key);
     this.#map.set(key, value);

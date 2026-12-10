@@ -210,20 +210,32 @@ describe('who delivers here', () => {
     expect([fits(r('yes', 'no'), f(true, false)), fits(r('yes', 'no'), f(true, true)), fits(r('yes', 'yes'), f(true, true)), fits(r('digital', 'unknown'), f(true, true)), fits(r('no', 'yes'), f(false, true))]).toEqual(['yes', 'no', 'yes', 'unsaid', 'yes']);
   });
 
-  it('keeps a shop’s place from its own words when another shop’s option changes; forgets only what rested on a changed option', () => {
+  it('keeps a shop’s place when another shop’s option changes; judges again only the listings with the changed option', () => {
     const d = new Delivery('GB'), vase = item(1, 7, { where: 'Bristol' }), mug = item(2, 7), other = option({ coord: `30406:${shop(9)}:us`, pubkey: shop(9), countries: ['US'] });
     expect(d.of(vase).from).toBe('yes');
     expect(d.of(mug).from).toBe('yes'); // the same shop
     d.learn([other]);
     d.learn([{ ...other, title: 'Changed' }]);
     expect(d.pick([mug], { to: false, from: true, unsaid: false }).shown).toEqual([mug]);
-    // A place that came only from an option goes when that option changes, until a listing says it again.
+    // When that shop's own option changes, its listing is judged again, and its place with it.
     const sent = option({ coord: `30406:${shop(8)}:s`, pubkey: shop(8), from: 'GB', countries: ['GBR'] }), cup = item(3, 8, uses(sent)), bowl = item(4, 8);
     d.learn([sent]);
     expect([d.of(cup).from, d.of(bowl).from]).toEqual(['yes', 'yes']);
     d.learn([{ ...sent, from: 'FR' }]);
-    expect(d.of(bowl).from).toBe('unknown');
+    expect(d.of(bowl).from).toBe('no');
     expect(d.of(vase).from).toBe('yes');
+  });
+
+  it('judges a listing’s place again when its option changes, even one that agreed with its words', () => {
+    const d = new Delivery('GB'), sent = option({ coord: `30406:${shop(6)}:s`, pubkey: shop(6), from: 'GB' });
+    const vase = item(1, 6, { ...uses(sent), where: 'Bristol' }), mug = item(2, 6), only = { to: false, from: true, unsaid: false };
+    d.learn([sent]);
+    expect(d.of(vase).from).toBe('yes');
+    expect(d.pick([mug], only).shown).toEqual([mug]);
+    // The shop now sends it from France: the vase isn't looked at again, but the mug knows.
+    d.learn([{ ...sent, from: 'FR' }]);
+    expect(d.pick([mug], only).shown).toEqual([]);
+    expect(d.of(mug).from).toBe('no');
   });
 
   it('leaves out, counts, and on request includes and labels those that don’t say', () => {

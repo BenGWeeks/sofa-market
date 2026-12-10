@@ -50,10 +50,13 @@ export function label(r: Reach, f: Filters, country: string): string {
  * What is known about each shop's delivery. One shop saying "Bristol" on one listing is in Bristol
  * for all of them, unless another says it is somewhere else.
  */
+type From = Reach['from'];
+interface Said { from: From; listing: Product; rests: readonly string[] }
+
 export class Delivery {
   #options = new Bounded<string, ShippingOption>(3000);
-  /** Each shop's place, as each of its listings says it, and the options that rested on, if any. */
-  #shops = new Bounded<string, Map<string, { yes: boolean; rests: readonly string[] }>>(3000);
+  /** Each shop's place, as each of its listings says it, and the options that listing has. */
+  #shops = new Bounded<string, Map<string, Said>>(3000);
   #known = new WeakMap<Product, Reach>();
   #old = new Set<string>();
   constructor(public country: string) {}
@@ -62,7 +65,7 @@ export class Delivery {
     const changed: string[] = [];
     for (const o of options) {
       if (old && this.fresh(o.coord)) continue;
-      const had = this.#options.get(o.coord), was = this.#old.has(o.coord);
+      const had = this.#options.peek(o.coord), was = this.#old.has(o.coord);
       this.#options.set(o.coord, o);
       if (old) this.#old.add(o.coord); else this.#old.delete(o.coord);
       if (!had || was !== old || JSON.stringify(had) !== JSON.stringify(o)) changed.push(o.coord);
@@ -75,7 +78,7 @@ export class Delivery {
     this.#known = new WeakMap();
   }
   options(products: readonly Product[]): ShippingOption[] {
-    return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.get(c)).filter((o): o is ShippingOption => !!o);
+    return [...new Set(products.flatMap((p) => p.shipping.map((s) => s.coord)))].map((c) => this.#options.peek(c)).filter((o): o is ShippingOption => !!o);
   }
   /** A complete answer had none of these: what was remembered of them goes. True if anything did. */
   drop(coords: readonly string[]): boolean {
@@ -88,12 +91,18 @@ export class Delivery {
   #forget(coords: readonly string[]): void {
     this.#known = new WeakMap();
     const changed = new Set(coords);
-    for (const [, said] of this.#shops.entries()) for (const [address, s] of said) if (s.rests.some((c) => changed.has(c))) said.delete(address);
+    // Each listing that has one of them is judged again, whether or not it was on screen.
+    const again = this.#shops.entries().flatMap(([, said]) => [...said.values()].filter((s) => s.rests.some((c) => changed.has(c))).map((s) => s.listing));
+    for (const p of again) this.#judge(p);
   }
   /** Only an option a relay has sent this time is evidence; one remembered from another day isn't, yet. */
-  #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.get(coord); }
+  #now(coord: string): ShippingOption | undefined { return this.#old.has(coord) ? undefined : this.#options.peek(coord); }
   fresh(coord: string): boolean { return this.#options.has(coord) && !this.#old.has(coord); }
-  /** Shops with an option that covers the country: whose listings are worth asking for. */
+  /**
+   * Shops with an option that covers the country: whose listings are worth asking for. In the order
+   * of their keys, so that what was looked at, which may have been read from here, never changes
+   * the request or who is in it.
+   */
   shopsReaching(): string[] {
     const out = new Set<string>();
     for (const [, o] of this.#options.entries()) {
@@ -101,30 +110,24 @@ export class Delivery {
       const r = reach({ format: 'physical', formatStated: true, shipping: [] }, [o], this.country);
       if (r.to === 'yes' || r.from === 'yes') out.add(o.pubkey);
     }
-    return [...out];
+    return [...out].sort();
   }
-  #own(p: Product): Reach {
-    let r = this.#known.get(p);
-    if (!r) {
-      const options = p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o);
-      r = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, options, this.country);
-      this.#known.set(p, r);
-      const said = this.#shops.get(p.pubkey) ?? new Map<string, { yes: boolean; rests: readonly string[] }>();
-      said.delete(p.address);
-      if (r.from !== 'unknown') {
-        // Did its options settle it, or its own words?
-        const rests = options.length && reach(p, [], this.country).from !== r.from ? options.map((o) => o.coord) : [];
-        said.set(p.address, { yes: r.from === 'yes', rests });
-        if (said.size > 50) said.delete(said.keys().next().value!);
-      }
-      if (said.size) this.#shops.set(p.pubkey, said);
-    }
+  #own(p: Product): Reach { return this.#known.get(p) ?? this.#judge(p); }
+  #judge(p: Product): Reach {
+    const options = p.shipping.map((s) => this.#now(s.coord)).filter((o): o is ShippingOption => !!o);
+    const r: Reach = p.shelved ? { to: 'unknown', from: 'unknown', by: [], collect: [] } : reach(p, options, this.country);
+    this.#known.set(p, r);
+    const said = this.#shops.peek(p.pubkey) ?? new Map<string, Said>();
+    said.delete(p.address);
+    if (r.from !== 'unknown' || options.length) said.set(p.address, { from: r.from, listing: p, rests: p.shipping.map((s) => s.coord) });
+    if (said.size > 50) said.delete(said.keys().next().value!);
+    if (said.size) this.#shops.set(p.pubkey, said);
     return r;
   }
   of(p: Product): Reach {
     const r = this.#own(p);
     if (r.from !== 'unknown' || p.shelved) return r;
-    const said = [...(this.#shops.get(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.yes), no = said.some((s) => !s.yes);
+    const said = [...(this.#shops.peek(p.pubkey)?.values() ?? [])], yes = said.some((s) => s.from === 'yes'), no = said.some((s) => s.from === 'no');
     return yes !== no ? { ...r, from: yes ? 'yes' : 'no' } : r;
   }
 
