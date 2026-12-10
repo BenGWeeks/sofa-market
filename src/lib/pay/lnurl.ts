@@ -9,10 +9,19 @@
  * this shop. Never the order id, the items or who the buyer is: no LNURL `comment` is sent.
  *
  * Every answer is checked. Many providers put the callback on another domain (blink.sv,
- * walletofsatoshi.com), so that is allowed, as long as it is https on a public host.
+ * walletofsatoshi.com), so that is allowed, as long as it is https on a public host. Redirects
+ * are refused before they are followed, and an answer has a time limit and a size limit.
+ *
+ * A limit: a browser can't see which address a name leads to. A provider could point its own name
+ * at something in the home. https makes that harmless: that device would need a certificate for the
+ * provider's name, so the browser hangs up before it sends the request. That is why these requests
+ * aren't passed through this app's own server, which would be one more thing to attack.
+ *
+ * What can't be proved from here: that the provider passes the money on to the shop. The shop chose
+ * the address; the screen says who is being paid.
  */
 import { bech32 } from '@scure/base';
-import { isPublicHost } from '../market/parse';
+import { clean, isPublicHost } from '../market/parse';
 import { checkInvoice, sha256Hex, tidyInvoice } from './bolt11';
 
 export class LnurlError extends Error {}
@@ -24,10 +33,15 @@ export interface PayParams {
   maxSendable: number;
   /** The raw string, exactly as sent: invoices commit to its hash. */
   metadata: string;
+  /** What the provider says the payment is for (its one `text/plain` entry). */
+  description: string;
 }
 
 export interface Invoice {
   pr: string;
+  /** The host asked for it, and what that host says the payment is for. */
+  host: string;
+  description: string;
   paymentHash: string;
   /** Unix seconds. */
   expiresAt: number;
@@ -38,6 +52,7 @@ export interface FetchDeps {
   fetch: typeof fetch;
   /** Unix seconds. */
   now?: () => number;
+  timeLimitMs?: number;
 }
 
 /** An https URL on a public host (no IP addresses, localhost or home-network names), or ''. */
@@ -65,25 +80,56 @@ export function lnurlEndpoint(address: string): string {
   return `https://${m[2]}/.well-known/lnurlp/${m[1]}`;
 }
 
-const reasonOf = (j: Record<string, unknown> | null, otherwise: string): string => (typeof j?.reason === 'string' ? j.reason.slice(0, 200) : otherwise);
+/** LUD-06: an array of arrays, with exactly one `text/plain` entry. Throws for anything else. */
+export function readMetadata(metadata: unknown): string {
+  let list: unknown = null;
+  try { if (typeof metadata === 'string') list = JSON.parse(metadata); } catch { /* refused below */ }
+  const plain = Array.isArray(list) && list.every((e) => Array.isArray(e) && typeof e[0] === 'string') ? (list as unknown[][]).filter((e) => e[0] === 'text/plain') : [];
+  if (plain.length !== 1 || typeof plain[0]![1] !== 'string') throw new LnurlError('The payment provider’s answer is incomplete.');
+  return clean(plain[0]![1], 120);
+}
+
+const NOT_OURS = 'The payment provider’s address isn’t one this TV will open.';
 
 export function parsePayParams(json: unknown): PayParams {
   const j = json as Record<string, unknown> | null;
-  if (!j || j.tag !== 'payRequest') throw new LnurlError(reasonOf(j, 'Not an LNURL-pay endpoint'));
+  if (!j || j.tag !== 'payRequest') throw new LnurlError('The payment provider doesn’t know this address.');
   const callback = publicHttps(j.callback);
-  if (!callback) throw new LnurlError('The payment provider’s address isn’t one this TV will open.');
+  if (!callback) throw new LnurlError(NOT_OURS);
   const minSendable = Number(j.minSendable), maxSendable = Number(j.maxSendable);
   if (!Number.isFinite(minSendable) || !Number.isFinite(maxSendable) || minSendable <= 0 || maxSendable < minSendable) throw new LnurlError('Bad amount limits');
-  if (typeof j.metadata !== 'string') throw new LnurlError('The payment provider’s answer is incomplete.');
-  return { callback, minSendable, maxSendable, metadata: j.metadata };
+  return { callback, minSendable, maxSendable, description: readMetadata(j.metadata), metadata: j.metadata as string };
 }
 
+/** Long enough for a slow provider, short enough not to hold up everything else about the order. */
+export const TIME_LIMIT_MS = 15_000;
+/** Room for metadata with a picture in it (LUD-06 allows 136 kB of base64), and no more. */
+export const SIZE_LIMIT = 256 * 1024;
+
 async function getJson(deps: FetchDeps, url: string): Promise<unknown> {
-  const res = await deps.fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
-  // A redirect can lead anywhere; where we ended up has to pass the same test.
-  if (res.url && !publicHttps(res.url)) throw new LnurlError('The payment provider’s address isn’t one this TV will open.');
-  if (!res.ok) throw new LnurlError(`HTTP ${res.status}`);
-  return res.json();
+  const signal = AbortSignal.timeout(deps.timeLimitMs ?? TIME_LIMIT_MS);
+  try {
+    const res = await deps.fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error', signal });
+    if (!res.ok || !res.body) throw new LnurlError(`The payment provider answered with an error (${res.status}).`);
+    const reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > SIZE_LIMIT) { void reader.cancel(); throw new LnurlError('The payment provider’s answer is too long.'); }
+      parts.push(value);
+    }
+    const all = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.byteLength; }
+    return JSON.parse(new TextDecoder().decode(all)) as unknown;
+  } catch (e) {
+    if (e instanceof LnurlError) throw e;
+    if (signal.aborted) throw new LnurlError('The payment provider didn’t answer in time.');
+    throw new LnurlError(e instanceof SyntaxError ? 'The payment provider’s answer makes no sense.' : 'Couldn’t reach the payment provider.');
+  }
 }
 
 /** Step 1: does the address work, and does it take this amount? Creates no invoice. */
@@ -100,12 +146,12 @@ export async function requestInvoice(address: string, sats: number, deps: FetchD
   const url = new URL(params.callback);
   url.searchParams.set('amount', String(sats * 1000));
   const j = (await getJson(deps, url.href)) as Record<string, unknown> | null;
-  if (!j || typeof j.pr !== 'string') throw new LnurlError(reasonOf(j, 'No invoice returned'));
+  if (!j || typeof j.pr !== 'string') throw new LnurlError('The payment provider didn’t give an invoice.');
   const pr = tidyInvoice(j.pr);
   const now = deps.now?.() ?? Date.now() / 1000;
   const { paymentHash, expiresAt } = checkInvoice(pr, { sats, now, metadataHash: await sha256Hex(params.metadata) });
   const verify = publicHttps(j.verify);
-  return { pr, paymentHash, expiresAt, ...(verify ? { verify } : {}) };
+  return { pr, paymentHash, expiresAt, host: new URL(lnurlEndpoint(address)).host, description: params.description, ...(verify ? { verify } : {}) };
 }
 
 /** LUD-21: has it been paid? `preimage` is as the provider gave it: still to be checked. */

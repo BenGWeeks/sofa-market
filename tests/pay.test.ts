@@ -2,8 +2,9 @@
 import { describe, expect, it } from 'vitest';
 import { bech32 } from '@scure/base';
 import { checkInvoice, decodeInvoice, InvoiceError, looksLikeInvoice, preimageMatches, tidyInvoice } from '../src/lib/pay/bolt11';
-import { checkSettled, lnurlEndpoint, LnurlError, parsePayParams, payParams, requestInvoice } from '../src/lib/pay/lnurl';
-import { makeInvoice, sha256 } from './helpers/invoice';
+import { checkSettled, lnurlEndpoint, LnurlError, parsePayParams, payParams, readMetadata, requestInvoice, SIZE_LIMIT } from '../src/lib/pay/lnurl';
+import { makeInvoice, NODE_KEY, nodeId, sha256 } from './helpers/invoice';
+import { LocalNet } from './helpers/servers';
 
 const NOW = 1_765_000_000, METADATA = '[["text/plain","Café"]]';
 const rules = { sats: 1000, now: NOW };
@@ -13,7 +14,9 @@ const SPEC_EXAMPLE = 'lnbc1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg
 
 describe('reading an invoice', () => {
   it('agrees with the example in BOLT 11', () => {
-    expect(decodeInvoice(SPEC_EXAMPLE)).toMatchObject({ network: 'bc', amountMsats: null, createdAt: 1496314658, paymentHash: '0001020304050607080900010203040506070809000102030405060708090102', descriptionHash: '' });
+    expect(decodeInvoice(SPEC_EXAMPLE)).toMatchObject({ network: 'bc', amountMsats: null, createdAt: 1496314658, paymentHash: '0001020304050607080900010203040506070809000102030405060708090102', descriptionHash: '',
+      // The node key BOLT 11 gives for all its examples.
+      payee: '03e7156ae33b0a208d0744199163177e909e80176e55d97a2f221ede0f934dd9ad' });
   });
   it('takes the amount in every unit, and the expiry', () => {
     const d = decodeInvoice(makeInvoice({ sats: 21, expiry: 600, at: NOW }));
@@ -44,6 +47,15 @@ describe('an invoice is refused when', () => {
     refuse(makeInvoice({ metadata: METADATA }), /lightning address/, { metadataHash: sha256('[["text/plain","Other"]]') });
     expect(checkInvoice(makeInvoice({ metadata: METADATA }), { ...rules, metadataHash: sha256(METADATA) }).descriptionHash).toBe(sha256(METADATA));
   });
+  it('its signature isn’t the named node’s, or isn’t one at all', () => {
+    expect(checkInvoice(makeInvoice({ names: nodeId() }), rules).payee).toBe(nodeId(NODE_KEY));
+    refuse(makeInvoice({ names: nodeId(), node: '55'.repeat(32) }), /signature/);
+    // The right shape and checksum, with the signature blanked out or an amount changed after signing.
+    const { prefix, words } = bech32.decode(makeInvoice() as `${string}1${string}`, false);
+    refuse(bech32.encode(prefix, [...words.slice(0, -104), ...new Array<number>(104).fill(0)], false), /signature/);
+    const named = bech32.decode(makeInvoice({ names: nodeId(), sats: 1 }) as `${string}1${string}`, false);
+    refuse(bech32.encode('lnbc10000n', named.words, false), /signature/);
+  });
   it('it isn’t one', () => { for (const bad of ['', 'lnbc1', 'shop@wallet.example', bech32.encode('lnbc10n', [1, 2, 3], false)]) expect(() => checkInvoice(bad, rules)).toThrow(InvoiceError); });
 });
 
@@ -58,12 +70,12 @@ describe('proof of payment', () => {
 
 describe('a lightning address', () => {
   const params = { tag: 'payRequest', callback: 'https://pay.provider.example/cb?x=1', minSendable: 1000, maxSendable: 10_000_000, metadata: METADATA, commentAllowed: 200 };
-  const server = (over: object = {}, pay: object = {}, at = '') => {
+  const server = (over: object = {}, pay: object = {}) => {
     const seen: string[] = [];
     const fetch = (async (url: string) => {
       seen.push(url);
       const body = url.includes('.well-known') ? { ...params, ...over } : { pr: makeInvoice({ sats: 1000, metadata: METADATA, at: NOW }), verify: 'https://pay.provider.example/v', ...pay };
-      return { ok: true, status: 200, url: at || url, json: async () => body } as Response;
+      return new Response(JSON.stringify(body));
     }) as unknown as typeof globalThis.fetch;
     return { seen, deps: { fetch, now: () => NOW } };
   };
@@ -86,20 +98,45 @@ describe('a lightning address', () => {
     const { seen, deps } = server();
     const i = await requestInvoice('shop@wallet.example', 1000, deps);
     expect(seen).toEqual(['https://wallet.example/.well-known/lnurlp/shop', 'https://pay.provider.example/cb?x=1&amount=1000000']);
-    expect(i).toMatchObject({ verify: 'https://pay.provider.example/v', expiresAt: NOW + 3600 });
+    expect(i).toMatchObject({ host: 'wallet.example', description: 'Café', verify: 'https://pay.provider.example/v', expiresAt: NOW + 3600 });
   });
 
   it('is turned down for any invoice that fails a check', async () => {
     const pay = (over: object, p: object = {}) => requestInvoice('shop@wallet.example', 1000, server(p, over).deps);
     await expect(pay({ pr: makeInvoice({ sats: 999, metadata: METADATA, at: NOW }) })).rejects.toThrow(/not 1,000/);
     await expect(pay({ pr: makeInvoice({ metadata: 'other', at: NOW }) })).rejects.toThrow(/lightning address/);
-    await expect(pay({ pr: undefined, reason: 'No route' })).rejects.toThrow('No route');
+    await expect(pay({ pr: undefined, reason: 'No route' })).rejects.toThrow('didn’t give an invoice'); // in our words: theirs could say anything
     await expect(pay({}, { maxSendable: 500_000 })).rejects.toThrow(/1 to 500 sats/);
     await expect(pay({}, { metadata: undefined })).rejects.toThrow(/incomplete/);
     // A provider that puts a plain description in its invoices is let through: the LUDs no longer ask for the hash.
     expect((await pay({ pr: makeInvoice({ at: NOW }) })).paymentHash).toHaveLength(64);
-    // A redirect into the home network is refused wherever it started.
-    await expect(requestInvoice('shop@wallet.example', 1000, server({}, {}, 'https://192.168.1.1/').deps)).rejects.toThrow(/isn’t one this TV will open/);
+  });
+
+  it('must describe the payment as LUD-06 says: one text/plain entry in an array of arrays', () => {
+    expect(readMetadata('[["text/plain","A\\nshop"],["image/png;base64","x"],["text/long-desc","y"]]')).toBe('A shop');
+    for (const bad of [undefined, 7, '', 'A shop', '{}', '[]', '["text/plain","x"]', '[["text/plain"]]', '[["text/plain",1]]', '[["text/plain","a"],["text/plain","b"]]', '[["image/png;base64","x"]]']) expect(() => readMetadata(bad), String(bad)).toThrow(/incomplete/);
+  });
+
+  it('is not followed anywhere else, not waited for, and not listened to for ever', async () => {
+    const net = new LocalNet();
+    try {
+      const provider = await net.provider('wallet.example', 'elsewhere.example');
+      const deps = { fetch: net.fetch, now: () => NOW, timeLimitMs: 300 };
+      expect((await payParams('shop@wallet.example', 1000, deps)).description).toBe('A shop');
+      provider.requests.length = 0;
+      // A real redirect, to a page that writes down every visit: it never gets one.
+      provider.answer = (res) => res.writeHead(302, { Location: `http://127.0.0.1:${provider.port}/private` }).end();
+      await expect(payParams('shop@wallet.example', 1000, deps)).rejects.toThrow(/Couldn’t reach/);
+      expect(provider.requests).toEqual([expect.stringMatching(/^GET \/\.well-known\/lnurlp\/shop /)]);
+      provider.answer = () => {};
+      await expect(payParams('shop@wallet.example', 1000, deps)).rejects.toThrow(/in time/);
+      provider.answer = (res) => { res.writeHead(200); res.write('['); }; // starts, and never finishes
+      await expect(payParams('shop@wallet.example', 1000, deps)).rejects.toThrow(/in time/);
+      provider.answer = (res) => res.writeHead(200).end(`"${'x'.repeat(SIZE_LIMIT)}"`);
+      await expect(payParams('shop@wallet.example', 1000, deps)).rejects.toThrow(/too long/);
+      provider.answer = (res) => res.writeHead(500).end('lnurl says <b>hello</b>');
+      await expect(payParams('shop@wallet.example', 1000, deps)).rejects.toThrow(/error \(500\)/);
+    } finally { net.close(); }
   });
 
   it('a verify address it wouldn’t open is dropped, and a preflight makes no invoice', async () => {
@@ -110,7 +147,7 @@ describe('a lightning address', () => {
   });
 
   it('says whether it was paid (LUD-21)', async () => {
-    const says = (body: unknown) => ({ fetch: (async () => ({ ok: true, status: 200, url: '', json: async () => body })) as unknown as typeof fetch });
+    const says = (body: unknown) => ({ fetch: (async () => new Response(JSON.stringify(body))) as unknown as typeof fetch });
     expect(await checkSettled('https://p.example.com/v', says({ status: 'OK', settled: true, preimage: 'AB' }))).toEqual({ settled: true, preimage: 'ab' });
     for (const no of [{ status: 'OK', settled: false, preimage: 'ab' }, { settled: true }, { status: 'ERROR', settled: true }, null, { status: 'OK', settled: 'true' }]) expect(await checkSettled('https://p.example.com/v', says(no))).toEqual({ settled: false });
     expect(await checkSettled('https://localhost/v', says({ status: 'OK', settled: true }))).toEqual({ settled: false });

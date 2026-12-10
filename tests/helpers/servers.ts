@@ -7,7 +7,7 @@
  * name that isn't on the list fails, so nothing can get out to a real server by mistake.
  */
 import { createHash } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { matchFilters, type Filter } from 'nostr-tools/filter';
@@ -16,7 +16,7 @@ import { decrypt, encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { makeInvoice } from './invoice';
 
-const loopback = (globalThis as unknown as { __loopbackOnly: { WebSocket: typeof WebSocket } }).__loopbackOnly;
+const loopback = (globalThis as unknown as { __loopbackOnly: { WebSocket: typeof WebSocket; fetch: typeof fetch } }).__loopbackOnly;
 
 /** Just enough of RFC 6455 for text messages: reads masked client frames, writes plain ones. */
 function textFrames(socket: Duplex, onText: (text: string) => void): (text: string) => void {
@@ -123,17 +123,21 @@ export class LocalProvider {
   metadata = '[["text/plain","A shop"]]';
   preimage = 'a1'.repeat(32);
   settled = false;
+  port = 0;
+  /** Set to answer in some other way. */
+  answer?: (res: ServerResponse) => void;
   private server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     this.requests.push(`${req.method} ${req.url} ${JSON.stringify(req.headers)}`);
     req.on('data', (c: Buffer) => this.bodies.push(c.toString()));
+    if (this.answer) { this.answer(res); return; }
     const now = Math.floor(Date.now() / 1000);
     const body = url.pathname.startsWith('/.well-known/lnurlp/') ? { tag: 'payRequest', callback: 'https://pay.provider.example/cb', minSendable: 1000, maxSendable: 1e11, metadata: this.metadata, commentAllowed: 500 }
       : url.pathname === '/cb' ? { pr: makeInvoice({ sats: Number(url.searchParams.get('amount')) / 1000, metadata: this.metadata, preimage: this.preimage, at: now, expiry: 600 }), verify: 'https://pay.provider.example/verify/1' }
         : { status: 'OK', settled: this.settled, preimage: this.settled ? this.preimage : null };
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
-  listen = () => listen(this.server);
+  listen = async () => (this.port = await listen(this.server));
   close(): void { this.server.closeAllConnections(); this.server.close(); }
 }
 
@@ -173,19 +177,10 @@ export class LocalNet {
     const port = (url: string) => this.port(url);
     return class { constructor(url: string) { return new loopback.WebSocket(`ws://127.0.0.1:${port(url)}/`); } } as unknown as typeof WebSocket;
   }
+  /** The platform's own fetch, so redirects, time limits and streams behave as they really do. */
   fetch = (async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    const { request } = await import('node:http');
-    const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-      const req = request({ host: '127.0.0.1', port: this.port(input), path: url.pathname + url.search, method: init?.method ?? 'GET', headers: { ...(init?.headers as Record<string, string>), host: url.host } }, (res) => {
-        let body = '';
-        res.on('data', (c) => { body += c; }).on('end', () => resolve({ status: res.statusCode ?? 0, text: body }));
-      });
-      req.on('error', reject);
-      if (init?.body) req.write(init.body);
-      req.end();
-    });
-    return { ok: status === 200, status, url: input, json: async () => JSON.parse(text) as unknown } as Response;
+    return loopback.fetch(`http://127.0.0.1:${this.port(input)}${url.pathname}${url.search}`, init);
   }) as unknown as typeof fetch;
 
   close(): void { for (const c of this.closers) c(); }

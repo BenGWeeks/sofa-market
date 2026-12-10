@@ -108,7 +108,7 @@ export class World {
     this.requests.push(input);
     const p = this.provider, url = new URL(input);
     if (p.down) throw new TypeError('Failed to fetch');
-    const json = (body: unknown) => ({ ok: true, status: 200, url: input, json: async () => body }) as Response;
+    const json = (body: unknown) => new Response(JSON.stringify(body));
     if (url.pathname.startsWith('/.well-known/lnurlp/')) return json({ tag: 'payRequest', callback: p.callback, minSendable: p.min, maxSendable: p.max, metadata: p.metadata, commentAllowed: 200 });
     if (url.pathname === '/cb') {
       const pr = p.invoice ?? makeInvoice({ sats: Number(url.searchParams.get('amount')) / 1000, preimage: p.preimage, metadata: p.metadata, at: this.now, expiry: 600 });
