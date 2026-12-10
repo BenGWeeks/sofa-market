@@ -13,12 +13,11 @@ describe('the viewing history', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => { fake().delay = 0; fake().fail = false; vi.useRealTimers(); });
 
-  it('moves what an earlier version kept in localStorage, and keeps nothing there', async () => {
-    localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: true, looks: [look], refused: [] }));
-    const looks = new Looks(await openHistory());
-    expect(looks.looks.map((l) => l.title)).toEqual(['Vase']);
+  it('drops, unread, what a development build left in localStorage', async () => {
+    localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: false, looks: [look], refused: [] }));
+    const store = await openHistory(), looks = new Looks(store);
+    expect([looks.looks, looks.on, store.kept]).toEqual([[], true, true]);
     expect(localStorage.getItem('sofa-market:looked-at')).toBeNull();
-    expect(localStorage.getItem(KEPT)).toMatch(/Vase/);
   });
 
   it('is there again after a restart, and what is written goes to IndexedDB only', async () => {
@@ -44,17 +43,6 @@ describe('the viewing history', () => {
     expect(await looks.clear()).toBe(false);
   });
 
-  it('keeps an earlier version’s copy in localStorage when it can’t be moved, and so whether suggestions were off', async () => {
-    localStorage.setItem('sofa-market:looked-at', JSON.stringify({ on: false, looks: [], refused: [] }));
-    fake().fail = true;
-    const looks = new Looks(await openHistory());
-    expect(looks.on).toBe(false);
-    expect(localStorage.getItem('sofa-market:looked-at')).toMatch(/"on":false/);
-    fake().fail = false;
-    expect(new Looks(await openHistory()).on).toBe(false); // moved, the next time
-    expect(localStorage.getItem('sofa-market:looked-at')).toBeNull();
-  });
-
   it('gives up on a store that doesn’t answer, and keeps what is looked at for this run only', async () => {
     vi.useFakeTimers();
     fake().delay = 60_000;
@@ -63,7 +51,7 @@ describe('the viewing history', () => {
     await vi.advanceTimersByTimeAsync(OPEN_MS - 10);
     expect(store).toBeUndefined();
     await vi.advanceTimersByTimeAsync(20);
-    expect(store!.load()).toBeNull();
+    expect([store!.load(), store!.kept]).toEqual([null, false]);
     store!.save({ on: true, looks: [look], refused: [] });
     expect(localStorage.getItem(KEPT)).toBeNull();
   });

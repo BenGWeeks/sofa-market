@@ -28,10 +28,10 @@ export function describe(p: Product): string {
 }
 export const learnable = (p: Product): boolean => !p.test && !p.contentWarning && !sensitive(p);
 
-/** `flush`: once what was written so far is safely kept, whether all of it was. */
-export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void; flush(): Promise<boolean> }
-/** Kept for this run only. */
-export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; }, flush: async () => true });
+/** `flush`: once what was written so far is safely kept, whether all of it was. `kept`: on this TV, not just for this session. */
+export interface HistoryStore { load(): unknown; save(v: unknown): void; clear(): void; flush(): Promise<boolean>; kept?: boolean }
+/** Kept for this session only. */
+export const memoryHistory = (value: unknown = null): HistoryStore => ({ load: () => value, save: (v) => { value = v; }, clear: () => { value = null; }, flush: async () => true, kept: false });
 
 const DB = 'sofa-market', STORE = 'kv', KEY = 'looked-at', LEGACY = 'sofa-market:looked-at';
 /** Waited for at most this long: a stalled database is treated as none, for this run. */
@@ -63,29 +63,17 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
 /**
  * What was looked at, in IndexedDB: in localStorage it would share room with last time's shelf, the
  * filters, saved shops and shop names, so how much was looked at could decide which of those are kept.
- * What an earlier version left in localStorage is moved here, and deleted there only once it is kept
- * here. If IndexedDB can't be had within `OPEN_MS`, it is kept for this run only, and an earlier
- * version's copy stays where it is. Nothing public waits for any of this (see `AppState.remember`).
+ * If IndexedDB can't be had within `OPEN_MS`, it is kept for this session only. Nothing public waits
+ * for any of this (see `AppState.remember`).
  */
 export async function openHistory(ms = OPEN_MS): Promise<HistoryStore> {
-  let legacy: unknown = null;
-  try { legacy = parse(localStorage.getItem(LEGACY)); } catch { /* none */ }
+  // Only development builds ever kept this in localStorage (none reached a TV): whatever is left there goes, unread.
+  try { localStorage.removeItem(LEGACY); } catch { /* none */ }
   let db: IDBDatabase, value: unknown;
   try {
     db = await within(openDb(), ms);
-    value = legacy ?? parse(await within(run(db, 'readonly', (s) => s.get(KEY)), ms));
-    if (legacy !== null) {
-      await within(run(db, 'readwrite', (s) => s.put(JSON.stringify(legacy), KEY)), ms);
-      try { localStorage.removeItem(LEGACY); } catch { /* moved all the same */ }
-    }
-  } catch {
-    // For this run only. An earlier version's copy stays, and goes only when cleared.
-    return {
-      ...memoryHistory(legacy),
-      clear() { try { localStorage.removeItem(LEGACY); } catch { /* checked in flush */ } },
-      flush: async () => { try { return localStorage.getItem(LEGACY) === null; } catch { return false; } },
-    } satisfies HistoryStore as HistoryStore;
-  }
+    value = parse(await within(run(db, 'readonly', (s) => s.get(KEY)), ms));
+  } catch { return memoryHistory(); }
   // One at a time, in order: the last word written is the one kept.
   let queue = Promise.resolve(), failed = false;
   const write = (act: (s: IDBObjectStore) => IDBRequest) => { queue = queue.then(() => run(db, 'readwrite', act)).then(() => {}, () => { failed = true; }); };
@@ -94,6 +82,7 @@ export async function openHistory(ms = OPEN_MS): Promise<HistoryStore> {
     save: (v) => { value = v; const json = JSON.stringify(v); write((s) => s.put(json, KEY)); },
     clear: () => { value = null; write((s) => s.delete(KEY)); },
     flush: async () => { await queue; const ok = !failed; failed = false; return ok; },
+    kept: true,
   };
 }
 
