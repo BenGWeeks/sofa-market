@@ -7,6 +7,7 @@
  * no part in ordering.
  */
 import type { NostrEvent } from 'nostr-tools/core';
+import { expiryOf } from '../nostr/giftwrap';
 import { inboxFrom, SHOP_INBOX_PROBLEM } from '../nostr/inbox';
 import { believable, type Mailbox } from '../nostr/mailbox';
 import { parseRelays } from '../nostr/relays';
@@ -48,6 +49,8 @@ export interface FreshDeps {
   directories: string[];
   /** Asks every marketplace's relay, now, whether something is still for sale. Throws, or isn't `sure`, unless all of them answered. */
   check: (address: string) => Promise<Checked>;
+  /** Unix seconds. */
+  now?: () => number;
 }
 
 const valueOf = (ev: NostrEvent, name: string): string | undefined => ev.tags.find((t) => t[0] === name)?.[1];
@@ -72,17 +75,25 @@ export function formatOf(ev: NostrEvent): 'physical' | 'digital' | 'unstated' {
   return ev.tags.some((t) => t[0] === 'shipping_option') ? 'unstated' : 'digital';
 }
 
+/** A plain number, as an order's total needs. Browsing is less strict: `Number('')` is 0, and here that would be free delivery. */
+const isAmount = (v: string | undefined): v is string => v !== undefined && /^\d+(\.\d+)?$/.test(v.trim()) && Number.isFinite(Number(v));
+/** The spec's. */
+const SERVICES = ['standard', 'express', 'overnight', 'pickup'];
+const serviceOf = (ev: NostrEvent): string => (valueOf(ev, 'service') ?? '').trim().toLowerCase();
+
 /**
  * Why this TV can't offer a shipping option, or ''. An order names its total, so it is only made
  * when that is certain. Listings hardly ever say what a parcel weighs or measures, and how far it
  * goes is for the shop to know, so limits and prices that depend on those can't be worked out.
  */
 const UNSURE: [(ev: NostrEvent) => boolean, string][] = [
-  [(ev) => !valueOf(ev, 'country') || !valueOf(ev, 'service'), 'it doesn’t say where it delivers, or how'],
+  [(ev) => !isAmount(valueOf(ev, 'price')), 'its price can’t be read'],
+  [(ev) => !valueOf(ev, 'title')?.trim(), 'it has no name'],
+  [(ev) => !valueOf(ev, 'country') || !SERVICES.includes(serviceOf(ev)), 'it doesn’t say where it delivers, or how'],
   [(ev) => ev.tags.some((t) => /^price-(weight|volume|distance)$/.test(t[0] ?? '')), 'its price depends on the weight, size or distance'],
   [(ev) => ev.tags.some((t) => /^(weight|dim)-(min|max)$/.test(t[0] ?? '')), 'it has a weight or size limit'],
   [(ev) => !!valueOf(ev, 'region'), 'it covers only part of a country'],
-  [(ev) => /pickup/i.test(valueOf(ev, 'service') ?? '') && !valueOf(ev, 'location'), 'it doesn’t say where to pick things up'],
+  [(ev) => serviceOf(ev) === 'pickup' && !valueOf(ev, 'location'), 'it doesn’t say where to pick things up'],
 ];
 export const unsureOf = (ev: NostrEvent): string => UNSURE.find(([test]) => test(ev))?.[1] ?? '';
 
@@ -108,22 +119,25 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
 
   // --- what is for sale ---
   const lines: CartLine[] = [], unclear: string[] = [];
-  const refs = new Map<string, ShippingRef[]>();
+  const refs = new Map<string, ShippingRef[]>(), unreadable = new Set<string>();
   for (const [i, line] of cart.entries()) {
     const ev = newest.get(line.address), now = forSale[i]!;
     // One marketplace that didn't answer may be the only one that knows it was changed, sold or taken down.
     const newer = now.product && (!ev || supersedes({ at: now.product.createdAt, id: now.product.id }, { at: ev.created_at, id: ev.id }));
-    if (!now.sure || newer || (!ev && !believable(listings))) { blockers.push(`Couldn’t read the shop’s listing of “${line.title}” just now. Try again in a moment.`); continue; }
+    if (!now.sure || newer || listings.cut || (!ev && !believable(listings))) { blockers.push(`Couldn’t read the shop’s listing of “${line.title}” just now. Try again in a moment.`); continue; }
     const p = ev && now.product && !deleted(ev, listings.events) ? parseProduct(ev) : null;
     if (!ev || !p) { changes.push(`“${line.title}” is no longer listed by the shop.`); continue; }
     if (!inStock(p)) { changes.push(`“${p.title}” is sold out.`); continue; }
     if (p.hasOptions) { blockers.push(`“${p.title}” comes in several options, each listed on its own. Remove it and pick the one you want.`); continue; }
+    if (!isAmount(valueOf(ev, 'price'))) { notFrom(`This TV can’t read the price of “${p.title}”.`); continue; }
     if (ev.tags.find((t) => t[0] === 'price')?.[3]) { notFrom(`“${p.title}” is a subscription, which can’t be ordered from this TV.`); continue; }
     const stock = p.visibility === 'pre-order' ? null : p.stock;
     const quantity = Math.min(line.quantity, stock === null ? MAX_QTY : Cart.cap(stock));
     if (quantity < line.quantity) changes.push(`“${p.title}”: only ${quantity} left.`);
     if (p.price.amount !== line.price.amount || p.price.currency !== line.price.currency) changes.push(`“${p.title}” now costs ${formatListed(p.price)} (it was ${formatListed(line.price)}).`);
     refs.set(line.address, p.shipping);
+    // Left out, there is no extra cost. Written in a way we can't read, there is one we don't know.
+    for (const [, coord, extra] of ev.tags.filter((t) => t[0] === 'shipping_option')) if (extra && !isAmount(extra)) unreadable.add(coord!);
     const format = formatOf(ev);
     if (format === 'unstated') unclear.push(line.address);
     lines.push({ ...line, title: p.title, image: p.images[0]?.url ?? '', price: p.price, quantity, stock, format: format === 'digital' ? 'digital' : 'physical', shipping: [] });
@@ -133,30 +147,45 @@ export async function checkUp(merchant: string, cart: CartLine[], deps: FreshDep
 
   // --- how to get it there: direct options, and those of the collections a listing points at ---
   const coords = [...new Set([...refs.values()].flat().map((r) => r.coord))].map(parseAddress).filter((a): a is NonNullable<typeof a> => !!a);
-  const byCoord = async (kind: number, list: { pubkey: string; d: string }[]) => (list.length ? mailbox.ask(relays, [{ kinds: [kind], authors: [...new Set(list.map((c) => c.pubkey))], '#d': [...new Set(list.map((c) => c.d))] }], deps.marketRelays) : null);
+  const at = deps.now?.() ?? Date.now() / 1000;
+  const byCoord = async (kind: number, list: { pubkey: string; d: string }[]) => {
+    if (!list.length) return null;
+    const authors = [...new Set(list.map((c) => c.pubkey))];
+    const answers = await mailbox.ask(relays, [
+      { kinds: [kind], authors, '#d': [...new Set(list.map((c) => c.d))] },
+      { kinds: [KIND.DELETION], authors, '#a': list.map((c) => `${kind}:${c.pubkey}:${c.d}`) },
+      { kinds: [KIND.DELETION], authors, limit: 500 },
+    ], deps.marketRelays);
+    // The newest of each, unless that one was taken back or has run out. An older one doesn't count again.
+    const newest = [...newestByAddress(answers.events.filter((e) => e.kind === kind))].filter(([, ev]) => (expiryOf(ev) ?? Infinity) > at && !deleted(ev, answers.events));
+    return { newest: new Map(newest), sure: believable(answers) && !answers.cut && deps.marketRelays.every((url) => answers.answered.includes(url)) };
+  };
   const collections = await byCoord(KIND.COLLECTION, coords.filter((c) => c.kind === KIND.COLLECTION));
-  const inCollection = new Map([...newestByAddress(collections?.events ?? [])].map(([a, ev]) => [a, ev.tags.filter((t) => t[0] === 'shipping_option' && /^30406:[0-9a-f]{64}:.+/.test(t[1] ?? '')).map((t) => t[1]!)]));
+  const inCollection = new Map([...(collections?.newest ?? [])].map(([a, ev]) => [a, ev.tags.filter((t) => t[0] === 'shipping_option' && /^30406:[0-9a-f]{64}:.+/.test(t[1] ?? '')).map((t) => t[1]!)]));
   for (const line of lines) {
     const merged = new Map<string, number>();
     const own = refs.get(line.address) ?? [];
     for (const r of own) if (r.coord.startsWith(`${KIND.SHIPPING}:`)) merged.set(r.coord, r.extraCost);
-    for (const r of own) for (const c of inCollection.get(r.coord) ?? []) if (!merged.has(c)) merged.set(c, r.extraCost);
+    for (const r of own) for (const c of inCollection.get(r.coord) ?? []) {
+      if (merged.has(c)) continue;
+      merged.set(c, r.extraCost);
+      if (unreadable.has(r.coord)) unreadable.add(c);
+    }
     line.shipping = [...merged].map(([coord, extraCost]) => ({ coord, extraCost }));
   }
   const named = [...new Set(lines.filter((l) => l.format === 'physical').flatMap((l) => l.shipping.map((s) => s.coord)))];
   const shipping = await byCoord(KIND.SHIPPING, named.map(parseAddress).filter((a): a is NonNullable<typeof a> => !!a));
-  const shippingEvents = newestByAddress(shipping?.events ?? []);
   const options: ShippingOption[] = [], unsure = new Map<string, string>();
   for (const c of named) {
-    const ev = shippingEvents.get(c), o = ev ? parseShippingOption(ev) : null;
+    const ev = shipping?.newest.get(c), o = ev ? parseShippingOption(ev) : null;
     if (!ev || !o) continue;
-    const why = unsureOf(ev);
+    const why = unreadable.has(c) ? 'the extra cost for one of these things can’t be read' : unsureOf(ev);
     if (why) unsure.set(c, why); else options.push(o);
   }
   // What might be digital after all isn't held up by this: without an option it just can't be posted.
   const certain = lines.filter((l) => l.format === 'physical' && !unclear.includes(l.address)), common = commonShippingCoords(certain);
   // An old price for delivery would make a wrong total, and only one marketplace may have the new one.
-  if ([collections, shipping].some((a) => a && (!believable(a) || !deps.marketRelays.every((url) => a.answered.includes(url))))) {
+  if ([collections, shipping].some((a) => a && !a.sure)) {
     blockers.push('Couldn’t read the shop’s shipping options just now. Try again in a moment.');
   } else if (certain.length && !options.some((o) => common.includes(o.coord)) && !blockers.length) {
     const why = common.map((c) => unsure.get(c)).find(Boolean);

@@ -48,7 +48,7 @@ describe('Cart', () => {
     cart.add(sampleProduct({ address: `30402:${OTHER}:x`, pubkey: OTHER }));
     cart.setQuantity(p.address, 0);
     expect(cart.lines).toHaveLength(1);
-    cart.clearMerchant(OTHER);
+    cart.clearOrdered(OTHER, cart.revision(OTHER));
     expect(cart.lines).toHaveLength(0);
   });
 
@@ -65,7 +65,7 @@ describe('Cart', () => {
     let saves = 0;
     const p = sampleProduct(), first = new Cart(); first.add(p);
     const cart = new Cart({ load: () => first.lines, save: () => { saves++; } }), lock = { held: false };
-    const refuses = () => { for (const job of [() => cart.add(p), () => cart.ensure(p), () => cart.setQuantity(p.address, 2), () => cart.remove(p.address), () => cart.clearMerchant(MERCHANT)]) expect(job).toThrow(OTHER_WINDOW); };
+    const refuses = () => { for (const job of [() => cart.add(p), () => cart.ensure(p), () => cart.setQuantity(p.address, 2), () => cart.remove(p.address), () => cart.clearOrdered(MERCHANT, cart.revision(MERCHANT))]) expect(job).toThrow(OTHER_WINDOW); };
     expect(() => cart.open(lock)).toThrow(OTHER_WINDOW);
     expect(cart.count).toBe(0);
     refuses();

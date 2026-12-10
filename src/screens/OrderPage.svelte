@@ -7,8 +7,9 @@
   import { onDestroy, onMount } from 'svelte';
   import { app } from '../lib/app.svelte';
   import { statusLabel, type MessageOf, type OrderMessage } from '../lib/market/gamma';
-  import { agreedOf, canCancel, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, type PaymentAttempt } from '../lib/market/history';
+  import { agreedOf, canCancel, hasWork, progress, provenOf, stepOf, sumOf, unresolvedOf, untold, type PaymentAttempt } from '../lib/market/history';
   import { looksLikeInvoice } from '../lib/pay/bolt11';
+  import { invoiceCode } from '../lib/qr';
   import QrCode from '../components/QrCode.svelte';
   import ShopName from '../components/ShopName.svelte';
 
@@ -37,7 +38,9 @@
   const canRetry = $derived(!!record && (request ? !!request.lightning && !looksLikeInvoice(request.lightning) && (request.expiresAt ?? Infinity) > now : record.pays === 'lightning-address'));
   const shipping = $derived(messages.filter((m): m is MessageOf<'shipping'> => m.type === 'shipping').at(-1));
   const said = $derived(messages.filter((m) => m.note).at(-1)?.note ?? '');
-  const minutesLeft = $derived(invoice ? Math.max(1, Math.round((Math.min(invoice.expiresAt, invoice.showUntil ?? Infinity) - now) / 60)) : 0);
+  /** Every invoice a proof could still turn up for, also those said not to be paid. */
+  const unproven = $derived(record && live ? record.attempts.filter((a) => !a.provenAt && !untold(record, a.hash)) : []);
+  const minutesLeft = $derived(invoice ? Math.max(1, Math.round((Math.min(invoice.expiresAt, request?.expiresAt ?? Infinity) - now) / 60)) : 0);
   const clock = (s: number) => new Date(s * 1000).toLocaleString('en-GB', s - now > 12 * 3600 ? { dateStyle: 'medium', timeStyle: 'short' } : { timeStyle: 'short' });
 
   /** In place of a code to pay: where this order is, in words. */
@@ -60,7 +63,7 @@
       case 'reported': return { title: invoice!.settledAt ? 'The payment provider says it’s paid' : 'You said you’ve paid', good: true, lines: [app.satsWithFiat(invoice!.amountSats), `There is no proof of it here, so the shop has no receipt. ${invoice!.notice === 'sent' ? 'Its inbox relay accepted your message.' : invoice!.notice ? 'Your message isn’t in its inbox yet. This TV keeps trying.' : 'You can tell it that you’ve paid.'}`] };
       case 'ran-out': return { title: 'Did you pay?', lines: [`The invoice for ${app.satsWithFiat(invoice!.amountSats)} has run out. Don’t pay it any more.`, 'Look in your wallet before you answer. Until you do, this TV shows no other invoice.'] };
       case 'telling': return { title: 'Telling the shop first', lines: ['The invoice is ready, but the shop doesn’t know about it yet. It appears here once the shop’s inbox relay has the message. Nothing to pay until then.'] };
-      case 'superseded': return { title: 'Don’t pay the last code', lines: [request && request.amountSats !== invoice!.amountSats ? `The shop now asks for ${app.satsWithFiat(request.amountSats)} instead of ${app.satsWithFiat(invoice!.amountSats)}.` : 'The shop’s request has run out.', `A wallet that scanned it can still pay it until ${clock(invoice!.expiresAt)}. After that this TV goes on. If you have paid it, say so.`] };
+      case 'superseded': return { title: 'Don’t pay the last code', lines: [request && request.amountSats !== invoice!.amountSats ? `The shop now asks for ${app.satsWithFiat(request.amountSats)} instead of ${app.satsWithFiat(invoice!.amountSats)}.` : (request?.expiresAt ?? Infinity) <= now ? 'The shop’s request has run out.' : 'The shop has sent a newer payment request.', `A wallet that scanned the code can still pay it until ${clock(invoice!.expiresAt)}. After that, this TV asks you whether you did, and shows no other code until you answer. If you have paid it, say so now.`] };
       case 'unread': return { title: trouble ? 'Check with the shop first' : 'Checking with the shop', lines: ['The code appears once the shop’s latest messages have been read, in case it has changed or cancelled the order.', ...(trouble ? [trouble] : [])] };
       case 'new-price': return { title: 'The shop has another price', lines: [`You agreed to ${agreed}.`, `It asks for ${app.satsWithFiat(request!.amountSats)}.`] };
       case 'declined': return { title: 'You said no to the new price', lines: [`It was ${app.satsWithFiat(request!.amountSats)}. This TV waits for a new request from the shop. You can also cancel.`] };
@@ -78,13 +81,15 @@
 
   /** Run one action: whatever it returns or throws is shown, and the buttons wait for it. */
   async function act(job: () => Promise<string | void>, ok = '') {
+    const same = app.samePerson();
     busy = true;
     try {
       const waiting = await job();
+      if (!same()) return;
       if (waiting) app.toast(waiting);
       else if (ok) app.toast(ok, 'ok');
     } catch (e) {
-      app.toast((e as Error).message, 'error');
+      if (same()) app.toast((e as Error).message, 'error');
     } finally {
       busy = false;
     }
@@ -94,16 +99,18 @@
   /** `itself`: not because of a button. */
   async function check(quiet = false, itself = false) {
     if (!live || checking) return;
+    const same = app.samePerson();
     checking = true;
     try {
       trouble = await app.orders.check(orderId, itself);
+      if (!same()) return;
       const r = app.myOrder(orderId);
       messages = r ? app.orders.conversation(orderId) : [];
       if (!quiet && trouble) app.toast(trouble, 'error');
       else if (!quiet && !r?.answered) app.toast('No answer from the shop yet.');
     } catch (e) {
       trouble = `Couldn’t check: ${(e as Error).message}`;
-      if (!quiet) app.toast(trouble, 'error');
+      if (!quiet && same()) app.toast(trouble, 'error');
     } finally {
       checking = false;
     }
@@ -128,7 +135,7 @@
     await app.orders.work(orderId);
     const r = app.myOrder(orderId);
     return r && hasWork(r) ? 'Not through yet. This TV keeps trying.' : '';
-  }, ACCEPTED);
+  }, 'Nothing is waiting to be sent any more'); // accepted, or no longer needed
 
   // Each dialog is about the invoice that was on screen when it opened, whatever arrives meanwhile.
   function sayPaid(a: PaymentAttempt) {
@@ -138,10 +145,11 @@
       confirmLabel: 'Yes, I’ve paid', cancelLabel: 'Not yet', onConfirm: () => act(() => app.orders.sayPaid(orderId, a.hash), ACCEPTED),
     });
   }
-  function enterProof(a: PaymentAttempt) {
+  function enterProof(list: PaymentAttempt[]) {
+    const about = list.length === 1 ? `For the payment of ${list[0]!.amountSats.toLocaleString('en')} sats` : 'For any of this order’s payments';
     app.router.openDialog({
       kind: 'keyboard', title: 'Proof of payment', submitLabel: 'Check it',
-      hint: `For the payment of ${a.amountSats.toLocaleString('en')} sats. Your wallet shows it with the payment, as “preimage” or “proof”: 64 letters and numbers.`,
+      hint: `${about}. Your wallet shows it with the payment, as “preimage” or “proof”: 64 letters and numbers.`,
       onSubmit: (v) => act(() => app.orders.prove(orderId, v), `That’s right. ${ACCEPTED}.`),
     });
   }
@@ -159,6 +167,13 @@
       confirmLabel: 'Cancel the order', cancelLabel: 'Keep it', onConfirm: () => act(() => app.orders.cancel(orderId), ACCEPTED),
     });
   }
+  function write() {
+    app.router.openDialog({
+      kind: 'keyboard', title: 'Message the shop', submitLabel: 'Send',
+      hint: 'About this order. Only the shop can read it. Your phone asks you to approve it.',
+      onSubmit: (v) => act(() => app.orders.say(orderId, v), ACCEPTED),
+    });
+  }
   const askForAnother = () => act(() => app.orders.say(orderId, `The payment request for order ${orderId} can’t be paid any more. Please send a new Lightning invoice for ${agreedOf(record!)} sats.`), ACCEPTED);
   /** Paid for a cancelled order, twice, or another amount: the shop is the only one who can put it right. */
   const askToSettle = () => act(() => app.orders.say(orderId, `I paid ${sumOf(proven)} sats for order ${orderId} (payment hash ${proven.map((a) => a.hash).join(', ')}). ${record!.cancelled ? 'The order was cancelled.' : `The agreed total is ${agreedOf(record!)} sats.`} How would you like to settle this?`), ACCEPTED);
@@ -171,7 +186,7 @@
     <div class="cols">
       <div class="pay">
         {#if step === 'pay' && invoice}
-          <QrCode text={`lightning:${invoice.invoice}`.toUpperCase()} size="28rem" />
+          <QrCode text={invoiceCode(invoice.invoice)} size="28rem" />
           <p class="price big">{app.satsWithFiat(invoice.amountSats)}</p>
           <p class="small">{invoice.provider ? `Paid to ${invoice.provider.host}, the provider the shop chose. It calls this payment “${invoice.provider.description}”.` : `Invoice sent by the shop, made by the Lightning node ${invoice.payee.slice(0, 8)}…${invoice.payee.slice(-6)}.`} This TV can’t prove that the money reaches the shop.</p>
           <p class="muted">Scan with your phone’s Lightning wallet to pay. {invoice.verifyUrl ? 'This screen updates when it’s paid.' : 'Then press “I’ve paid”: this TV can’t see the payment itself.'} About {minutesLeft} {minutesLeft === 1 ? 'minute' : 'minutes'} left.</p>
@@ -184,7 +199,7 @@
         <p><ShopName pubkey={record.merchant} /></p>
         {#each record.lines as l (l.address)}<p>{l.quantity} × {l.title}</p>{/each}
         <p>Total <span class="price">{app.satsWithFiat(agreedOf(record))}</span></p>
-        <p>Status: <strong>{progress(record, now)}</strong></p>
+        <p>Status: <strong>{progress(record, now, readAt)}</strong></p>
         {#if record.orderStatus && record.shippingStatus}<p class="small muted">The shop’s word on the order: {statusLabel(record.orderStatus)}</p>{/if}
         {#if shipping?.tracking}<p>Tracking: {shipping.carrier ? `${shipping.carrier} ` : ''}{shipping.tracking}</p>{/if}
         {#if shipping?.eta}<p>Expected by {new Date(shipping.eta * 1000).toLocaleDateString('en-GB', { dateStyle: 'medium' })}</p>{/if}
@@ -195,14 +210,13 @@
             <button class="btn primary" data-focusable data-key="accept" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'agreed'))}>Accept {request.amountSats.toLocaleString('en')} sats</button>
             <button class="btn" data-focusable data-key="decline" disabled={busy} onclick={() => act(() => app.orders.answerPrice(orderId, request.id, 'declined'))}>Don’t accept</button>
           {/if}
-          {#if invoice && (step === 'ran-out' || (step === 'reported' && invoice.expiresAt <= now))}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
+          {#if invoice && invoice.expiresAt <= now && ['ran-out', 'reported', 'moved-on'].includes(step)}<button class="btn" class:primary={step === 'ran-out'} data-focusable data-key="not-paid" disabled={busy} onclick={() => notPaid(invoice)}>I didn’t pay it</button>{/if}
           {#if step === 'stuck' && canRetry}<button class="btn primary" data-focusable data-key="retry" disabled={busy} onclick={() => act(() => app.orders.retry(orderId))}>Try again</button>
           {:else if step === 'stuck'}<button class="btn primary" data-focusable data-key="ask-again" disabled={busy} onclick={askForAnother}>Ask the shop for a new one</button>{/if}
-          {#if invoice && step !== 'telling'}
-            {#if !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
-            <button class="btn" data-focusable data-key="proof" disabled={busy} onclick={() => enterProof(invoice)}>Enter proof of payment</button>
-          {/if}
+          {#if invoice && step !== 'telling' && !invoice.saidPaidAt}<button class="btn" data-focusable data-key="paid" disabled={busy} onclick={() => sayPaid(invoice)}>{invoice.settledAt ? 'Tell the shop I’ve paid' : 'I’ve paid'}</button>{/if}
+          {#if unproven.length}<button class="btn" data-focusable data-key="proof" disabled={busy} onclick={() => enterProof(unproven)}>Enter proof of payment</button>{/if}
           {#if step === 'paid-other' || step === 'cancelled-paid'}<button class="btn" data-focusable data-key="settle" disabled={busy} onclick={askToSettle}>Ask the shop to put it right</button>{/if}
+          {#if live}<button class="btn" data-focusable data-key="write" disabled={busy} onclick={write}>Message the shop</button>{/if}
           {#if live && hasWork(record)}<button class="btn" data-focusable data-key="resend" disabled={busy} onclick={resend}>{busy ? 'Sending…' : 'Send again now'}</button>{/if}
           <!-- Never disabled: the highlight starts here, and must not slide on to a button that does something. -->
           {#if live}<button class="btn" data-focusable data-autofocus data-key="check" aria-busy={checking} onclick={() => check()}>{checking ? 'Checking…' : 'Check for an answer'}</button>{/if}

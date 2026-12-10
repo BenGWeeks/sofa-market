@@ -129,7 +129,7 @@ beforeAll(async () => {
   expect(await orders.check()).toBe('');
 
   // The app empties the cart after an order; this is a new one with the same thing in it.
-  cart.clearMerchant(MERCHANT);
+  cart.clearOrdered(MERCHANT, cart.revision(MERCHANT));
   cart.add(parseProduct(listing)!);
   await buy(CANCELLED);
   expect(await orders.cancel(CANCELLED)).toBe('');

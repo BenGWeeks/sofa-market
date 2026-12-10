@@ -72,6 +72,10 @@ export function receiptMessage(m: { shop: string; orderId: string; amountSats: n
 export const paidMessage = (m: { shop: string; orderId: string; amountSats: number; paymentHash: string; at: number }): EventTemplate =>
   generalMessage({ ...m, text: `I’ve paid your invoice for order ${m.orderId}: ${m.amountSats} sats, payment hash ${m.paymentHash}. I have no proof to send from this TV, so please check your own wallet.` });
 
+/** Takes `paidMessage` back. */
+export const unpaidMessage = (m: { shop: string; orderId: string; paymentHash: string; at: number }): EventTemplate =>
+  generalMessage({ ...m, text: `I haven’t paid the invoice with payment hash ${m.paymentHash} for order ${m.orderId} after all. If you got a message that I had, please ignore it.` });
+
 export function generalMessage(m: { shop: string; orderId: string; text: string; at: number }): EventTemplate {
   return { kind: KIND.DM_CHAT, created_at: Math.floor(m.at), content: m.text, tags: [['p', m.shop], ['subject', m.orderId]] };
 }

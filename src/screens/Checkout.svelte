@@ -9,7 +9,7 @@
    * on this TV", which the buyer turns on and confirms: the phone encrypts the address to the
    * buyer's own key and only that ciphertext is stored (see lib/market/addresses).
    */
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { app, PREVIEW_BUYER } from '../lib/app.svelte';
   import { addressSummary, MAX_NICKNAME, unlockForCheckout, type SavedAddress } from '../lib/market/addresses';
   import { coversCountry, isCountry } from '../lib/market/countries';
@@ -21,7 +21,7 @@
   import type { OrderForm, RatesNow } from '../lib/market/orders';
   import { LUD16_PAYMENT, paysFor } from '../lib/market/preferences';
   import { formatListed } from '../lib/market/price';
-  import { BUYER_INBOX_PROBLEM } from '../lib/nostr/inbox';
+  import { buyerInboxProblem } from '../lib/nostr/inbox';
   import Loading from '../components/Loading.svelte';
   import QrCode from '../components/QrCode.svelte';
   import ShopName from '../components/ShopName.svelte';
@@ -75,7 +75,7 @@
       const [c] = await Promise.all([
         app.orders.checkUp(merchant, cart),
         // Say now, not after all the typing, if the shop could never answer this account.
-        app.userPubkey ? app.orders.myInbox(app.userPubkey).then((i) => { if (i.state !== 'ok') problem = BUYER_INBOX_PROBLEM[i.state]; }) : null,
+        app.userPubkey ? app.orders.myInbox(app.userPubkey).then((i) => { problem = buyerInboxProblem(i); }) : null,
       ]);
       if (closed) return;
       take(c);
@@ -87,7 +87,14 @@
       loading = false;
     }
   }
-  onMount(load);
+  /** Pressed "Buy" again while this shop's order is still on its way: that one is shown, not a second form. */
+  const underWay = $derived(!busy && !!app.placingWith(merchant));
+  let begun = false;
+  $effect(() => {
+    if (begun || underWay) return;
+    begun = true;
+    untrack(load);
+  });
   // Rates age while somebody types: fetch new ones in place, well before they are too old to use.
   const keepFresh = setInterval(() => {
     if (!checkup || busy) return;
@@ -170,7 +177,8 @@
     }
   }
 
-  async function saveAddress(a: SavedAddress) {
+  async function saveAddress(a: SavedAddress, same: () => boolean) {
+    if (!same()) return;
     const signer = app.signer, pubkey = app.userPubkey;
     if (!signer || !pubkey) { step = 'review'; return; }
     saving = true;
@@ -178,10 +186,11 @@
     try {
       await app.addresses.save(pubkey, signer, a);
       app.addressesChanged();
+      if (!same()) return;
       if (!closed) { saveIt = false; nickname = ''; }
       app.toast('Address saved on this TV, locked to your Nostr key.', 'ok');
     } catch (e) {
-      app.toast(`${(e as Error).message} Your order is not affected.`, 'error');
+      if (same()) app.toast(`${(e as Error).message} Your order is not affected.`, 'error');
     } finally {
       saving = false;
       if (!closed) step = 'review';
@@ -193,11 +202,12 @@
     const d = physical && 'ok' in draft ? draft.ok.delivery : null;
     if (!saveIt || !d || !app.signer || !app.userPubkey) { step = 'review'; return; }
     const toSave: SavedAddress = { nickname: nickname.trim(), delivery: { ...d } };
+    const same = app.samePerson();
     app.router.openDialog({
       kind: 'confirm', title: 'Save this address on this TV?',
       body: `Your phone encrypts it${toSave.nickname ? ` (with its nickname “${toSave.nickname}”)` : ''} to your own Nostr key, and only that locked copy is kept, on this TV only. Using it later takes a tap on your phone.\nSaving sends nothing to a shop or relay. If you lose your Nostr key, the saved address can’t be opened again.`,
       confirmLabel: 'Save on this TV', cancelLabel: 'Don’t save',
-      onConfirm: () => saveAddress(toSave),
+      onConfirm: () => saveAddress(toSave, same),
       onCancel: () => { saveIt = false; step = 'review'; },
     });
   }
@@ -215,10 +225,23 @@
     });
   }
 
-  async function send(d: OrderDraft) {
+  async function send(d: OrderDraft, same = app.samePerson()) {
+    if (!same()) return;
     busy = true;
+    const rev = app.cart.revision(merchant);
+    /** To the order, unless the buyer has gone to look at something else. */
+    const show = (): boolean => {
+      const at = app.router.current.screen;
+      if (at.name !== 'checkout' || at.merchant !== merchant) return false;
+      app.router.push({ name: 'order', orderId: d.orderId });
+      return true;
+    };
     try {
       const r = await app.orders.place(form, d, cart, orHere);
+      // It is spent, whoever is here now. What was changed in it meanwhile stays.
+      const kept = r.state === 'placed' && !app.cart.clearOrdered(merchant, rev);
+      if (r.state === 'placed') app.cartChanged();
+      if (!same()) return;
       if (r.state === 'refused') { app.toast(r.reason, 'error'); return; }
       if (r.state === 'changed') {
         if (closed) return;
@@ -228,16 +251,14 @@
         return;
       }
       if (r.state === 'practice') {
-        app.router.push({ name: 'order', orderId });
-        app.router.openDialog({ kind: 'preview', title: 'DRY RUN: order not sent', body: 'Nothing was signed, encrypted or sent, and no invoice was created. This is the message the shop would have got.', json: asJson(r.messages) });
+        if (show()) app.router.openDialog({ kind: 'preview', title: 'DRY RUN: order not sent', body: 'Nothing was signed, encrypted or sent, and no invoice was created. This is the message the shop would have got.', json: asJson(r.messages) });
         return;
       }
-      app.cart.clearMerchant(merchant);
-      app.cartChanged();
       app.toast(r.waiting || 'The shop’s inbox relay accepted your order.', r.waiting ? 'info' : 'ok');
-      app.router.push({ name: 'order', orderId });
+      if (kept) app.toast('You changed your cart meanwhile, so it’s still there. Look through it before you order again.');
+      show();
     } catch (e) {
-      app.toast((e as Error).message, 'error');
+      if (same()) app.toast((e as Error).message, 'error');
     } finally {
       busy = false;
     }
@@ -246,12 +267,13 @@
   function place() {
     if (!('ok' in draft)) return;
     const d = draft.ok;
+    const same = app.samePerson();
     if (app.mode === 'live') {
       if (!app.signer) { app.router.openDialog({ kind: 'pair' }); return; }
       app.router.openDialog({
         kind: 'confirm', danger: true, title: 'Place a real order?',
         body: `This sends a real order for ${app.satsWithFiat(d.totalSats)} straight to the shop. Your phone will ask you to approve it, up to four times.\nYou pay later, with your phone wallet. The TV never pays anything itself.`,
-        confirmLabel: 'Place real order', onConfirm: () => send(d),
+        confirmLabel: 'Place real order', onConfirm: () => send(d, same),
       });
     } else void send(d);
   }
@@ -271,7 +293,14 @@
     <span class="mode-label" class:live={app.mode === 'live'}>{app.mode === 'live' ? 'LIVE: real order' : 'DRY RUN: nothing will be sent'}</span>
   </header>
 
-  {#if loading}<Loading />
+  {#if underWay}
+    <div class="panel stack" data-key="under-way">
+      <h2>This order is already on its way</h2>
+      <p>This TV is still placing your last order with this shop. {app.mode === 'live' ? 'Approve it on your phone if it asks.' : ''} It opens here when that’s done.</p>
+      <p class="muted">There is nothing to do again.</p>
+      <div class="row"><button class="btn" data-focusable data-autofocus onclick={() => app.router.tabTo({ name: 'orders' })}>All orders</button></div>
+    </div>
+  {:else if loading}<Loading />
   {:else if !cart.length}<p class="empty">Nothing in the cart for this shop.</p>
   {:else if appFirst}
     <!-- Before any of our own checks: the shop wants its orders there, whatever this TV could or couldn't do. -->

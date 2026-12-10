@@ -21,13 +21,15 @@ export interface InvoiceSpec {
   node?: string;
   /** Name a node in the `n` field, whoever signs. */
   names?: string;
+  /** At least this many characters of fields nobody knows. */
+  filler?: number;
 }
 
 export const DEFAULT_PREIMAGE = '11'.repeat(32);
 export const NODE_KEY = '44'.repeat(32);
 export const nodeId = (key = NODE_KEY): string => Buffer.from(secp256k1.getPublicKey(bytes(key), true)).toString('hex');
 
-export function makeInvoice({ sats = 1000, preimage = DEFAULT_PREIMAGE, metadata, at = 1_765_000_000, expiry = 3600, network = 'bc', without = [], twice = [], node = NODE_KEY, names }: InvoiceSpec = {}): string {
+export function makeInvoice({ sats = 1000, preimage = DEFAULT_PREIMAGE, metadata, at = 1_765_000_000, expiry = 3600, network = 'bc', without = [], twice = [], node = NODE_KEY, names, filler = 0 }: InvoiceSpec = {}): string {
   const number = (n: number, words: number) => Array.from({ length: words }, (_, i) => Math.floor(n / 32 ** (words - 1 - i)) % 32);
   const field = (type: number, data: number[]) => [type, ...number(data.length, 2), ...data];
   const hash = (hex: string) => bech32.toWords(bytes(hex));
@@ -39,6 +41,7 @@ export function makeInvoice({ sats = 1000, preimage = DEFAULT_PREIMAGE, metadata
   else words.push(...field(23, hash(sha256(metadata))));
   words.push(...field(6, number(expiry, 3)));
   if (names) words.push(...field(19, bech32.toWords(bytes(names))));
+  for (let left = filler; left > 0; left -= 100) words.push(...field(31, Array.from({ length: 100 }, () => 0)));
   const prefix = `ln${network}${sats === null ? '' : `${sats * 10}n`}`;
   const bits = words.map((w) => w.toString(2).padStart(5, '0')).join('');
   const data = (bits.match(/.{1,8}/g) ?? []).map((b) => parseInt(b.padEnd(8, '0'), 2));

@@ -67,6 +67,7 @@ export class AppState {
 
   signer: RemoteSigner | null = null;
   userPubkey = $state('');
+  #session = 0;
 
   rates = $state<Rates>({});
   /** When those rates were made, in Unix seconds: an order is never priced with old ones. */
@@ -127,7 +128,10 @@ export class AppState {
     this.historyChanged();
     this.cartChanged();
     // The power went after an order was saved and before its cart was emptied? Empty it now.
-    for (const merchant of this.cart.byMerchant().keys()) if (this.history.spent(this.cart.revision(merchant))) { this.cart.clearMerchant(merchant); this.cartChanged(); }
+    for (const merchant of this.cart.byMerchant().keys()) {
+      const rev = this.cart.revision(merchant);
+      if (this.history.spent(rev) && this.cart.clearOrdered(merchant, rev)) this.cartChanged();
+    }
     // Finish whatever was interrupted: an order on its way out, a receipt still owed.
     void this.orders.work();
     setInterval(() => void this.orders.work(), RESUME_EVERY_MS);
@@ -180,6 +184,8 @@ export class AppState {
   /** The orders of whoever is signed in, and nobody else's. */
   myOrders(): OrderRecord[] { void this.historyTick; return ordersOf(this.history.records, this.userPubkey, PREVIEW_BUYER); }
   myOrder(orderId: string): OrderRecord | undefined { return this.myOrders().find((r) => r.orderId === orderId); }
+  /** The order being placed with this shop at the moment, or ''. */
+  placingWith(merchant: string): string { void this.historyTick; return this.orders?.underWay(merchant, this.userPubkey || PREVIEW_BUYER) ?? ''; }
   addressesChanged(): void { this.addressTick++; }
 
   // --- favourite shops ----------------------------------------------------------------------
@@ -218,8 +224,18 @@ export class AppState {
   }
 
   // --- signer -------------------------------------------------------------------------------
+  /** Call this before waiting for anything, and what it returns afterwards: is it still the same person's turn? */
+  samePerson(): () => boolean {
+    const session = this.#session;
+    return () => session === this.#session;
+  }
+
   adopt(signer: RemoteSigner, saved: SavedSession, persist = true): void {
-    if (this.userPubkey !== saved.userPubkey) this.orders?.forget();
+    if (this.userPubkey !== saved.userPubkey) {
+      this.#session++;
+      this.orders?.forget();
+      this.router.closeDialogs();
+    }
     this.signer = signer;
     this.userPubkey = saved.userPubkey;
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
@@ -244,10 +260,13 @@ export class AppState {
     const leaving = this.signer;
     this.signer = null;
     this.userPubkey = '';
+    this.#session++;
     this.orders?.forget();
     this.setMode('dry-run');
     // What is on screen, or typed in at checkout, was theirs.
+    this.toasts = [];
     if (['checkout', 'orders', 'order'].includes(this.router.current.screen.name)) this.router.tabTo({ name: 'home' });
+    else this.router.closeDialogs();
     try { await leaving?.close?.(); } catch { /* ignore */ }
   }
 
@@ -290,15 +309,18 @@ export class AppState {
    * places an order: checkout (and its confirmations) still does that.
    */
   async buyAgain(r: OrderRecord): Promise<void> {
+    const same = this.samePerson();
     let plan: ReorderPlan;
     try {
       plan = await prepareReorder(r, (addresses) => this.catalog.byAddresses(addresses));
     } catch (e) {
-      this.toast(`Couldn’t check the shop’s listings: ${(e as Error).message}`, 'error');
+      if (same()) this.toast(`Couldn’t check the shop’s listings: ${(e as Error).message}`, 'error');
       return;
     }
+    if (!same()) return;
     const issues = plan.issues.map((i) => `• ${describeIssue(i)}`).join('\n');
     const fill = () => {
+      if (!same()) return;
       const n = applyReorder(this.cart, plan);
       this.cartChanged();
       this.router.tabTo({ name: 'cart' });
@@ -307,7 +329,7 @@ export class AppState {
     if (!plan.add.length) {
       this.router.openDialog({
         kind: 'confirm', title: 'Can’t buy this again', body: `${issues}\nNothing was added to your cart.`,
-        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => this.router.push({ name: 'shop', pubkey: r.merchant }),
+        confirmLabel: 'Visit the shop', cancelLabel: 'Close', onConfirm: () => { if (same()) this.router.push({ name: 'shop', pubkey: r.merchant }); },
       });
     } else if (plan.issues.length) {
       this.router.openDialog({

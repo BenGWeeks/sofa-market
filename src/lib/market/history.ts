@@ -56,9 +56,9 @@ export interface PaymentAttempt {
   amountSats: number;
   /** The invoice's own expiry (Unix seconds): until then a wallet can pay it, whatever the shop has said since. */
   expiresAt: number;
-  /** The shop's request runs out earlier than its invoice: not shown from then on. */
-  showUntil?: number;
   offeredAt: number;
+  /** The shop's request (its message id) that this is for. None if it was made from the shop's lightning address without one. */
+  requestId?: string;
   /** The node that signed the invoice. */
   payee: string;
   /** For an invoice from a lightning address: whose, and what they say it is for. */
@@ -117,11 +117,20 @@ export interface OrderRecord {
 export interface Intent { merchant: string; cartRev: string; orderId: string }
 
 export interface Saved { v: 3; orders: OrderRecord[]; intents: Intent[] }
-export interface HistoryStore { load(): unknown; save(all: Saved): void }
+export interface HistoryStore {
+  load(): unknown;
+  save(all: Saved): void;
+  /** Keep a copy of what is stored now, as it is: it is in a form this version doesn't fully read. */
+  setAside?(): void;
+}
 
 export const localHistoryStore = (key = 'sofa-market:orders'): HistoryStore => ({
   load: () => { try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; } },
   save: (all) => localStorage.setItem(key, JSON.stringify(all)),
+  setAside: () => {
+    const raw = localStorage.getItem(key);
+    if (raw !== null && localStorage.getItem(`${key}-old`) === null) localStorage.setItem(`${key}-old`, raw);
+  },
 });
 
 // --- where an order is ----------------------------------------------------------------------------
@@ -137,6 +146,17 @@ export const unresolvedOf = (r: OrderRecord): PaymentAttempt[] => r.attempts.fil
 /** The shop's status says it has gone on from waiting for payment, and it hasn't asked for any since. Its word, not proof. */
 function movedOn(r: OrderRecord): boolean {
   return !!r.orderStatus && ['confirmed', 'processing', 'completed'].includes(r.orderStatus) && r.heard!.status![0] >= (r.request?.at ?? 0);
+}
+
+/**
+ * Is this invoice what the shop wants paid now, and what the buyer agreed to? Any newer request
+ * replaces it, also one for the same amount, as that may want it paid elsewhere. Only a request
+ * that names this very invoice once more changes nothing.
+ */
+export function wanted(r: OrderRecord, a: PaymentAttempt): boolean {
+  const { request } = r;
+  if (a.amountSats !== agreedOf(r)) return false;
+  return request ? request.answer === 'agreed' && (a.requestId === request.id || a.invoice === request.lightning) : !a.requestId;
 }
 
 /** The message that has to reach the shop before its invoice may be shown. */
@@ -167,8 +187,7 @@ export function stepOf(r: OrderRecord, now: number, readAt: number): Step {
     if (reported) return 'reported';
     if (a.expiresAt <= now) return 'ran-out';
     if (untold(r, a.hash)) return 'telling';
-    const wanted = r.request ? r.request.answer === 'agreed' && r.request.amountSats === a.amountSats : a.amountSats === agreedOf(r);
-    if (!wanted || (a.showUntil ?? Infinity) <= now) return 'superseded';
+    if (!wanted(r, a) || (r.request?.expiresAt ?? Infinity) <= now) return 'superseded';
     return Math.abs(now - readAt) <= READ_FRESH_S ? 'pay' : 'unread'; // abs: a TV's clock can jump back
   }
   if (r.request && r.request.answer !== 'agreed') return r.request.answer ? 'declined' : 'new-price';
@@ -182,12 +201,12 @@ const LABELS: Record<Step, string> = {
   cancelled: 'Cancelled', 'cancelled-reported': 'Payment reported after cancellation', 'cancelled-paid': 'Cancelled, but paid',
   paid: 'Paid', 'paid-other': 'Paid, but not the agreed amount',
   sending: 'Not delivered yet', 'moved-on': 'The shop has answered', reported: 'Payment reported',
-  'ran-out': 'The invoice has run out', telling: 'Telling the shop', superseded: 'Don’t pay now', unread: 'Ready to pay', pay: 'Ready to pay',
+  'ran-out': 'The invoice has run out', telling: 'Telling the shop', superseded: 'Don’t pay now', unread: 'Check before paying', pay: 'Ready to pay',
   'new-price': 'New price from the shop', declined: 'Waiting for new terms', stuck: 'No invoice yet', answered: 'The shop has answered', waiting: 'Waiting for the shop',
 };
 /** Where an order is, in a few words for the list and the order's own page. */
-export function progress(r: OrderRecord, now = Date.now() / 1000): string {
-  const step = stepOf(r, now, now);
+export function progress(r: OrderRecord, now = Date.now() / 1000, readAt = 0): string {
+  const step = stepOf(r, now, readAt);
   if (step === 'cancelled' && r.cancelled === 'shop') return 'Cancelled by the shop';
   // Once it is paid, or the shop has gone on, what the shop says about it is the news.
   const said = r.shippingStatus ?? (r.orderStatus === 'pending' ? undefined : r.orderStatus);
@@ -218,7 +237,7 @@ const FIELDS = new Set<string>([
   'orderStatus', 'shippingStatus', 'request', 'attempts', 'problem', 'cancelled', 'cancelledAt', 'cancelNotice',
 ] satisfies (keyof OrderRecord)[]);
 const ATTEMPT_FIELDS = new Set<string>([
-  'hash', 'invoice', 'amountSats', 'expiresAt', 'showUntil', 'offeredAt', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice',
+  'hash', 'invoice', 'amountSats', 'expiresAt', 'offeredAt', 'requestId', 'payee', 'provider', 'verifyUrl', 'notPaid', 'saidPaidAt', 'settledAt', 'provenAt', 'preimage', 'receipt', 'notice',
 ] satisfies (keyof PaymentAttempt)[]);
 
 function assertSafe(r: OrderRecord): void {
@@ -267,6 +286,7 @@ export class OrderHistory {
     this.lock = lock;
     const loaded = this.store?.load() as Partial<Saved> | unknown[] | null | undefined;
     const version = Array.isArray(loaded) ? 1 : Number(loaded?.v) || 0, list = Array.isArray(loaded) ? loaded : loaded?.orders;
+    if (version < 3) this.store?.setAside?.();
     this.records = Array.isArray(list) ? list.map((r) => revive(r, version)).filter((r): r is OrderRecord => r !== null) : [];
     const intents = Array.isArray(loaded) ? [] : loaded?.intents;
     this.intents = Array.isArray(intents) ? intents.filter((i) => [i?.merchant, i?.cartRev, i?.orderId].every((x) => typeof x === 'string')) : [];

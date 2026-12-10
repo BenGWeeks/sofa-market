@@ -70,14 +70,17 @@ export interface MailboxOptions {
   waitMs?: number;
   graceMs?: number;
   maxEvents?: number;
+  smallestPage?: number;
 }
 
+/** No real relay sends fewer than this many at a time. */
+const SMALLEST_PAGE = 20;
 /** Per question and relay. An inbox is anybody's to write to, so reading one has to end somewhere. */
 export const MAX_EVENTS = 4000, MAX_PAGES = 40, MAX_CHARS = 16_000_000;
 const LOGIN_FIRST = /^(auth-required|restricted)/;
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
 
-export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, graceMs = 2500, maxEvents = MAX_EVENTS }: MailboxOptions = {}): Mailbox {
+export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, graceMs = 2500, maxEvents = MAX_EVENTS, smallestPage = SMALLEST_PAGE }: MailboxOptions = {}): Mailbox {
   async function connect(url: string): Promise<Relay> {
     const relay = new Relay(url, { verifyEvent, websocketImplementation: webSocket ?? WebSocket });
     relay.onnotice = () => {}; // never log what a relay says
@@ -106,7 +109,7 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
   /** One relay's answer, newest first; `all` goes back page by page until there is nothing older. */
   async function read(relay: Relay, filters: Filter[], into: Map<string, NostrEvent>, all: boolean): Promise<{ done: boolean; reason: string; cut: boolean }> {
     const here = new Set<string>();
-    let chars = 0, until = Infinity;
+    let chars = 0, until = Infinity, biggest = smallestPage, skipped = false;
     for (let page = 0; page < MAX_PAGES; page++) {
       let oldest = Infinity, news = 0, got = 0;
       const r = await collect(relay, until === Infinity ? filters : filters.map((f) => ({ ...f, until })), (ev) => {
@@ -120,7 +123,10 @@ export function makeMailbox({ ordering = ORDERING, webSocket, waitMs = 10_000, g
       });
       if (!r.done) return { ...r, cut: false };
       if (here.size >= maxEvents || chars >= MAX_CHARS) return { ...r, cut: true };
-      if (!all || !got) return { ...r, cut: false };
+      if (!all || !got) return { ...r, cut: skipped };
+      // A whole page of nothing but that one second: it may hold more than a page does, and those are stepped over.
+      if (oldest === until && got >= biggest) skipped = true;
+      biggest = Math.max(biggest, got);
       // The same second again, as a page may have ended in the middle of it; then before it.
       until = news && oldest < until ? oldest : oldest - 1;
     }

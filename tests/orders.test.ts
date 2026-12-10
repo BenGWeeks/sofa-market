@@ -1,8 +1,8 @@
 /** An order from checkout to receipt, against a market in memory (helpers/world). */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encrypt, getConversationKey } from 'nostr-tools/nip44';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
-import { hasWork, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, READ_FRESH_S, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
+import { hasWork, localHistoryStore, MAX_PRACTICE, OrderHistory, ordersOf, progress, provenOf, READ_FRESH_S, unresolvedOf, type OrderRecord, type Saved } from '../src/lib/market/history';
 import { WATCH_S } from '../src/lib/market/orders';
 import { Cart } from '../src/lib/market/cart';
 import { parseProduct } from '../src/lib/market/parse';
@@ -13,9 +13,9 @@ import { createRumor, giftWrap } from '../src/lib/nostr/giftwrap';
 import { MERCHANT, MERCHANT_SK, fakeSigner, signed } from './helpers/fakes';
 import { DEFAULT_PREIMAGE, makeInvoice, nodeId, sha256 } from './helpers/invoice';
 import { chat, paymentRequest, shippingUpdate, statusUpdate, wrapFrom } from './helpers/shop';
-import { DIRECTORY, MARKET, MUG, MY_INBOX, NOW, ORDER_ID, READ, SHIP, SHOP_INBOX, World, inboxList, listing, profile, shippingEvent, without } from './helpers/world';
+import { DIRECTORY, MARKET, MUG, MY_INBOX, MY_SECOND, NOW, ORDER_ID, READ, SHIP, SHOP_INBOX, World, inboxList, listing, profile, shippingEvent, without } from './helpers/world';
 
-const TOTAL = 21_000 + 500 + 2_000;
+const TOTAL = 21_000 + 500 + 2_000, OTHER_BUYER = 'e'.repeat(64);
 /** What the TV has to say no to, with the reason. Never anything signed or sent. */
 async function refused(w: World, why: RegExp, form = w.form()) {
   let reason = '';
@@ -407,7 +407,8 @@ describe('the shop’s payment request', () => {
     const w = await placed(), { now } = w;
     await w.shopSays(request(w, { expiration: now + 60 }));
     await w.orders.check();
-    expect(w.due).toMatchObject({ showUntil: now + 60, expiresAt: now + 3600 });
+    expect(w.due).toMatchObject({ requestId: w.record.request!.id, expiresAt: now + 3600 });
+    expect(w.record.request!.expiresAt).toBe(now + 60);
     w.now += 60;
     expect(w.step).toBe('superseded');
     // A wallet that has scanned it can still pay it, so "not paid" isn't an answer yet.
@@ -424,16 +425,77 @@ describe('the shop’s payment request', () => {
     expect((await x.shopReads()).at(-1)!.rumor).toMatchObject({ kind: 14, content: 'A new invoice, please', tags: [['p', MERCHANT], ['subject', ORDER_ID]] });
   });
 
-  it('a second request for the same amount doesn’t replace an invoice being paid', async () => {
+  it.each<[string, (w: World) => Parameters<typeof request>[1]]>([
+    ['another invoice', (w) => ({ pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, preimage: '33'.repeat(32) })]] })],
+    ['a lightning address', () => ({ pay: [['payment', 'lightning', 'till@wallet.example']] })],
+    ['something other than Lightning', () => ({ pay: [['payment', 'bitcoin', 'bc1qexample']] })],
+    ['the same invoice, for less time', (w) => ({ pay: [['payment', 'lightning', w.current!.invoice]], expiration: w.now + 40 })],
+  ])('a newer request for the same amount takes the old code away: it now names %s', async (name, terms) => {
+    const w = await placed();
+    await w.shopSays(request(w));
+    await w.orders.check();
+    const { hash } = w.due!;
+    w.now += 5;
+    await w.shopSays(request(w, terms(w)));
+    expect(await w.orders.check()).toBe('');
+    const same = name.startsWith('the same');
+    expect(w.step).toBe(same ? 'pay' : 'superseded');
+    w.now += 40;
+    await w.orders.check();
+    expect(w.step).toBe('superseded');
+    // Nothing else is offered, or fetched, until the first is done with.
+    expect(w.record.attempts.map((a) => a.hash)).toEqual([hash]);
+    expect(w.provider.invoices).toEqual([]);
+  });
+
+  it('a request sent twice, naming the same invoice, changes nothing', async () => {
     const w = await placed();
     await w.shopSays(request(w));
     await w.orders.check();
     const { invoice } = w.due!;
     w.now += 5;
-    const again = request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, preimage: '33'.repeat(32) })]] });
-    await w.shopSays(again);
+    await w.shopSays(request(w, { pay: [['payment', 'lightning', invoice]] }));
     await w.orders.check();
     expect(w.due!.invoice).toBe(invoice);
+    expect(w.record.attempts).toHaveLength(1);
+  });
+
+  it('a request takes away the invoice from the shop’s address too, and one the shop wasn’t told of yet is never sent', async () => {
+    const w = await invoiced();
+    w.now += 5;
+    await w.shopSays(request(w));
+    await w.orders.check();
+    expect([w.step, w.record.attempts.length]).toEqual(['superseded', 1]);
+
+    const x = new World();
+    x.publish(READ, profile([['payment_preference', 'lud16']]));
+    await x.place();
+    await x.shopSays(says(x, 'pending'));
+    for (const u of SHOP_INBOX) x.relay(u).refuses = 'blocked';
+    await x.orders.check();
+    expect(x.step).toBe('telling');
+    x.now += 5;
+    const wanted = makeInvoice({ sats: TOTAL, at: x.now, preimage: '35'.repeat(32) });
+    await x.shopSays(request(x, { pay: [['payment', 'lightning', wanted]] }));
+    await x.orders.check();
+    for (const u of SHOP_INBOX) x.relay(u).refuses = undefined;
+    await x.orders.work();
+    expect(x.record.outbox).toEqual([]);
+    expect(await typesSent(x)).toEqual(['16/1']);
+    expect(x.record.attempts).toMatchObject([{ notPaid: true }, { invoice: wanted }]);
+    expect(x.due!.invoice).toBe(wanted); // the first was never shown, so there is nothing to ask about it
+  });
+
+  it('a newer request waits until the first invoice is done with', async () => {
+    const w = await placed();
+    await w.shopSays(request(w));
+    await w.orders.check();
+    const { invoice } = w.due!;
+    w.now += 5;
+    await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, preimage: '33'.repeat(32) })]] }));
+    await w.orders.check();
+    expect(w.step).toBe('superseded');
+    await expect(w.orders.sayNotPaid(ORDER_ID, w.current!.hash)).rejects.toThrow(/can still be paid/);
     w.now += 3596; // the first has run out
     await w.orders.check();
     expect(w.step).toBe('ran-out');
@@ -554,6 +616,70 @@ describe('paying: what is said, what is reported and what is proven are three th
     expect(await receipts(w)).toEqual([]);
     await w.orders.prove(ORDER_ID, ` ${DEFAULT_PREIMAGE.toUpperCase().replace(/(.{8})/g, '$1 ')}`);
     expect((await receipts(w)).map((r) => r.tags[3])).toEqual([['payment', 'lightning', invoice, DEFAULT_PREIMAGE]]);
+  });
+
+  describe('"I didn’t pay it" after "I’ve paid"', () => {
+    const texts = async (w: World) => (await w.shopReads()).filter((m) => m.rumor.kind === 14).map((m) => m.rumor.content);
+    it('not delivered yet: that message isn’t sent any more, and the shop is told in case a relay had it', async () => {
+      const w = await shopInvoice(), { hash } = w.due!;
+      for (const u of SHOP_INBOX) w.relay(u).refuses = 'error: try later';
+      await w.orders.sayPaid(ORDER_ID, hash);
+      expect(w.record.outbox.map((o) => o.what)).toContain('paid');
+      w.now += 4000;
+      for (const u of SHOP_INBOX) w.relay(u).refuses = undefined;
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      expect(w.record.outbox).toEqual([]);
+      expect(w.record.attempts).toMatchObject([{ notPaid: true }]);
+      expect(w.record.attempts[0]).not.toHaveProperty('notice');
+      await w.orders.work();
+      expect(await texts(w)).toEqual([expect.stringContaining(`I haven’t paid the invoice with payment hash ${hash}`)]);
+    });
+    it('already delivered: it is put right, or nothing changes if the phone says no', async () => {
+      const w = await shopInvoice(), { hash } = w.due!, { signEvent } = w.phone;
+      await w.orders.sayPaid(ORDER_ID, hash);
+      w.now += 4000;
+      w.phone.signEvent = async () => { throw new Error('denied'); };
+      const before = w.record;
+      await expect(w.orders.sayNotPaid(ORDER_ID, hash)).rejects.toThrow(/Your phone said no/);
+      expect(w.record).toEqual(before);
+      expect(w.step).toBe('reported');
+      w.phone.signEvent = signEvent;
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      expect(await texts(w)).toEqual([expect.stringContaining('I’ve paid'), expect.stringContaining('I haven’t paid')]);
+    });
+    it('never put in an envelope: there is nothing to put right', async () => {
+      const w = await shopInvoice(), { hash } = w.due!, { signEvent } = w.phone;
+      w.phone.signEvent = async () => { throw new Error('denied'); };
+      await expect(w.orders.sayPaid(ORDER_ID, hash)).rejects.toThrow();
+      w.phone.signEvent = signEvent;
+      w.now += 4000;
+      await w.orders.sayNotPaid(ORDER_ID, hash);
+      await w.orders.work();
+      expect(await texts(w)).toEqual([]);
+    });
+  });
+
+  it('the proof still counts after "I didn’t pay it", and once the shop has moved on', async () => {
+    const w = await shopInvoice(), { hash } = w.due!;
+    w.now += 4000;
+    await w.shopSays(says(w, 'processing'));
+    await w.orders.check();
+    expect(w.step).toBe('moved-on');
+    await w.orders.sayNotPaid(ORDER_ID, hash);
+    expect(w.current).toMatchObject({ notPaid: true });
+    await w.orders.prove(ORDER_ID, DEFAULT_PREIMAGE);
+    expect(w.step).toBe('paid');
+    expect(await receipts(w)).toHaveLength(1);
+  });
+
+  it('an invoice too long for a code is not offered, and says why', async () => {
+    for (const [filler, step] of [[2700, 'pay'], [3300, 'stuck'], [4500, 'stuck']] as const) {
+      const w = new World();
+      await w.place();
+      await w.shopSays(request(w, { pay: [['payment', 'lightning', makeInvoice({ sats: TOTAL, at: w.now, filler })]] }));
+      await w.orders.check();
+      expect([w.step, w.record.problem], String(filler)).toEqual([step, step === 'pay' ? undefined : 'The invoice can’t be used. It is too long to show as a QR code.']);
+    }
   });
 
   it('storage itself refuses a receipt without proof', async () => {
@@ -948,6 +1074,30 @@ describe('interrupted, at every step, there is still only one order', () => {
     expect(await only(w)).toBe(1);
   });
 
+  it('while an order with a shop is being placed, no other is, whatever cart or number it comes from', async () => {
+    const w = new World(), agreed = await w.draft(), changes: string[] = [];
+    w.deps.onChange = () => { changes.push(w.orders.underWay(MERCHANT, w.phone.pubkey)); };
+    const { signEvent } = w.phone;
+    let approve = () => {};
+    w.phone.signEvent = async (t) => { await new Promise<void>((r) => { approve = r; }); return signEvent(t); };
+    const first = w.orders.place(w.form(), agreed, w.cartLines);
+    expect(changes).toEqual([ORDER_ID]);
+    expect(w.orders.underWay(MERCHANT, OTHER_BUYER)).toBe('');
+    const form = w.form({ orderId: 'second' });
+    expect(await w.orders.place(form, await w.draft(form), w.cartLines.map((l) => ({ ...l, rev: 'changed' })))).toMatchObject({ state: 'refused', reason: expect.stringMatching(/already being placed/) });
+    w.phone.signEvent = signEvent;
+    await vi.waitFor(() => { approve(); expect(w.history.records).toHaveLength(1); });
+    expect((await first).state).toBe('placed');
+    expect(w.orders.underWay(MERCHANT, w.phone.pubkey)).toBe('');
+    expect(changes.at(-1)).toBe('');
+    expect(await only(w)).toBe(1);
+    // A refusal ends it too.
+    const x = new World(), terms = await x.draft();
+    x.phone.signEvent = async () => { throw new Error('denied'); };
+    expect((await x.orders.place(x.form(), terms, x.cartLines)).state).toBe('refused');
+    expect(x.orders.underWay(MERCHANT, x.phone.pubkey)).toBe('');
+  });
+
   it('all the shop’s relays dead: kept, tried again for a day, then only when asked', async () => {
     const w = new World();
     for (const u of SHOP_INBOX) w.relay(u).down = true;
@@ -1090,8 +1240,10 @@ describe('no order without a known total', () => {
   const cases: [string, string[][], RegExp][] = [
     ['a weight limit', [['weight-max', '2', 'kg']], /weight or size limit/], ['a size limit', [['dim-max', '10x10x10', 'cm']], /weight or size limit/],
     ['a price by weight', [['price-weight', '100', 'SATS', 'kg']], /depends on the weight/], ['by size', [['price-volume', '1', 'SATS', 'l']], /depends on the weight, size/], ['by distance', [['price-distance', '1', 'SATS', 'km']], /or distance/],
-    ['one region', [['region', 'GB-SCT']], /only part of a country/], ['pickup from nowhere', [['service', 'local-pickup']], /where to pick things up/], ['pickup with only a map square', [['service', 'pickup'], ['g', 'gcpvj0']], /where to pick things up/],
-    ['no country', [['country']], /where it delivers/], ['no service', [['service']], /where it delivers, or how/],
+    ['one region', [['region', 'GB-SCT']], /only part of a country/], ['pickup from nowhere', [['service', 'Pickup']], /where to pick things up/], ['pickup with only a map square', [['service', 'pickup'], ['g', 'gcpvj0']], /where to pick things up/],
+    ['no country', [['country']], /where it delivers/], ['no service', [['service']], /where it delivers, or how/], ['a service nobody knows', [['service', 'drone']], /where it delivers, or how/],
+    ['no name', [['title']], /no name/], ['a blank name', [['title', ' ']], /no name/], ['an empty price', [['price', '', 'SATS']], /price can’t be read/], ['a price that isn’t plain', [['price', '0x10', 'SATS']], /price can’t be read/],
+    ['a price in words', [['price', 'free', 'SATS']], /lists no/], ['out of date', [['expiration', String(NOW)]], /lists no/],
   ];
   it('a shipping option this TV can’t price or promise isn’t offered, and nothing can be sent', async () => {
     for (const [name, tags, why] of cases) {
@@ -1107,6 +1259,48 @@ describe('no order without a known total', () => {
       expect((await x.orders.place(x.form(), agreed, x.cartLines)).state, name).toBe('refused');
       expect(x.phone.calls).toEqual([]);
     }
+  });
+  it('an extra cost counts as nothing only if it was left out', async () => {
+    const extra = (...v: string[]) => signed(MERCHANT_SK, 30402, [...without(listing(), 'shipping_option').tags, ['shipping_option', SHIP, ...v]], '', NOW);
+    for (const [v, sats] of [[[], 0], [[''], 0], [['0'], 0], [['12.5'], 13]] as [string[], number][]) {
+      const w = new World();
+      w.publish(READ, extra(...v));
+      expect((await w.draft()).shippingSats, v.join()).toBe(2000 + sats);
+    }
+    for (const v of ['500 sats', 'free', '-5', 'NaN', '1e999', ' ']) {
+      const w = new World();
+      w.publish(READ, extra(v));
+      await refused(w, /extra cost for one of these things can’t be read/);
+      // The same through a collection.
+      const x = new World(), all = `30405:${MERCHANT}:all`;
+      x.publish(READ, signed(MERCHANT_SK, 30402, [...without(listing(), 'shipping_option').tags, ['shipping_option', all, v]], '', NOW), signed(MERCHANT_SK, 30405, [['d', 'all'], ['title', 'All'], ['shipping_option', SHIP]], '', NOW));
+      await refused(x, /extra cost for one of these things can’t be read/);
+    }
+    const w = new World();
+    w.publish(READ, signed(MERCHANT_SK, 30402, [...without(listing(), 'price').tags, ['price', '', 'SATS']], '', NOW));
+    await refused(w, /can’t read the price/);
+  });
+  it('a shipping option or collection that was taken back, has run out or wasn’t read to the end doesn’t count', async () => {
+    const all = `30405:${MERCHANT}:all`, collection = (tags: string[][] = []) => signed(MERCHANT_SK, 30405, [['d', 'all'], ['title', 'All'], ['shipping_option', SHIP], ...tags], '', NOW - 1000);
+    const through = signed(MERCHANT_SK, 30402, [...without(listing(), 'shipping_option').tags, ['shipping_option', all]], '', NOW);
+    const gone = (tag: string[], at = NOW - 500) => signed(MERCHANT_SK, 5, [tag], '', at);
+    const viaCollection = () => { const w = new World(); w.publish(READ, through, collection()); return w; };
+    expect((await viaCollection().checkUp()).blockers).toEqual([]);
+    for (const w of [new World(), viaCollection()]) {
+      w.publish([READ[0]!], gone(['a', SHIP]));
+      await refused(w, /lists no/);
+    }
+    for (const tag of [['a', all], ['e', collection().id]]) { const w = viaCollection(); w.publish([READ[0]!], tag[0] === 'e' ? gone(['e', w.relay(READ[0]!).events.find((e) => e.kind === 30405)!.id]) : gone(tag)); await refused(w, /lists no/); }
+    const ended = viaCollection();
+    ended.publish(READ, collection([['expiration', String(NOW - 1)]]));
+    await refused(ended, /lists no/);
+    // Deleted and then listed again counts; somebody else's deletion doesn't.
+    const back = new World();
+    back.publish(READ, gone(['a', SHIP], NOW - 2000), signed(generateSecretKey(), 5, [['a', SHIP]], '', NOW));
+    expect((await back.checkUp()).blockers).toEqual([]);
+    const cut = new World(), ask = cut.mailbox.ask;
+    cut.mailbox.ask = async (relays, filters, must) => ({ ...(await ask(relays, filters, must)), cut: filters[0]!.kinds![0] === 30406 });
+    await refused(cut, /Couldn’t read the shop’s shipping options/);
   });
   it('another option that can be priced is still offered', async () => {
     const w = new World(), air = `30406:${MERCHANT}:air`, ev = signed(MERCHANT_SK, 30402, [...listing().tags, ['shipping_option', air]], '', NOW);
@@ -1286,9 +1480,9 @@ describe('reading the buyer’s inbox', () => {
     const w = new World();
     await w.place();
     w.relay(MY_INBOX).down = true;
-    expect(await w.orders.check()).toMatch(/your own inbox relays/);
+    expect(await w.orders.check()).toMatch(/no full answer from my-inbox\.example\. .*remove it from your message relays/);
   });
-  it('a phone that says no is asked again, then left in peace; the rest is still read', async () => {
+  it('a phone that won’t open a message is only asked when the buyer checks; until it has, no code shows', async () => {
     const w = new World();
     await w.place();
     await w.shopSays(request(w));
@@ -1296,12 +1490,17 @@ describe('reading the buyer’s inbox', () => {
     let asked = 0;
     w.phone.nip44Decrypt = async (peer, text) => { if (text === shopWrap.content) { asked++; throw new Error('rejected'); } return nip44Decrypt(peer, text); };
     expect(await w.orders.check()).toMatch(/wouldn’t open/);
-    for (let i = 0; i < 5; i++) await w.orders.check();
-    expect(asked).toBe(3);
-    w.phone.nip44Decrypt = nip44Decrypt;
-    w.restart();
+    for (let i = 0; i < 5; i++) { expect(await w.orders.check()).toMatch(/wouldn’t open/); await w.orders.check(ORDER_ID, true); }
+    expect(asked).toBe(6); // once for each press
+    expect(w.orders.readAt).toBe(0);
+    // It isn't in the way of the rest.
+    await w.shopSays(says(w, 'processing'));
     await w.orders.check();
-    expect(w.due).not.toBeNull();
+    expect(w.record.orderStatus).toBe('processing');
+    expect(w.record.request).toBeUndefined();
+    w.phone.nip44Decrypt = nip44Decrypt;
+    expect(await w.orders.check()).toBe('');
+    expect(w.record.request).toBeDefined();
   });
   it('gets through a busy inbox in steps, and a chatty shop doesn’t fill the memory', async () => {
     const w = new World();
@@ -1312,6 +1511,7 @@ describe('reading the buyer’s inbox', () => {
     let rounds = 0;
     while (/more messages in your inbox/.test(await w.orders.check())) rounds++;
     expect(rounds).toBe(Math.ceil((MAX_PER_SHOP + 12) / MAX_OPENED) - 1);
+    expect(w.due).not.toBeNull(); // though it was the first to go when room was made
     expect(w.orders.conversation(ORDER_ID)).toHaveLength(MAX_PER_SHOP);
     w.phone.calls.length = 0;
     await w.orders.check();
@@ -1405,7 +1605,7 @@ describe('one cart, one order', () => {
     expect(await checkout(w, cart).go()).toMatchObject({ state: 'refused', reason: expect.stringMatching(/already been placed/) });
     expect(await orders(w)).toBe(1);
     // Wanting the same thing again is fine: that is a new cart.
-    cart.clearMerchant(MERCHANT);
+    cart.clearOrdered(MERCHANT, cart.revision(MERCHANT));
     cart.add(parseProduct(listing(), NOW)!);
     expect((await checkout(w, cart).go()).state).toBe('placed');
     expect(await orders(w)).toBe(2);
@@ -1511,7 +1711,7 @@ describe('a code to pay shows only with the shop’s latest word', () => {
     w.restart();
     expect(w.step).toBe('unread');
     w.relay(MY_INBOX).down = true;
-    expect(await w.orders.check()).toMatch(/inbox relays/);
+    expect(await w.orders.check()).toMatch(/Couldn’t read all of your inbox/);
     expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
     w.relay(MY_INBOX).down = false;
     await w.orders.check();
@@ -1532,6 +1732,55 @@ describe('a code to pay shows only with the shop’s latest word', () => {
     w.phone.nip44Decrypt = nip44Decrypt;
     await w.orders.check();
     expect(w.step).toBe('cancelled');
+  });
+
+  describe('every inbox relay of the buyer’s has to answer, to the end', () => {
+    const gaps: [string, (w: World, on: boolean) => void, RegExp][] = [
+      ['one of them is down', (w, on) => { w.relay(MY_SECOND).down = on; }, /no full answer from my-second-inbox\.example\. .*remove it from your message relays in your Nostr app/],
+      ['one of them holds more than this TV reads', (w, on) => { w.relay(MY_SECOND).cut = on; }, /more messages than this TV can look through/],
+      ['one of them can’t be used from here', (w, on) => { w.publish([DIRECTORY], signed(w.buyerSk, 10050, [MY_INBOX, MY_SECOND, ...(on ? ['ws://old.example'] : [])].map((r) => ['relay', r]), '', w.now)); (w.orders as unknown as { ownInbox: null }).ownInbox = null; }, /names old\.example, which this TV can’t read/],
+    ];
+    const two = (w: World) => w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, MY_SECOND]));
+    it.each(gaps)('%s: the code goes at once, and comes back when it is read', async (_name, gap, why) => {
+      const w = await invoiced(two);
+      expect(w.step).toBe('pay');
+      w.now += 5;
+      gap(w, true);
+      expect(await w.orders.check(ORDER_ID, true)).toMatch(why);
+      expect([w.step, w.orders.readAt]).toEqual(['unread', 0]);
+      gap(w, false);
+      expect(await w.orders.check(ORDER_ID, true)).toBe('');
+      expect(w.step).toBe('pay');
+    });
+    it.each(gaps)('%s: no invoice is fetched, but a cancellation counts', async (_name, gap, why) => {
+      const w = new World();
+      w.publish(READ, profile([['payment_preference', 'lud16']]));
+      two(w);
+      await w.place();
+      await w.shopSays(says(w, 'pending'));
+      gap(w, true);
+      expect(await w.orders.check()).toMatch(why);
+      expect([w.step, w.provider.invoices, w.record.attempts]).toEqual(['answered', [], []]);
+      w.now += 5;
+      await w.shopSays(says(w, 'cancelled'));
+      expect(await w.orders.check()).toMatch(why);
+      expect(w.step).toBe('cancelled');
+    });
+    it('a dead relay taken off the list isn’t missed any more', async () => {
+      const w = await invoiced(two);
+      w.relay(MY_SECOND).down = true;
+      await w.orders.check();
+      expect(w.step).toBe('unread');
+      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX], w.now));
+      expect(await w.orders.check()).toBe('');
+      expect(w.step).toBe('pay');
+    });
+    it('a list with a relay this TV can’t read: no order, and it says which', async () => {
+      const w = new World();
+      w.publish([DIRECTORY], inboxList(w.buyerSk, [MY_INBOX, 'ws://old.example']));
+      expect(await w.place()).toMatchObject({ state: 'refused', reason: expect.stringMatching(/names old\.example, which this TV can’t read.*Nothing was sent/) });
+      expect(w.history.records).toEqual([]);
+    });
   });
 
   it('reading again finds a cancellation and new terms, also in a wrap dated two days back', async () => {
@@ -1709,6 +1958,24 @@ describe('order records', () => {
     h.remove('p');
     expect(h.records).toHaveLength(1);
     expect(opened({ v: 3, orders: [{ orderId: 'x' }, 3], intents: 'no' }).records).toEqual([]);
+  });
+
+  it('the original data of an older version is put aside as it was, once', () => {
+    const disk = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => disk.get(k) ?? null, setItem: (k: string, v: string) => void disk.set(k, v) });
+    try {
+      const open = () => new OrderHistory(localHistoryStore('orders')).open({ held: true }), old = JSON.stringify({ v: 2, orders: [{ orderId: 'o', merchant: MERCHANT, buyer: 'b', lines: [], totalSats: 5, mode: 'live', cartRev: 'r', attempts: [{ hash: 'h' }] }] });
+      open().intend(MERCHANT, 'r');
+      expect([...disk.keys()]).toEqual(['orders']); // nothing old: nothing to put aside
+      disk.set('orders', old);
+      open().intend(MERCHANT, 'r');
+      expect(JSON.parse(disk.get('orders')!)).toMatchObject({ v: 3, orders: [{ orderId: 'o', mode: 'unclear' }] });
+      expect(disk.get('orders-old')).toBe(old);
+      open();
+      disk.set('orders', '[]');
+      open();
+      expect(disk.get('orders-old')).toBe(old);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('only practice orders make room for new ones, however old or finished the others are', async () => {

@@ -24,7 +24,7 @@ export interface CartLine {
   stock: number | null;
   /**
    * Which version of this shop's cart this is: the same on all its lines, and new after every
-   * change. An order remembers the one it was made from, so the same cart can't be ordered twice.
+   * real change, but not when pressing a button left all as it was. An order remembers the one it was made from, so the same cart can't be ordered twice.
    */
   rev: string;
 }
@@ -61,7 +61,7 @@ export class Cart {
     const loaded = this.store?.load();
     this.lines = Array.isArray(loaded) ? loaded.filter(isLine).map((l) => ({ ...l, quantity: Math.min(MAX_QTY, l.quantity) })) : [];
     // Saved by a version that didn't have them.
-    for (const l of this.lines) if (typeof l.rev !== 'string' || !l.rev) this.changed(l.merchant);
+    for (const l of this.lines) if (typeof l.rev !== 'string' || !l.rev) this.renew(l.merchant);
     return this;
   }
 
@@ -71,10 +71,19 @@ export class Cart {
     return this.lines.find((l) => l.merchant === merchant)?.rev ?? '';
   }
 
-  private changed(merchant: string): void {
+  private renew(merchant: string): void {
     const rev = crypto.randomUUID();
     for (const l of this.lines) if (l.merchant === merchant) l.rev = rev;
     this.persist();
+  }
+  /** Everything in this shop's cart but the version. */
+  private contents(merchant: string): string {
+    return JSON.stringify(this.forMerchant(merchant).map((l) => ({ ...l, rev: '' })));
+  }
+  private change(merchant: string, how: () => void): void {
+    const before = this.contents(merchant);
+    how();
+    if (this.contents(merchant) !== before) this.renew(merchant);
   }
 
   /** Most you can buy: the listed stock, if any (pre-orders and unknown stock cap at MAX_QTY). */
@@ -85,22 +94,23 @@ export class Cart {
   add(p: Product, quantity = 1): number {
     this.assertOpen();
     const cap = p.visibility === 'pre-order' ? MAX_QTY : Cart.cap(p.stock);
-    const existing = this.lines.find((l) => l.address === p.address);
-    if (existing && cap === 0) {
-      this.lines = this.lines.filter((l) => l !== existing); // sold out since it was added
-    } else if (existing) {
-      existing.quantity = Math.min(cap, existing.quantity + quantity);
-      existing.price = p.price;
-      existing.shipping = p.shipping;
-      existing.stock = p.visibility === 'pre-order' ? null : p.stock;
-      existing.format = p.format;
-    } else if (cap > 0) {
-      this.lines.push({
-        address: p.address, merchant: p.pubkey, title: p.title, image: p.images[0]?.url ?? '', price: p.price,
-        quantity: Math.min(cap, quantity), format: p.format, shipping: p.shipping, stock: p.visibility === 'pre-order' ? null : p.stock, rev: '',
-      });
-    }
-    this.changed(p.pubkey);
+    this.change(p.pubkey, () => {
+      const existing = this.lines.find((l) => l.address === p.address);
+      if (existing && cap === 0) {
+        this.lines = this.lines.filter((l) => l !== existing); // sold out since it was added
+      } else if (existing) {
+        existing.quantity = Math.min(cap, existing.quantity + quantity);
+        existing.price = p.price;
+        existing.shipping = p.shipping;
+        existing.stock = p.visibility === 'pre-order' ? null : p.stock;
+        existing.format = p.format;
+      } else if (cap > 0) {
+        this.lines.push({
+          address: p.address, merchant: p.pubkey, title: p.title, image: p.images[0]?.url ?? '', price: p.price,
+          quantity: Math.min(cap, quantity), format: p.format, shipping: p.shipping, stock: p.visibility === 'pre-order' ? null : p.stock, rev: '',
+        });
+      }
+    });
     return this.lines.find((l) => l.address === p.address)?.quantity ?? 0;
   }
 
@@ -115,9 +125,10 @@ export class Cart {
     const line = this.lines.find((l) => l.address === address);
     if (!line) return;
     const most = Math.min(Cart.cap(line.stock), Math.floor(quantity));
-    if (most <= 0) this.lines = this.lines.filter((l) => l !== line);
-    else line.quantity = most;
-    this.changed(line.merchant);
+    this.change(line.merchant, () => {
+      if (most <= 0) this.lines = this.lines.filter((l) => l !== line);
+      else line.quantity = most;
+    });
   }
 
   remove(address: string): void {
@@ -135,10 +146,13 @@ export class Cart {
     return this.lines.filter((l) => l.merchant === merchant);
   }
 
-  clearMerchant(merchant: string): void {
+  /** Empty this shop's cart after ordering version `rev` of it. False if it has changed since: then it stays. */
+  clearOrdered(merchant: string, rev: string): boolean {
     this.assertOpen();
+    if (this.revision(merchant) !== rev) return false;
     this.lines = this.lines.filter((l) => l.merchant !== merchant);
     this.persist();
+    return true;
   }
 
   get count(): number {

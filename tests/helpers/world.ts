@@ -26,12 +26,12 @@ export const READ = ['wss://read-one.example', 'wss://read-two.example'];
 export const MARKET = READ[1]!;
 export const DIRECTORY = 'wss://directory.example';
 export const SHOP_INBOX = ['wss://shop-inbox.example', 'wss://shop-inbox-two.example'];
-export const MY_INBOX = 'wss://my-inbox.example';
+export const MY_INBOX = 'wss://my-inbox.example', MY_SECOND = 'wss://my-second-inbox.example';
 export const SHIP = `30406:${MERCHANT}:post`;
 export const MUG = `30402:${MERCHANT}:mug`;
 export const ORDER_ID = '7c1f2f0e-0000-4000-8000-000000000001';
 
-export interface RelayDouble { events: NostrEvent[]; down?: boolean; /** Nobody reads here without a login. */ wantsLogin?: boolean; refuses?: string; asked: unknown[]; received: NostrEvent[] }
+export interface RelayDouble { events: NostrEvent[]; down?: boolean; /** Nobody reads here without a login. */ wantsLogin?: boolean; /** Has more than this TV will read. */ cut?: boolean; refuses?: string; asked: unknown[]; received: NostrEvent[] }
 
 export const listing = (tags: string[][] = [], d = 'mug', at = NOW - 1000): NostrEvent => signed(MERCHANT_SK, 30402, [
   ['d', d], ['title', 'Hand-thrown mug'], ['price', '21000', 'SATS'], ['type', 'simple', 'physical'], ['stock', '5'], ['shipping_option', SHIP, '500'], ...tags,
@@ -66,7 +66,7 @@ export class World {
   dispatcher!: Dispatcher;
 
   constructor() {
-    for (const url of [...READ, DIRECTORY, ...SHOP_INBOX, MY_INBOX]) this.relays.set(url, { events: [], asked: [], received: [] });
+    for (const url of [...READ, DIRECTORY, ...SHOP_INBOX, MY_INBOX, MY_SECOND]) this.relays.set(url, { events: [], asked: [], received: [] });
     this.publish(READ, listing(), shippingEvent(), profile(), inboxList(MERCHANT_SK, SHOP_INBOX));
     this.publish([DIRECTORY], inboxList(this.buyerSk, [MY_INBOX]));
     this.restart();
@@ -84,6 +84,7 @@ export class World {
   /** Connections to the buyer's own inbox: how many are open, and a way to cut them all. */
   lines = new Set<string>();
   private async ask(relays: string[], filters: Filter[], login?: SignLogin | null, lines?: Set<string>): Promise<Answers> {
+      let cut = false;
       const events = new Map<string, NostrEvent>(), answered: string[] = [], failed: { url: string; reason: string }[] = [];
       for (const url of relays) {
         const r = this.relays.get(url);
@@ -96,8 +97,9 @@ export class World {
         r.asked.push(...filters);
         for (const e of r.events) if (filters.some((f) => matchFilter(f, e))) events.set(e.id, e);
         answered.push(url);
+        cut ||= !!r.cut;
       }
-      return { events: [...events.values()], asked: relays.length, answered, failed, cut: false };
+      return { events: [...events.values()], asked: relays.length, answered, failed, cut };
   }
   mailbox: Mailbox = {
     ask: (relays, filters) => this.ask(relays, filters),

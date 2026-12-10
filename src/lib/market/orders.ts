@@ -20,15 +20,16 @@
  * Every order belongs to the key that placed it. `own` is the first thing every action does, and
  * `update` does it again before every write, as somebody may sign out while we wait for a relay.
  */
-import { findInbox, inboxFrom, BUYER_INBOX_PROBLEM, DM_RELAYS_KIND, SHOP_INBOX_PROBLEM, type Inbox } from '../nostr/inbox';
+import { buyerInboxProblem, findInbox, inboxFrom, DM_RELAYS_KIND, relayNames, SHOP_INBOX_PROBLEM, type Inbox } from '../nostr/inbox';
 import type { Mailbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { checkInvoice, InvoiceError, looksLikeInvoice, preimageMatches, tidyInvoice } from '../pay/bolt11';
 import { checkSettled, payParams, requestInvoice, type FetchDeps } from '../pay/lnurl';
+import { invoiceCode, qrOf } from '../qr';
 import type { CartLine } from './cart';
 import { Dispatcher, type Mode } from './dispatch';
 import { checkUp, freshPreferences, linesAs, optionsFor, type Checkup, type FreshDeps } from './fresh';
-import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, type MessageOf, type OrderMessage } from './gamma';
+import { cancelMessage, generalMessage, orderMessage, paidMessage, paymentRequestMessage, receiptMessage, redact, unpaidMessage, type MessageOf, type OrderMessage } from './gamma';
 import { agreedOf, canCancel, hasWork, isNewer, provenOf, recordFromDraft, unresolvedOf, untold, wantsInvoice, type Mark, type OrderHistory, type OrderRecord, type Outgoing, type PaymentAttempt } from './history';
 import { agreedTerms, buildDraft, DraftError, MAX_RATE_AGE_S, type Delivery, type OrderDraft } from './order';
 import { LUD16_PAYMENT, paysFor } from './preferences';
@@ -81,6 +82,7 @@ const PHONE_REST_S = 15 * 60;
 const FOLLOW_S = 90 * 24 * 3600;
 /** An invoice can be paid in its last second and settle later. Its provider is asked by ourselves for this long after. */
 export const WATCH_S = 24 * 3600;
+const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<T, K> => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k as K))) as Omit<T, K>;
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? 'Your phone did not answer.' : 'Your phone said no, or couldn’t do it.');
 /**
@@ -89,6 +91,11 @@ const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? 'Your phone d
  */
 const retired = (r: OrderRecord): Pick<OrderRecord, 'outbox' | 'attempts'> => ({
   outbox: r.outbox.filter((o) => o.to === 'me' || (o.what !== 'order' && o.what !== 'payment-request')),
+  attempts: withoutUntold(r).attempts,
+});
+/** An invoice the shop hasn't heard of yet, for terms that no longer hold: it isn't told any more, and was never shown. */
+const withoutUntold = (r: OrderRecord): Pick<OrderRecord, 'outbox' | 'attempts'> => ({
+  outbox: r.outbox.filter((o) => o.what !== 'payment-request' || !untold(r, o.hash!)),
   attempts: r.attempts.map((a) => (untold(r, a.hash) ? { ...a, notPaid: true } : a)),
 });
 
@@ -103,6 +110,8 @@ export class Orders {
   /** Why the inbox isn't read by itself any more, or '': reading on would keep asking the phone for something. */
   private paused = '';
   private pagesOpen = 0;
+  /** Orders being placed right now, by shop: one at a time with each. */
+  private placing = new Map<string, { orderId: string; buyer: string }>();
   private ownInbox: { pubkey: string; at: number; inbox: Inbox } | null = null;
 
   constructor(private readonly d: OrderDeps) {
@@ -216,7 +225,21 @@ export class Orders {
    * Place the order the buyer agreed to (`agreed`, built from `cart` as it was then). Everything
    * is read again first. `orHere`: the buyer chose to go on although the shop recommends an app.
    */
-  place(form: OrderForm, agreed: OrderDraft, cart: CartLine[], orHere = false): Promise<PlaceResult> {
+  async place(form: OrderForm, agreed: OrderDraft, cart: CartLine[], orHere = false): Promise<PlaceResult> {
+    if (this.placing.has(form.merchant)) return { state: 'refused', reason: 'An order with this shop is already being placed. Wait for that one.' };
+    this.placing.set(form.merchant, { orderId: form.orderId, buyer: agreed.buyer });
+    this.d.onChange?.();
+    try { return await this.placeNow(form, agreed, cart, orHere); } finally {
+      this.placing.delete(form.merchant);
+      this.d.onChange?.();
+    }
+  }
+  /** The order this buyer is placing with this shop at the moment, or ''. */
+  underWay(merchant: string, buyer: string): string {
+    const p = this.placing.get(merchant);
+    return p?.buyer === buyer ? p.orderId : '';
+  }
+  private placeNow(form: OrderForm, agreed: OrderDraft, cart: CartLine[], orHere: boolean): Promise<PlaceResult> {
     return this.locked(form.orderId, async (): Promise<PlaceResult> => {
       const refuse = (reason: string): PlaceResult => ({ state: 'refused', reason: `${reason} Nothing was sent.` });
       const { dispatcher, history } = this.d;
@@ -245,8 +268,8 @@ export class Orders {
         return { state: 'practice', messages: [redact(orderMessage(draft))] };
       }
 
-      const mine = await this.myInbox(account!.pubkey);
-      if (mine.state !== 'ok') return refuse(BUYER_INBOX_PROBLEM[mine.state]);
+      const inboxProblem = buyerInboxProblem(await this.myInbox(account!.pubkey));
+      if (inboxProblem) return refuse(inboxProblem);
       if (pays === 'lightning-address') {
         // Would it take this payment at all? (Asks for no invoice.)
         try { await payParams(checkup.preferences.lightning, draft.totalSats, this.net); } catch (e) { return refuse(`This shop’s lightning address can’t take this payment (${messageOf(e)}).`); }
@@ -274,7 +297,8 @@ export class Orders {
     let wraps;
     try { wraps = await this.d.dispatcher.wrap(template, { buyer: r.buyer, shop: r.merchant }, this.d.account()!.signer, 'live'); } catch (e) { this.phoneRest.set(orderId, this.now() + PHONE_REST_S); throw new Error(phoneProblem(e)); }
     const item = { what, ...(hash ? { hash } : {}) };
-    this.update(orderId, { ...also(), outbox: [...this.own(orderId).outbox, { ...item, to: 'shop', wrap: wraps.shop }, { ...item, to: 'me', wrap: wraps.me }] });
+    const more = also();
+    this.update(orderId, { ...more, outbox: [...(more.outbox ?? this.own(orderId).outbox), { ...item, to: 'shop', wrap: wraps.shop }, { ...item, to: 'me', wrap: wraps.me }] });
     return this.flush(orderId);
   }
 
@@ -374,10 +398,12 @@ export class Orders {
       if (!account) return 'Sign in with your phone to read the shop’s answer.';
       const mine = this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey && (r.orderId === about || at - r.createdAt < FOLLOW_S || unresolvedOf(r).length > 0));
       if (!mine.length) return '';
-      const inbox = await this.myInbox(account.pubkey);
-      if (inbox.state !== 'ok') return BUYER_INBOX_PROBLEM[inbox.state];
+      const inbox = await this.myInbox(account.pubkey), listProblem = buyerInboxProblem(inbox);
+      // From here on: any gap, and what was read before no longer counts. Only what wasn't read may say "cancelled".
+      if (listProblem) this.gap();
+      if (inbox.state !== 'ok') return listProblem;
       const reader = this.readerFor(account.pubkey), oldest = Math.min(...mine.map((r) => r.createdAt));
-      const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: itself ? Math.max(oldest, this.readAt) : oldest, login: !itself });
+      const result = await reader.read({ relays: inbox.relays, signer: account.signer, now: at, shops: new Set(mine.map((r) => r.merchant)), since: itself ? Math.max(oldest, this.readAt) : oldest, login: !itself }).catch((e: unknown) => { this.gap(); throw e; });
       this.rest();
       // Somebody else's turn by now? Then this is none of their business.
       if (this.d.account()?.pubkey !== account.pubkey) return '';
@@ -386,23 +412,32 @@ export class Orders {
         : result.phoneRefused ? 'Your phone wouldn’t open some messages, so there may be more to read.' : '';
       if (phone) this.paused = `${phone} Press “Check for an answer” to go on.`;
       let problem = this.paused ? this.paused
-        : result.unreachable ? 'Couldn’t reach your own inbox relays. Try again in a moment.'
-        : result.left ? `There are ${result.left} more messages in your inbox to look through. Check again to go on.` : '';
-      const all = !problem;
+        : result.missing.length ? `Couldn’t read all of your inbox: no full answer from ${relayNames(result.missing)}. Try again in a moment. If it stays that way, remove it from your message relays in your Nostr app.`
+        : result.left ? `There are ${result.left} more messages in your inbox to look through. Check again to go on.`
+        : result.cut ? 'Your inbox holds more messages than this TV can look through, so an older answer may be missing. Your Nostr app shows them all.' : listProblem;
+      const all = !problem, unnoted = new Set(this.d.history.records.filter((r) => r.mode === 'live' && r.buyer === account.pubkey).map((r) => r.orderId));
       let noted = true;
-      if (result.cut) problem ||= 'Your inbox holds more messages than this TV can look through, so an older answer may be missing. Your Nostr app shows them all.';
+      if (!all) this.gap();
       for (const { orderId } of mine) {
         await this.locked(orderId, async () => {
           try { this.take(orderId, reader.about(this.own(orderId), this.now())); } catch (e) { noted = false; throw e; }
+          unnoted.delete(orderId);
           if (all) await this.offer(orderId);
         }).catch((e) => { problem ||= messageOf(e); });
       }
+      reader.tidy(unnoted);
       // What couldn't be noted down might have been a cancellation.
-      if (!noted || this.paused) this.readAt = 0;
+      if (!noted) this.gap();
       else if (all && this.d.account()?.pubkey === account.pubkey) this.readAt = at;
       this.d.onChange?.();
       return problem;
     });
+  }
+
+  /** Something of the buyer's inbox couldn't be read: no code to pay is shown until all of it has been. And they may be told to change the list. */
+  private gap(): void {
+    this.readAt = 0;
+    this.ownInbox = null;
   }
 
   /**
@@ -421,7 +456,7 @@ export class Orders {
     if (request) {
       const pay = request.payments.filter((p) => p.medium === 'lightning' && p.reference);
       const lightning = (pay.find((p) => looksLikeInvoice(p.reference)) ?? pay[0])?.reference ?? '';
-      patch.problem = undefined;
+      Object.assign(patch, { problem: undefined, ...withoutUntold(r) });
       patch.request = {
         id: request.id, at: request.at, amountSats: request.amountSats, expiresAt: request.expiresAt,
         lightning: looksLikeInvoice(lightning) ? tidyInvoice(lightning) : lightning.trim(),
@@ -454,17 +489,20 @@ export class Orders {
     }
     const amountSats = request?.amountSats ?? agreedOf(r), offeredAt = Math.floor(this.now());
     let a: PaymentAttempt;
+    const showable = (invoice: string) => { if (!qrOf(invoiceCode(invoice))) throw new InvoiceError('It is too long to show as a QR code.'); };
     try {
       if (looksLikeInvoice(pay)) {
+        showable(pay);
         const i = checkInvoice(pay, { sats: amountSats, now: this.now() });
         a = { hash: i.paymentHash, invoice: pay, amountSats, expiresAt: i.expiresAt, offeredAt, payee: i.payee };
       } else {
         const i = await requestInvoice(pay, amountSats, this.net);
+        showable(i.pr);
         a = { hash: i.paymentHash, invoice: i.pr, amountSats, expiresAt: i.expiresAt, offeredAt, payee: i.payee, provider: { host: i.host, description: i.description }, ...(i.verify ? { verifyUrl: i.verify } : {}) };
       }
     } catch (e) { return stop(e instanceof InvoiceError ? `The invoice can’t be used. ${e.message}` : `Couldn’t get an invoice (${messageOf(e)}).`); }
     if (this.d.history.claimed(a.hash)) return stop('The invoice can’t be used: it was used before.');
-    if (request?.expiresAt) a.showUntil = request.expiresAt;
+    if (request) a.requestId = request.id;
     const added = (): Partial<OrderRecord> => ({ attempts: [...this.own(orderId).attempts, a] });
     // The shop knows its own request. Of an invoice from its address it is told first ("automatic processing").
     if (request) this.update(orderId, added());
@@ -485,7 +523,7 @@ export class Orders {
 
   /** "I didn't pay it": only once it can't be paid any more, and only then may there be another. */
   async sayNotPaid(orderId: string, hash: string): Promise<string> {
-    await this.locked(orderId, async () => {
+    const waiting = await this.locked(orderId, async () => {
       const find = () => this.own(orderId).attempts.find((a) => a.hash === hash);
       const before = find();
       if (!before) throw new Error('There is no such invoice on this order.');
@@ -493,9 +531,18 @@ export class Orders {
       await this.poll(orderId, [before]);
       const a = find()!;
       if (a.settledAt && !before.settledAt) throw new Error('The payment provider has just said that it was paid. Look in your wallet again.');
-      if (!a.provenAt) this.patchAttempt(orderId, hash, { notPaid: true, saidPaidAt: undefined, notice: undefined }, { problem: undefined });
+      if (a.provenAt) return '';
+      const r = this.own(orderId), queued = r.outbox.some((o) => o.what === 'paid' && o.to === 'shop' && o.hash === hash);
+      const undone = (): Partial<OrderRecord> => ({
+        problem: undefined, attempts: r.attempts.map((x) => (x === a ? { ...without(x, 'saidPaidAt', 'notice'), notPaid: true } : x)),
+        outbox: r.outbox.filter((o) => o.what !== 'paid' || o.hash !== hash || (o.to === 'me' && !queued)),
+      });
+      // "I've paid" was sent, or a relay may have taken it without our knowing: then it is put right, or nothing changes.
+      if (queued || a.notice === 'sent') return this.post(orderId, 'message', unpaidMessage({ shop: r.merchant, orderId, paymentHash: hash, at: this.now() }), undefined, undone);
+      this.update(orderId, undone());
+      return '';
     });
-    return this.check(orderId);
+    return (await this.check(orderId)) || waiting;
   }
 
   /** Try again for an invoice that couldn't be had, without needing anything new from the shop. */

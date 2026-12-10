@@ -9,7 +9,7 @@
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { expiryOf, GIFT_WRAP_KIND, openSeal, openWrap, UnwrapError } from '../nostr/giftwrap';
-import { believable, MAX_EVENTS, type Mailbox, type OwnInbox } from '../nostr/mailbox';
+import { MAX_EVENTS, type Mailbox, type OwnInbox } from '../nostr/mailbox';
 import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
 import { fromShop, parseMessage, type OrderMessage } from './gamma';
 
@@ -21,8 +21,6 @@ export const MAX_OPENED = 60;
 const MAX_REMEMBERED = 2 * MAX_EVENTS;
 /** Messages kept per shop: one talkative shop can't crowd out another, or fill the memory. */
 export const MAX_PER_SHOP = 200;
-/** A phone that says no to one message may have been a slip. After this many times it is an answer. */
-const MAX_TRIES = 3;
 
 /** Ids of wraps that are none of our business: ids only, so nothing about them is kept. */
 export interface SkipStore { load(buyer: string): unknown; save(buyer: string, ids: string[]): void }
@@ -32,8 +30,8 @@ export const localSkipStore = (key = 'sofa-market:inbox-skip'): SkipStore => ({
 });
 
 export interface ReadResult {
-  /** Too few of the buyer's inbox relays answered to know whether there is anything new. */
-  unreachable: boolean;
+  /** The buyer's inbox relays that didn't answer completely: only they may know of a cancellation. */
+  missing: string[];
   /** The phone stopped answering part-way, or said no. */
   phoneSilent: boolean;
   phoneRefused: boolean;
@@ -57,7 +55,8 @@ export class ReplyReader {
    */
   private opened = new Map<string, OrderMessage | null>();
   private skip: Set<string>;
-  private tries = new Map<string, number>();
+  /** Wraps the phone wouldn't open. Never taken for read: one of them may be the shop's. */
+  private refused = new Set<string>();
 
   readonly inbox: OwnInbox;
 
@@ -75,7 +74,8 @@ export class ReplyReader {
       o.login ? (t) => o.signer.signEvent(t) : null,
     );
     const isNew = (w: NostrEvent) => w.kind === GIFT_WRAP_KIND && w.tags.some((t) => t[0] === 'p' && t[1] === this.buyer) && !this.opened.has(w.id) && !this.skip.has(w.id);
-    const waiting = answers.events.filter(isNew).sort((a, b) => b.created_at - a.created_at);
+    // What was refused before goes last, so it can't keep the rest from being read.
+    const waiting = answers.events.filter(isNew).sort((a, b) => Number(this.refused.has(a.id)) - Number(this.refused.has(b.id)) || b.created_at - a.created_at);
     let phoneSilent = false, phoneRefused = false, done = 0;
     for (const wrap of waiting.slice(0, MAX_OPENED)) {
       try {
@@ -87,32 +87,32 @@ export class ReplyReader {
           const until = Math.min(expiryOf(wrap) ?? Infinity, message?.expiresAt ?? Infinity);
           this.opened.set(wrap.id, message?.to === this.buyer ? { ...message, expiresAt: Number.isFinite(until) ? until : null } : null);
         }
+        this.refused.delete(wrap.id);
         done++;
       } catch (e) {
         // A silent phone says nothing about the message, and nor does one that says no.
         if (isSignerTimeout(e)) { phoneSilent = true; break; }
         if (e instanceof UnwrapError) { this.opened.set(wrap.id, null); done++; continue; }
-        const tries = (this.tries.get(wrap.id) ?? 0) + 1;
-        this.tries.set(wrap.id, tries);
-        if (tries >= MAX_TRIES) { this.opened.set(wrap.id, null); this.tries.delete(wrap.id); done++; } else phoneRefused = true;
+        this.refused.add(wrap.id);
+        phoneRefused = true;
       }
     }
-    this.tidy();
+    trim(this.skip, MAX_REMEMBERED);
     this.store?.save(this.buyer, [...this.skip]);
-    return { unreachable: !believable(answers), phoneSilent, phoneRefused, loginNeeded: answers.loginNeeded, left: waiting.length - done, cut: answers.cut };
+    return { missing: o.relays.filter((u) => !answers.answered.includes(u)), phoneSilent, phoneRefused, loginNeeded: answers.loginNeeded, left: waiting.length - done, cut: answers.cut };
   }
 
-  private tidy(): void {
+  /** Make room, once what was read has been noted down on the orders. Nothing about those in `unnoted` is dropped. */
+  tidy(unnoted: ReadonlySet<string>): void {
     const count = new Map<string, number>();
     for (const [id, m] of [...this.opened].sort(([, a], [, b]) => (b?.at ?? 0) - (a?.at ?? 0))) {
       if (!m) continue;
       const n = (count.get(m.from) ?? 0) + 1;
       count.set(m.from, n);
-      if (n > MAX_PER_SHOP) this.opened.set(id, null); // its id stays, so it isn't opened again
+      if (n > MAX_PER_SHOP && !unnoted.has(m.orderId)) this.opened.set(id, null); // its id stays, so it isn't opened again
     }
     trim(this.opened, MAX_REMEMBERED);
-    trim(this.skip, MAX_REMEMBERED);
-    trim(this.tries, MAX_REMEMBERED);
+    trim(this.refused, MAX_REMEMBERED);
   }
 
   /** What the shop has said about one order, oldest first, each message once however many copies arrived. */

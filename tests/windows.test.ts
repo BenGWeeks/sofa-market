@@ -110,9 +110,9 @@ describe('two windows on one TV', () => {
     expect([a.app.cart.count, b.app.cart.count]).toEqual([1, 0]);
     expect(a.shows({ name: 'cart' })).toContain('Speckled mug');
     // The order is placed and its cart emptied, as checkout does.
-    a.act(() => { a.app.cart.clearMerchant(MERCHANT); a.app.cartChanged(); });
+    a.act(() => { a.app.cart.clearOrdered(MERCHANT, a.app.cart.revision(MERCHANT)); a.app.cartChanged(); });
     const before = disk.get(CART);
-    for (const job of [() => b.app.cart.add(sampleProduct({ address: 'other' })), () => b.app.cart.ensure(p), () => b.app.cart.setQuantity(p.address, 2), () => b.app.cart.clearMerchant(MERCHANT)]) expect(() => b.act(job)).toThrow(no);
+    for (const job of [() => b.app.cart.add(sampleProduct({ address: 'other' })), () => b.app.cart.ensure(p), () => b.app.cart.setQuantity(p.address, 2), () => b.app.cart.clearOrdered(MERCHANT, b.app.cart.revision(MERCHANT))]) expect(() => b.act(job)).toThrow(no);
     expect(disk.get(CART)).toBe(before);
     expect(onDisk()).toEqual([]);
     a.close();

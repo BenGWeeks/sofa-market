@@ -78,6 +78,8 @@
 
   function add(goToCart: boolean) {
     if (!product) return;
+    // An order with this shop is on its way: show that one, and leave the cart it is made from alone.
+    if (ORDERING && goToCart && app.placingWith(product.pubkey)) { app.router.push({ name: 'checkout', merchant: product.pubkey }); return; }
     let qty: number;
     try { qty = goToCart ? app.cart.ensure(product) : app.cart.add(product); } catch (e) { app.toast((e as Error).message, 'error'); return; }
     app.cartChanged();
