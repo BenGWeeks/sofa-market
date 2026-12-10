@@ -321,10 +321,11 @@ or a newer payment request, that was still good when the phone had opened it cou
 is taken in; one that had already run out by then counts for nothing. Messages that have run out leave the
 screen when they do. What the reveal reads about your other orders is noted down on them as well. If one of them is
 busy, only the decision is written down on the TV first (which message, whether it cancels, replaces the request,
-moves the order on or just answers, and until when it holds; never its words, shipping details or tracking). One note per order is kept, the
-strongest decision; when there are many, answers make room first, and a decision is never dropped. That order then
-shows no code, asks for no invoice and sends nothing (checked again right before each message goes) until it has
-taken the note in. A cancellation or an answer is taken in from
+moves the order on or just answers, and until when it holds; never its words, shipping details or tracking). One note per message is kept; when
+there are many, the oldest answers make room first, and a decision is never dropped. That order then shows no code,
+asks for no invoice and sends nothing (checked again right before each message goes) until it has taken the notes
+in. If a note can't be written, the order is blocked the same way for as long as the TV runs, until a reading takes
+the news in. A cancellation or an answer is taken in from
 the note itself, once the order is free or after a restart; the other two need the shop's message, read again from
 the relays. If the note can't be written, the reveal shows no code. Other orders' invoices wait for the next check.
 Reading completely means a full answer from **every** relay on your list, with no message left unopened. An invoice

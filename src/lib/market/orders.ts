@@ -135,6 +135,8 @@ export class Orders {
   private lists = new Map<string, { list: KnownList; saved: boolean }>();
   /** The reveal under way: leaving the page stops it. */
   private reveals = new Set<{ stopped: boolean }>();
+  /** Orders whose news couldn't be written down: blocked until a reading takes it in. */
+  private unwritten = new Set<string>();
   /** The buyer's own copies, sent from here: when they turn up in the inbox, that's no news. */
   private ownWraps = new Set<string>();
 
@@ -178,6 +180,7 @@ export class Orders {
 
   /** Forget what was read for the last account. Called when somebody signs out, or another signs in. */
   forget(): void {
+    this.unwritten.clear();
     this.reader?.inbox.close();
     this.reader = null;
     this.ownInbox = null;
@@ -533,6 +536,7 @@ export class Orders {
     for (const { orderId } of mine) {
       const job = async () => {
         this.take(orderId, reader.about(this.own(orderId), this.now()));
+        this.unwritten.delete(orderId);
         this.settleJournal(orderId);
         unnoted.delete(orderId);
         if (all && (!held || orderId === held)) await this.offer(orderId);
@@ -554,37 +558,36 @@ export class Orders {
    */
   /**
    * What a reveal read about another order: taken in now if that order is free. If it is busy, only
-   * the decisions are written down (which message, what it decides, until when it holds), and the
-   * order is blocked until they are taken in: no code, nothing sent. Throws if they can't be written.
+   * the decisions are written down (which message, what it decides, until when it holds), one note per
+   * message, and the order is blocked until they are taken in: no code, nothing sent. If they can't be
+   * written, it is blocked for as long as this TV runs, until a reading takes them in; and this throws.
    */
   private noteFor(orderId: string, messages: OrderMessage[]): void {
     if (!this.busy.has(orderId)) { try { this.take(orderId, messages); return; } catch { /* written down instead */ } }
-    const r = this.own(orderId), decisionOf = (m: OrderMessage): JournalEntry['decision'] =>
-      m.type === 'status' ? (m.status === 'cancelled' ? 'cancelled' : 'moved-on') : m.type === 'payment-request' ? 'superseded' : m.type === 'shipping' ? 'moved-on' : 'answered';
-    // One note per order: the strongest decision, of what is noted already and what was just read (the newest of equals).
-    const before = this.journal(), old = before.find((e) => e.orderId === orderId && e.buyer === r.buyer);
-    const notes = [...(old ? [old] : []), ...messages.map((m) => ({ orderId, buyer: r.buyer, id: m.id, decision: decisionOf(m), until: m.expiresAt }))];
-    const note = notes.reduce((best, n) => (DECISIONS.indexOf(n.decision) <= DECISIONS.indexOf(best.decision) ? n : best));
-    const entries = [...before.filter((e) => e !== old), note];
-    // Full: answers make room first. A decision is never dropped.
-    for (let i = 0; entries.length > MAX_JOURNAL && i < entries.length; ) if (entries[i]!.decision === 'answered' && entries[i] !== note) entries.splice(i, 1); else i++;
-    this.d.journal?.save(entries);
+    const r = this.own(orderId), entries = this.journal();
+    for (const m of messages) {
+      const decision = m.type === 'status' ? (m.status === 'cancelled' ? 'cancelled' : 'moved-on') : m.type === 'payment-request' ? 'superseded' : m.type === 'shipping' ? 'moved-on' : 'answered';
+      if (!entries.some((e) => e.id === m.id)) entries.push({ orderId, buyer: r.buyer, id: m.id, decision, until: m.expiresAt });
+    }
+    // Full: the oldest answers make room. A decision is never dropped, so there may be more than the cap.
+    for (let i = 0; entries.length > MAX_JOURNAL && i < entries.length; ) if (entries[i]!.decision === 'answered') entries.splice(i, 1); else i++;
+    try { this.d.journal?.save(entries); } catch (e) { this.unwritten.add(orderId); throw e; }
     void this.locked(orderId, async () => this.settleJournal(orderId)).catch(() => {});
   }
   private journal(): JournalEntry[] {
-    const loaded = this.d.journal?.load(), all = Array.isArray(loaded) ? (loaded as unknown[]) : [];
-    const good = all.filter((e): e is JournalEntry => {
-      const x = e as JournalEntry;
-      return !!x && typeof x.orderId === 'string' && typeof x.buyer === 'string' && typeof x.id === 'string' && DECISIONS.includes(x.decision) && (x.until === null || typeof x.until === 'number') && Object.keys(x).length === 5;
-    });
-    // No build that kept notes in any other shape was ever given out, so anything else is deleted, not read.
-    if (good.length !== all.length) try { this.d.journal?.save(good); } catch { /* deleted next time */ }
-    return good;
+    const loaded = this.d.journal?.load(), all = Array.isArray(loaded) ? (loaded as Record<string, unknown>[]) : [];
+    // Notes that kept whole messages are from a build that was never given out: deleted, not read.
+    // Any other field beside the five is dropped.
+    const old = (x: Record<string, unknown>) => Array.isArray(x?.messages), extra = (x: Record<string, unknown>) => !!x && typeof x === 'object' && Object.keys(x).length > 5;
+    const kept = all.filter((x) => !old(x)).map((x) => (extra(x) ? { orderId: x.orderId, buyer: x.buyer, id: x.id, decision: x.decision, until: x.until } : x));
+    if (all.some((x) => old(x) || extra(x))) try { this.d.journal?.save(kept as unknown as JournalEntry[]); } catch { /* tidied next time */ }
+    return (kept as unknown as JournalEntry[]).filter((x) => !!x && typeof x.orderId === 'string' && typeof x.buyer === 'string' && typeof x.id === 'string'
+      && DECISIONS.includes(x.decision as JournalEntry['decision']) && (x.until === null || typeof x.until === 'number'));
   }
   /** Is something written down for this order that it hasn't taken in yet? */
   private waitingNews(orderId: string): boolean {
     const r = this.d.history.get(orderId);
-    return !!r && this.journal().some((e) => e.orderId === orderId && e.buyer === r.buyer);
+    return !!r && (this.unwritten.has(orderId) || this.journal().some((e) => e.orderId === orderId && e.buyer === r.buyer));
   }
   /**
    * Take in what was written down for one order. A cancellation or an answer is taken in from the
