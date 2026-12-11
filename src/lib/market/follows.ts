@@ -101,15 +101,16 @@ export const localFollowStore = (key = 'sofa-market:follows'): FollowStore => ({
 
 /**
  * "Use who I follow on Nostr", for the key signed in: on while `on` holds that key, off when it doesn't.
- * Switching off removes it, which storage can't refuse, even when full. Signing in switches it on, unless
- * it was switched off on this TV before (`off`, remembered as well as storage allows). What this window
- * was told holds here for the rest of the page, whatever storage kept (signed in for this session only).
+ * Switching off removes it, which storage can't refuse, even when full. It is each account's own: signing
+ * in, anew, switches it on. (FOLLOWS_OFF, a TV-wide "off" older builds remembered, is only read to carry
+ * it over to whoever was signed in then: see the app's start.) What this window was told holds here for
+ * the rest of the page, whatever storage kept (signed in for this session only).
  */
 export interface SwitchStore { load(owner: string): boolean; save(on: boolean, owner: string): void; signedIn?(owner: string): void }
 export const FOLLOWS_ON = 'sofa-market:follows-on', FOLLOWS_OFF = 'sofa-market:use-follows';
 /** Somebody has been signed in since the switch was there (see the app's start): written by every sign-in. */
 export const FOLLOWS_SEEN = 'sofa-market:follows-seen';
-export const localFollowSwitch = (on = FOLLOWS_ON, off = FOLLOWS_OFF): SwitchStore => {
+export const localFollowSwitch = (on = FOLLOWS_ON): SwitchStore => {
   let here: { owner: string; on: boolean } | null = null;
   const tried = (f: () => void) => { try { f(); } catch { /* for this page only */ } };
   return {
@@ -119,15 +120,12 @@ export const localFollowSwitch = (on = FOLLOWS_ON, off = FOLLOWS_OFF): SwitchSto
     },
     save: (want, owner) => {
       here = { owner, on: want };
-      if (!want) { tried(() => localStorage.removeItem(on)); tried(() => localStorage.setItem(off, 'off')); tried(() => localStorage.setItem(FOLLOWS_SEEN, '1')); return; }
-      tried(() => localStorage.removeItem(off));
+      if (!want) { tried(() => localStorage.removeItem(on)); tried(() => localStorage.setItem(FOLLOWS_SEEN, '1')); return; }
       tried(() => localStorage.setItem(on, owner));
     },
     signedIn: (owner) => {
-      let remembered = false;
-      try { remembered = localStorage.getItem(off) === 'off'; } catch { /* not that we know */ }
-      here = { owner, on: !remembered };
-      if (!remembered) tried(() => localStorage.setItem(on, owner));
+      here = { owner, on: true };
+      tried(() => localStorage.setItem(on, owner));
       tried(() => localStorage.setItem(FOLLOWS_SEEN, '1'));
     },
   };
@@ -252,7 +250,7 @@ export class Follows {
     this.#triedAt = -Infinity;
     this.#clear(!on);
     this.#d.claim?.(on ? this.#owner : '');
-    // Off again, now that clearing has freed room in storage: so it is remembered, and holds at the next start.
+    // Again, now that clearing has freed room in storage: so the start that comes next knows this TV has had it, and leaves it off.
     if (on) void this.refresh(true); else this.#d.setting.save(false, this.#owner);
   }
 

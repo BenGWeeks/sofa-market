@@ -313,12 +313,17 @@ no list is kept at all, and one dated more than ten minutes ahead is never kept 
 
 **Settings → "Use who I follow on Nostr"** is on by default once you sign in. Off forgets the list at once
 and asks nothing. It is on while `sofa-market:follows-on` holds the key signed in, so switching it off
-only removes something, which works even when the TV's storage is full. Signing in switches it on,
-unless it was switched off on this TV before (`sofa-market:use-follows`, remembered if there is room).
-Somebody signed in already when this build first runs gets it on too, once: `sofa-market:follows-seen`
-notes that this has been done (every sign-in, and switching off, writes it as well; switching off
-writes it, and the remembered "off", again once the clearing has freed room). Signing out removes
+only removes something, which works even when the TV's storage is full. It is each account's own:
+signing in, anew, switches it on, whatever anybody chose before. Somebody signed in already when this
+build first runs keeps what an older build remembered for the whole TV (`sofa-market:use-follows`):
+that is carried over to them once, and then removed, as it is when the last account signs out.
+`sofa-market:follows-seen` notes that this has been done (every sign-in, and switching off, writes it
+as well; switching off writes it again once the clearing has freed room). Signing out removes
 `sofa-market:follows-on` with who was signed in.
+
+A reload (after a sign-out, a switch, or follows switched off) is done a moment after it is asked for,
+in the next task: closing dialogs, or changing tab, steps back in history in the same task, and that
+step would otherwise cancel it.
 
 ## Test listings are left out
 

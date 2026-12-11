@@ -235,6 +235,48 @@ describe('several accounts on this TV', () => {
     expect(document.body.textContent).toContain('Add an account');
   });
 
+  it('the follows switch is each account’s own: off for the last one signed out of carries over to nobody', async () => {
+    signedInAs(A);
+    await start();
+    app.setUseFollows(false);
+    if (reloads) await reloaded();
+    expect(app.follows.on).toBe(false);
+    expect(await app.signOut()).toBe(true);
+    if (reloads) await reloaded();
+    expect([app.userPubkey, localStorage.getItem('sofa-market:use-follows')]).toEqual(['', null]);
+    // B pairs from signed out.
+    expect(app.adoptIdentity(B)).toBe(true);
+    expect(app.follows.on).toBe(true);
+    expect(listed()).toEqual([expect.objectContaining({ pubkey: B, follows: true })]);
+    await start();
+    expect(app.follows.on).toBe(true);
+  });
+
+  it('a reload comes a moment later, so the step back in history that closing dialogs takes can’t cancel it', async () => {
+    signedInAs(A);
+    const done: string[] = [];
+    // The app with its real reloadPage (start() replaces it), and only the reload itself replaced.
+    globalThis.WebSocket = FakeSocket;
+    setRelays({ [PLEB]: profiles() });
+    vi.resetModules();
+    ({ app } = await import('../src/lib/app.svelte'));
+    app.start();
+    app.reloadNow = () => { done.push('reload'); };
+    const close = app.router.closeDialogs.bind(app.router);
+    app.router.closeDialogs = () => { done.push('closeDialogs'); close(); };
+    app.reloadPage();
+    expect(done).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toEqual(['reload']);
+    // Adding an account: off the screen (dialogs closed) first, then the reload, after.
+    done.length = 0;
+    app.router.openDialog({ kind: 'confirm', title: 'x', body: '', confirmLabel: 'y', onConfirm: () => {} });
+    expect(app.adoptIdentity(B)).toBe(true);
+    expect(done).toEqual(['closeDialogs']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toEqual(['closeDialogs', 'reload']);
+  });
+
   it('when the phone stops answering, says how to put it right', async () => {
     // Loaded here, not above: the relay library keeps the first WebSocket class it sees (see start).
     const { isSignerTimeout, PHONE_SILENT } = await import('../src/lib/nostr/signer');

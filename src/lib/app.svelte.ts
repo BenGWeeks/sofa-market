@@ -196,11 +196,14 @@ function cleanAtStart(): number | null {
  * never undone by this.
  */
 function seenFollows(): void {
-  if (has(FOLLOWS_SEEN)) return;
   const who = storedIdentity();
-  if (!isPublicKey(who)) return;
-  try { localStorage.setItem(FOLLOWS_SEEN, '1'); } catch { return; }
-  step(() => { if (localStorage.getItem(FOLLOWS_OFF) !== 'off') localStorage.setItem(FOLLOWS_ON, who); });
+  if (!has(FOLLOWS_SEEN) && isPublicKey(who)) {
+    try { localStorage.setItem(FOLLOWS_SEEN, '1'); } catch { return; }
+    step(() => { if (localStorage.getItem(FOLLOWS_OFF) !== 'off') localStorage.setItem(FOLLOWS_ON, who); });
+  }
+  // The TV-wide "off" an older build remembered is carried over to whoever was signed in, just above, and
+  // then goes: the setting is each account's own, and a newly signed-in one starts on.
+  if (has(FOLLOWS_SEEN) || !isPublicKey(who)) step(() => localStorage.removeItem(FOLLOWS_OFF));
 }
 const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
@@ -537,8 +540,13 @@ export class AppState {
     write(this.#markedHere);
   }
 
-  /** Start afresh (a page reload): every socket, timer, question and thing held in memory goes. Tests replace it. */
-  reloadPage: () => void = () => { try { location.reload(); } catch { /* nothing to reload: what is kept is clean all the same */ } };
+  /**
+   * Start afresh (a page reload): every socket, timer, question and thing held in memory goes. Done a
+   * moment later (the next task), so a step back in history taken in this same task (closing dialogs, or
+   * a tab change, go back) can't cancel it. Tests replace it, or `reloadNow`.
+   */
+  reloadPage: () => void = () => { setTimeout(() => this.reloadNow(), 0); };
+  reloadNow: () => void = () => { try { location.reload(); } catch { /* nothing to reload: what is kept is clean all the same */ } };
 
   /**
    * Clear everything that may have been read, or kept, for somebody's follows, unless they are `keep`
@@ -1026,8 +1034,10 @@ export class AppState {
     try { localStorage.removeItem(IDENTITY_KEY); } catch { forgot = false; }
     // Whether their follows are used goes with them (a remembered "off" stays, for whoever signs in next).
     step(() => localStorage.removeItem(FOLLOWS_ON));
-    // Signed out of the last account on this TV: none is left listed. (With others, see signOutOf.)
+    // Signed out of the last account on this TV: none is left listed, and nothing of theirs carries over
+    // to the next to sign in (whose follows switch starts on). (With others left, see signOutOf.)
     if (!ORDERING) { this.paired = []; savePaired([]); }
+    step(() => localStorage.removeItem(FOLLOWS_OFF));
     // Then off the screen (and, if their follows were used, the page reloads, saying so).
     let left: Promise<void> = Promise.resolve();
     this.#reloadingTo({ signedOut: forgot }, () => { left = this.leave(); });
