@@ -1,9 +1,10 @@
 /** Shops you follow on Nostr: the contact list (kind 3), who of it sells, and what that changes. Fakes only. */
 import type { NostrEvent } from 'nostr-tools/core';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import type { Filter } from 'nostr-tools/filter';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  AHEAD_S, cleanRecord, Follows, followsOf, MAX_FOLLOWS, newestList, REFRESH_MS, RETRY_MS,
+  AHEAD_S, cleanRecord, Follows, followsOf, MAX_FOLLOWED_SHOPS, MAX_FOLLOWS, newestList, REFRESH_MS, RETRY_MS,
   type FollowDeps, type FollowRecord, type FollowStore, type SwitchStore,
 } from '../src/lib/market/follows';
 import type { Product } from '../src/lib/market/model';
@@ -11,7 +12,10 @@ import { Arranger, FOLLOWED_WEIGHT } from '../src/lib/market/rows';
 import { suggest, type Candidate, type Signal } from '../src/lib/suggest/rank';
 import { FOLLOWED, Suggester } from '../src/lib/suggest/suggestions';
 import { Looks, type HistoryStore } from '../src/lib/suggest/history';
-import { sampleProduct, signed } from './helpers/fakes';
+import { fakeQuery, sampleProduct, signed } from './helpers/fakes';
+import { Catalog, SHOPS_PER_QUESTION } from '../src/lib/market/catalog';
+import { Faces } from '../src/lib/market/faces';
+import { MAX_EVENT_CHARS, sizeOf } from '../src/lib/nostr/query';
 
 const SK = generateSecretKey(), ME = getPublicKey(SK);
 const NOW_S = 1_765_000_000, NOW = NOW_S * 1000;
@@ -89,9 +93,11 @@ describe('who it follows', () => {
   });
 
   it('reads back what is kept through the same rules', () => {
-    const good: FollowRecord = { owner: ME, list: { id: key(7), at: 5, follows: [key(1), key(2)] }, readAt: 9, shops: [{ pubkey: key(2), market: 'conduit' }] };
+    const good: FollowRecord = { v: 2, owner: ME, list: { id: key(7), at: 5, follows: [key(1), key(2)] }, readAt: 9, shops: [{ pubkey: key(2), market: 'conduit' }], seen: [{ pubkey: key(1), market: 'gamma' }] };
     expect(cleanRecord(good)).toEqual(good);
     expect(cleanRecord({ ...good, shops: [{ pubkey: key(3), market: 'gamma' }, { pubkey: key(2), market: 'ebay' }, null, { pubkey: key(2), market: 'conduit' }, { pubkey: key(2), market: 'gamma' }] })!.shops).toEqual([{ pubkey: key(2), market: 'conduit' }]);
+    // One shop is never both.
+    expect(cleanRecord({ ...good, seen: [{ pubkey: key(2), market: 'gamma' }, { pubkey: key(1), market: 'gamma' }] })!.seen).toEqual([{ pubkey: key(1), market: 'gamma' }]);
     expect(cleanRecord({ ...good, list: { ...good.list, follows: [key(1), 'nope', ME] } })!.list.follows).toEqual([key(1)]);
     for (const bad of [null, 'x', { ...good, owner: 'short' }, { ...good, list: null }, { ...good, list: { ...good.list, id: 1 } }, { ...good, list: { ...good.list, follows: 'x' } }]) expect(cleanRecord(bad)).toBeNull();
   });
@@ -228,7 +234,7 @@ describe('what can’t happen behind the viewer’s back', () => {
   });
 
   it('a kept list dated ahead isn’t believed either, whatever the clock said when it was kept', async () => {
-    const record = (at: number): FollowRecord => ({ owner: ME, list: { id: key(7), at, follows: [key(1)] }, readAt: NOW, shops: [{ pubkey: key(1), market: 'gamma' }] });
+    const record = (at: number): FollowRecord => ({ v: 2, owner: ME, list: { id: key(7), at, follows: [key(1)] }, readAt: NOW, shops: [{ pubkey: key(1), market: 'gamma' }], seen: [] });
     expect(cleanRecord(record(NOW_S + AHEAD_S + 1), NOW)).toBeNull();
     expect(cleanRecord(record(NOW_S + AHEAD_S), NOW)).not.toBeNull();
     // Kept while the clock was a day ahead; the clock is put right; the real list is read.
@@ -380,3 +386,138 @@ describe('what following changes', () => {
     expect(got.filter((g) => !g.product.title.startsWith('Something')).some((g) => g.because.startsWith('Because you follow'))).toBe(true);
   });
 });
+
+describe('after the second review', () => {
+  it('a list dated ahead is read again once the clock is put right, without a restart or a forced read', async () => {
+    const ahead = list([key(3)], NOW_S + 86_400 - 10);
+    const t = make({ now: () => NOW + 86_400_000, events: [ahead], sells: [product(3), product(4)] });
+    t.f.start(ME); await t.f.refresh();
+    expect(t.f.follows).toEqual([key(3)]);
+    t.later(-86_400_000); // the clock is put right; the list still looks freshly read
+    t.read.mockImplementation(async () => [ahead, list([key(4)], NOW_S - 5)]);
+    await t.f.refresh();
+    expect(t.f.follows).toEqual([key(4)]);
+    // With only that list on the relays, it goes, here and from storage.
+    const u = make({ now: () => NOW + 86_400_000, events: [ahead], sells: [product(3)] });
+    u.f.start(ME); await u.f.refresh();
+    u.later(-86_400_000);
+    await u.f.refresh();
+    expect(u.f.follows).toEqual([]);
+    expect(u.store.kept()).toBeNull();
+    expect(u.changes.at(-1)).toBe(true);
+  });
+
+  it('shops seen while browsing never push out the ones found by asking about the whole list', async () => {
+    const all = Array.from({ length: 400 }, (_, i) => key(i + 1));
+    const t = make({ events: [list(all)], sells: all.slice(0, MAX_FOLLOWED_SHOPS).map((_, i) => product(i + 1)) });
+    t.f.start(ME); await t.f.refresh();
+    const found = t.f.discovered.map((s) => s.pubkey);
+    expect(found).toHaveLength(MAX_FOLLOWED_SHOPS);
+    // Opening 150 more, each followed more recently than any found.
+    t.f.seen(Array.from({ length: 150 }, (_, i) => product(250 + i)));
+    expect(t.f.discovered.map((s) => s.pubkey)).toEqual(found);
+    expect(t.f.shops).toHaveLength(MAX_FOLLOWED_SHOPS + 150);
+    const kept = t.store.kept() as FollowRecord;
+    expect(kept.shops.map((s) => s.pubkey)).toEqual(found);
+    expect(kept.seen).toHaveLength(150);
+  });
+
+  it('a record kept by an earlier version counts none of its shops as found, and is read again at once', async () => {
+    const old = { owner: ME, list: { id: key(7), at: NOW_S - 100, follows: [key(1), key(2)] }, readAt: NOW, shops: [{ pubkey: key(2), market: 'gamma' }, { pubkey: key(1), market: 'conduit', seen: true }] };
+    const r = cleanRecord(old, NOW)!;
+    expect(r.shops).toEqual([]);
+    expect(r.seen.map((s) => s.pubkey)).toEqual([key(2), key(1)]);
+    expect(r.readAt).toBe(0);
+    const t = make({ store: memory(old), events: [list([key(1), key(2)], NOW_S - 100)], sells: [product(1)] });
+    t.f.start(ME);
+    expect(t.f.discovered).toEqual([]);
+    expect(t.f.shops).toHaveLength(2);
+    await t.f.refresh();
+    expect(t.read).toHaveBeenCalledTimes(1);
+    expect(t.f.discovered.map((s) => s.pubkey)).toEqual([key(1)]);
+    expect(t.f.shops.map((s) => s.pubkey)).toEqual([key(2), key(1)]);
+  });
+
+  it('a seller seen while the sellers were being looked for is still there after, when not everyone answered', async () => {
+    let answer!: (v: { found: Product[]; complete: boolean }) => void;
+    const kept: FollowRecord = { v: 2, owner: ME, list: { id: key(7), at: NOW_S - 100, follows: [key(1), key(2)] }, readAt: 0, shops: [{ pubkey: key(1), market: 'gamma' }], seen: [] };
+    const t = make({ store: memory(kept), events: [list([key(1), key(2)], NOW_S - 100)], sellers: () => new Promise((r) => { answer = r; }) });
+    t.f.start(ME);
+    await vi.waitFor(() => expect(t.sellers).toHaveBeenCalled());
+    t.f.seen([product(2)]);
+    answer({ found: [], complete: false });
+    await vi.waitFor(() => expect((t.store.kept() as FollowRecord).readAt).toBe(NOW));
+    expect(t.f.shops.map((s) => s.pubkey)).toEqual([key(2), key(1)]);
+    expect(t.f.discovered.map((s) => s.pubkey)).toEqual([key(1)]);
+  });
+
+  it('nothing is asked for an account another window has signed out of, or with the setting off there', async () => {
+    let stored = ME;
+    const t = make({ events: [list([key(1)])], sells: [product(1)], stored: () => stored });
+    stored = '';
+    t.f.start(ME); await t.f.refresh(true);
+    expect(t.read).not.toHaveBeenCalled();
+    let alive: (() => boolean) | undefined;
+    const flag = setting(), u = make({ setting: flag, events: [list([key(1)])], sellers: async (_k, a) => { alive = a; return new Promise(() => {}); } });
+    u.f.start(ME);
+    await vi.waitFor(() => expect(alive).toBeDefined());
+    expect(alive!()).toBe(true);
+    flag.on = false; // in another window: this one hasn't heard
+    expect(alive!()).toBe(false);
+  });
+
+  it('the catalogue’s look for sellers keeps nothing and tells nobody, and says when a shop may have been crowded out', async () => {
+    const sk = generateSecretKey(), shop = getPublicKey(sk), other = getPublicKey(generateSecretKey());
+    const listing = (d: string, at = NOW_S - 10, extra: string[][] = []) => signed(sk, 30402, [['d', d], ['title', `Pot ${d}`], ['price', '1000', 'SATS'], ...extra], '', at);
+    const gone = listing('gone'), del = signed(sk, 5, [['a', `30402:${shop}:gone`], ['k', '30402']], '', NOW_S);
+    const log: Filter[] = [];
+    const c = new Catalog({ relays: ['wss://r.invalid'], query: fakeQuery([listing('a'), listing('a', NOW_S - 500), gone, listing('t', NOW_S, [['test', 'true']]), del], log) });
+    const heard = vi.fn();
+    c.arrived(heard);
+    const r = await c.sellers([other, shop, shop]);
+    expect(r.found.map((p) => p.d)).toEqual(['a']);
+    expect(r.complete).toBe(true);
+    expect(c.held()).toEqual([]);
+    expect(c.cached(r.found[0]!.address)).toBeUndefined();
+    expect(heard).not.toHaveBeenCalled();
+    // One question, about each shop once; and its deletions, about the same shops.
+    expect(log.filter((f) => f.kinds?.includes(30402))).toEqual([{ kinds: [30402], authors: [other, shop].sort(), limit: 300 }]);
+    expect(log.filter((f) => f.kinds?.includes(5)).map((f) => f.authors)).toEqual([[other, shop].sort()]);
+    // As many as were asked for: there may be more, from somebody else.
+    expect((await c.sellers([shop], 2)).complete).toBe(false);
+    expect(SHOPS_PER_QUESTION).toBe(150);
+    expect((await c.sellers(Array.from({ length: 200 }, (_, i) => key(i + 1)))).found).toEqual([]);
+    expect(log.at(-2)!.authors).toHaveLength(SHOPS_PER_QUESTION);
+  });
+
+  it('a contact list may be far bigger than any other event; nothing else may', () => {
+    const tags = Array.from({ length: 4000 }, (_, i) => ['p', key(i + 1), 'wss://relay.example.com/', 'a friend']);
+    expect(sizeOf({ kind: 3, content: '', tags })).toBeGreaterThan(MAX_EVENT_CHARS);
+    expect(sizeOf({ kind: 3, content: '', tags })).toBeLessThan(Infinity);
+    expect(sizeOf({ kind: 30402, content: '', tags })).toBe(Infinity);
+    expect(sizeOf({ kind: 3, content: '', tags: Array.from({ length: 20_001 }, () => ['p']) })).toBe(Infinity);
+  });
+
+  it('a shop’s name that is forgotten isn’t brought back by an answer to an older question', async () => {
+    let answer!: () => void;
+    const saved: unknown[] = [];
+    const faces = new Faces({
+      ask: async (pubkeys, found) => { await new Promise<void>((r) => { answer = r; }); for (const p of pubkeys) found({ pubkey: p, name: `Name ${p.slice(0, 4)}`, picture: '' } as never, 1); },
+      store: { load: () => ({ [key(1)]: { name: 'One', picture: '', at: 1, seen: 1 }, [key(2)]: { name: 'Two', picture: '', at: 1, seen: 1 } }), save: (f) => saved.push(f) },
+    });
+    vi.useFakeTimers();
+    try {
+      faces.want([key(3), key(4)]);
+      await vi.advanceTimersByTimeAsync(50);
+      faces.forget([key(1), key(3)]);
+      expect(faces.get(key(1)).status).toBe('loading');
+      expect(Object.keys(saved.at(-1) as object)).toEqual([key(2)]);
+      answer();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(faces.get(key(3)).status).toBe('loading');
+      expect(faces.get(key(4)).status).toBe('known');
+      expect(Object.keys(saved.at(-1) as object).sort()).toEqual([key(2), key(4)]);
+    } finally { vi.useRealTimers(); }
+  });
+});
+

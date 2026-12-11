@@ -4,7 +4,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../src/lib/app.svelte';
-import { signed } from './helpers/fakes';
+import { sampleProduct, signed } from './helpers/fakes';
 import { FakeSocket, setRelays, type FakeRelay } from './helpers/relays';
 
 const NOW = Math.floor(Date.now() / 1000) - 1000;
@@ -101,7 +101,7 @@ describe('shops you follow, signed in', () => {
     await pass(9000);
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     const page = shopsPage();
-    expect(page.map((g) => g.heading)).toEqual(['Shops you follow', 'More shops']);
+    expect(page.map((g) => g.heading)).toEqual(['Your shops', 'More shops']);
     expect(page[0]!.shops).toEqual([{ pubkey: pk(4), heart: true }, { pubkey: pk(3), heart: false }, { pubkey: pk(2), heart: false }]);
     expect(page[1]!.shops.map((s) => s.pubkey)).not.toEqual(expect.arrayContaining([pk(2)]));
     expect(page[1]!.shops.some((s) => [pk(2), pk(3), pk(4)].includes(s.pubkey))).toBe(false);
@@ -191,10 +191,10 @@ describe('after the review', () => {
     await start({ [PLEB]: { events: [...set('home', 24), myList([...many, pk(2)])], after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40 ? 3000 : 10; }) as never } });
     const batches = () => asked.filter((f) => f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40).length;
     await pass(2000);
-    expect(batches()).toBe(2); // the first two of five, waiting for their answer
+    expect(batches()).toBe(1); // the first of five, waiting for its answer: one at a time
     app.setUseFollows(false);
     await pass(30_000);
-    expect(batches()).toBe(2);
+    expect(batches()).toBe(1);
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
   });
 
@@ -307,3 +307,218 @@ describe('after the review', () => {
     expect(shopsPage()[0]!.shops.map((s) => s.pubkey)).toContain(QUIET);
   });
 });
+
+describe('after the second review', () => {
+  const others = () => { localStorage.removeItem('sofa-market:identity'); localStorage.removeItem('sofa-market:follows'); };
+  const heard = async (key: string) => { window.dispatchEvent(new StorageEvent('storage', { key })); await pass(100); };
+  const titles = () => [...document.querySelectorAll('.content .card .title')].map((t) => t.textContent!);
+  /** Only questions about given shops are answered: these listings reach Home only by asking about those shops. */
+  const followOnly = (events: ReturnType<typeof item>[], after?: (f: Filter) => number | 'silent'): FakeRelay =>
+    ({ events, after: ((f: Filter) => (f.authors && f.kinds?.includes(30402) ? after?.(f) ?? 10 : f.authors ? 10 : 'silent')) as never });
+  const fresh = (shop: number, n: number, name: string) => own(shop, n, name).map((e, i) => signed(shops[shop]!, 30402, e.tags, '', NOW + 10 - i));
+
+  it('a “See all” of the followed row, open or to go Back to, goes when another window signs out', async () => {
+    signedIn();
+    await start({ [PLEB]: relay() });
+    await pass(9000);
+    app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
+    expect(titles().some((t) => t.startsWith('Two'))).toBe(true);
+    others(); await heard('sofa-market:identity');
+    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
+    // Under a listing opened from it, to go Back to.
+    app.adoptIdentity(ME); await pass(9000);
+    app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
+    app.router.push({ name: 'shop', pubkey: pk(2) }); await pass(3000);
+    others(); await heard('sofa-market:identity');
+    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
+  });
+
+  it('signing out stops asking about last time’s listings, which may have been read for the shops followed', async () => {
+    signedIn();
+    const { pack } = await import('../src/lib/market/saved');
+    const hex = (n: number) => n.toString(16).padStart(64, '0');
+    const shelf = Array.from({ length: 225 }, (_, i) => sampleProduct({ address: `30402:${pk(i % 12)}:s${i}`, pubkey: pk(i % 12), d: `s${i}`, id: hex(5000 + i), title: `Shelf ${i}`, createdAt: NOW - 100 - i, shipping: [] }));
+    localStorage.setItem('sofa-market:last-visit', pack(shelf, []));
+    const confirms = () => asked.filter((f) => f.kinds?.includes(30402) && f['#d']).length;
+    await start({ [PLEB]: { events: [...set('home', 24), myList()], after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && f['#d'] ? 4000 : 10; }) as never } });
+    await pass(3000);
+    expect(confirms()).toBe(2); // two batches of 100, waiting for their answer; 25 to go
+    expect(await app.signOut()).toBe(true);
+    await pass(30_000);
+    expect(confirms()).toBe(2);
+  });
+
+  it('Search: signing out between answers stops putting the shops followed first', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    const plain = Array.from({ length: 6 }, (_, i) => item(`home plain ${i}`, 5 + i, NOW - i, [['t', 'home']]));
+    const theirs = Array.from({ length: 4 }, (_, i) => item(`home Two ${i}`, 2, NOW - 100 - i, [['t', 'home']]));
+    const relays = () => ({ [PLEB]: relay([...plain, myList()]), [CONDUIT]: { events: theirs, after: ((f: Filter) => (f.authors ? 10 : 4000)) as never } });
+    await start(relays());
+    await pass(12_000);
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
+    await start(relays(), '/?q=home');
+    await pass(1500);
+    expect(titles().every((t) => t.startsWith('home plain'))).toBe(true);
+    others(); await heard('sofa-market:identity');
+    expect(app.userPubkey).toBe('');
+    await pass(12_000);
+    expect(titles()).toHaveLength(10);
+    expect(titles().slice(0, 6).every((t) => t.startsWith('home plain'))).toBe(true);
+  });
+
+  it('finding which follows sell stops when another window signs out or switches it off, before it has heard', async () => {
+    const many = Array.from({ length: 700 }, () => getPublicKey(generateSecretKey()));
+    for (const elsewhere of [() => localStorage.setItem('sofa-market:use-follows', 'off'), () => localStorage.removeItem('sofa-market:identity')]) {
+      localStorage.clear(); asked = [];
+      localStorage.setItem('sofa-market:identity', ME);
+      await start({ [PLEB]: { events: [...set('home', 24), myList([...many, pk(2)])], after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40 ? 3000 : 10; }) as never } });
+      const batches = () => asked.filter((f) => f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40).length;
+      await pass(2000);
+      expect(batches()).toBe(1);
+      elsewhere(); // and this window hasn't had the storage event yet
+      await pass(30_000);
+      expect(batches()).toBe(1);
+      expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    }
+  });
+
+  it('a newer list that follows other shops brings the row back with theirs', async () => {
+    signedIn();
+    const pleb = relay([...set('home', 24), myList([pk(2)])]);
+    await start({ [PLEB]: pleb, [DITTO]: followOnly([...fresh(2, 6, 'Two'), ...fresh(3, 6, 'Three')]) });
+    await pass(12_000);
+    expect(row('From shops you follow')!.cards.some((t) => t.startsWith('Two'))).toBe(true);
+    pleb.events.push(myList([pk(3)], NOW - 20));
+    const read = app.follows.refresh(true); await pass(12_000); await read;
+    const cards = row('From shops you follow')?.cards ?? [];
+    expect(cards.some((t) => t.startsWith('Three'))).toBe(true);
+    expect(cards.some((t) => t.startsWith('Two'))).toBe(false);
+  });
+
+  it('who the row is about changing while it is being read: it is read again, for them', async () => {
+    signedIn();
+    let asks = 0;
+    const pleb = relay([...set('home', 24), myList([pk(2)])]);
+    // The first question about shop 2 (finding who sells) is answered at once; the row's own, slowly.
+    const ditto = followOnly([...fresh(2, 6, 'Two'), ...fresh(3, 6, 'Three')], (f) => (f.authors!.includes(pk(2)) && ++asks === 2 ? 4000 : 10));
+    await start({ [PLEB]: pleb, [DITTO]: ditto });
+    await pass(2500);
+    expect(asks).toBe(2);
+    pleb.events.push(myList([pk(3)], NOW - 20));
+    const read = app.follows.refresh(true); await pass(12_000); await read;
+    expect(row('From shops you follow')?.cards.some((t) => t.startsWith('Three'))).toBe(true);
+  });
+
+  it('a list kept by an earlier version, with a shop only seen while browsing, never puts it in Home’s questions', async () => {
+    signedIn();
+    // 3f33ae3 kept both kinds alike in `shops`, and had no `seen`.
+    localStorage.setItem('sofa-market:follows', JSON.stringify({ owner: ME, list: { id: myList().id, at: NOW - 50, follows: [pk(2), pk(3), pk(4), QUIET] }, readAt: Date.now(), shops: [{ pubkey: QUIET, market: 'gamma' }, { pubkey: pk(2), market: 'gamma' }] }));
+    const quiet: FakeRelay = { events: [signed(QUIET_SK, 30402, [['d', 'q'], ['title', 'Quiet pot'], ['price', '15000', 'SATS'], ['image', 'https://img.example/a.jpg']], '', NOW - 7000)], after: ((f: Filter) => (f.authors?.length === 1 ? 10 : 'silent')) as never };
+    await start({ [PLEB]: relay(), [DAMUS]: quiet });
+    // Shown at once, in Shops, but not one Home asks about.
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(QUIET);
+    expect(app.follows.discovered.map((s) => s.pubkey)).not.toContain(QUIET);
+    await pass(12_000);
+    expect(row('From shops you follow')).toBeDefined();
+    // Only asking about the whole list named it (and that didn't find it).
+    expect(listingAsks(QUIET).length).toBeGreaterThan(0);
+    expect(listingAsks(QUIET).every((f) => f.authors!.length === 4)).toBe(true);
+    expect(app.follows.discovered.map((s) => s.pubkey).sort()).toEqual([pk(2), pk(3), pk(4)].sort());
+  });
+
+  it('Settings shows the setting switched on in another window, before there is any list', async () => {
+    localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:use-follows', 'off');
+    await start({ [PLEB]: relay() });
+    app.router.tabTo({ name: 'settings' }); await pass(500);
+    const button = () => document.querySelector<HTMLElement>('[data-key="use-follows"]')!;
+    expect(button().textContent).toBe('Use who I follow on Nostr: off');
+    localStorage.removeItem('sofa-market:use-follows');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' })); flush();
+    expect(app.follows.shops).toEqual([]);
+    expect(button().textContent).toBe('Use who I follow on Nostr: on');
+    expect(button().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('with storage refusing writes (signed in for this session only), the list read is used, and not read again every five minutes', async () => {
+    await start({ [PLEB]: relay() });
+    await pass(3000);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    expect(app.adoptIdentity(ME)).toBe(true);
+    await pass(9000);
+    expect(app.follows.shops.map((s) => s.pubkey).sort()).toEqual([pk(2), pk(3), pk(4)].sort());
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    const reads = contactReads().length, sweeps = listingAsks(QUIET).length;
+    app.router.tabTo({ name: 'shops' }); await pass(6 * 60_000);
+    app.router.tabTo({ name: 'home' }); await pass(9000);
+    expect(contactReads()).toHaveLength(reads);
+    expect(listingAsks(QUIET)).toHaveLength(sweeps);
+    expect(app.follows.shops).toHaveLength(3);
+  });
+
+  it('Shops: a shop that moves into “Your shops” keeps the focus', async () => {
+    signedIn();
+    const pleb = relay();
+    await start({ [PLEB]: pleb });
+    await pass(9000);
+    app.router.tabTo({ name: 'shops' }); await pass(9000);
+    const key = `shop-${pk(5)}`, card = () => document.querySelector<HTMLElement>(`[data-key="${key}"]`)!;
+    expect(shopsPage()[1]!.shops.map((s) => s.pubkey)).toContain(pk(5));
+    // The viewer has moved (a key press), and is on shop 5's card, in "More shops".
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); flush();
+    card().focus();
+    expect(document.activeElement).toBe(card());
+    pleb.events.push(myList([pk(2), pk(3), pk(4), QUIET, pk(5)], NOW - 20));
+    const read = app.follows.refresh(true); await pass(9000); await read; flush();
+    expect(shopsPage()[0]!.shops.map((s) => s.pubkey)).toContain(pk(5));
+    expect(document.activeElement).toBe(card());
+    expect(document.querySelector('.screen > .grid')!.contains(card())).toBe(true);
+  });
+
+  it('who sells is looked for only once Home has had its first answer, one question at a time', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    // Everybody's listings come slowly; the follow list at once.
+    await start({ [PLEB]: { events: relay().events, after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && !f.authors ? 3000 : 10; }) as never } });
+    const sweeps = () => asked.filter((f) => f.kinds?.includes(30402) && f.authors?.length === 4);
+    await pass(2500);
+    expect(contactReads().length).toBeGreaterThan(0);
+    expect(sweeps()).toEqual([]);
+    await pass(1000);
+    expect(sweeps()).toHaveLength(1);
+    await pass(9000);
+    expect(app.follows.shops).toHaveLength(3);
+  });
+
+  it('a follow list too big for any other kind of event (3,500 people, over 256 KB) is read', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    const strangers = Array.from({ length: 3500 }, () => getPublicKey(generateSecretKey()));
+    const big = signed(ME_SK, 3, [...strangers, pk(2), pk(3)].map((k) => ['p', k, 'wss://relay.example.com/', 'a friend of mine']), '', NOW - 50);
+    expect(JSON.stringify(big.tags).length).toBeGreaterThan(256 * 1024);
+    await start({ [PLEB]: relay([...set('home', 24), ...own(2, 6, 'Two'), ...own(3, 6, 'Three'), big]) });
+    await pass(30_000);
+    expect(app.follows.follows).toHaveLength(2000);
+    expect(app.follows.shops.map((s) => s.pubkey).sort()).toEqual([pk(2), pk(3)].sort());
+  });
+
+  it('the follow list waits for purplepag.es, which is often slow', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    await start({ [PLEB]: relay([...set('home', 24), ...own(2, 6, 'Two')]), 'purplepag.es': { events: [myList()], after: 1500 } });
+    await pass(9000);
+    expect(app.follows.follows).toHaveLength(4);
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
+  });
+
+  it('signing out forgets the names and pictures of the shops followed, but not a saved one’s', async () => {
+    signedIn();
+    const face = (n: number) => signed(shops[n]!, 0, [], JSON.stringify({ name: `Shop number ${n}` }), NOW);
+    await start({ [PLEB]: relay([...relay().events, face(2), face(3), face(4)]) });
+    await pass(9000);
+    app.router.tabTo({ name: 'shops' }); await pass(9000);
+    const kept = () => Object.keys(JSON.parse(localStorage.getItem('sofa-market:shop-faces') ?? '{}') as object);
+    expect(kept()).toEqual(expect.arrayContaining([pk(2), pk(3), pk(4)]));
+    expect(await app.signOut()).toBe(true);
+    expect(kept()).not.toContain(pk(2));
+    expect(kept()).not.toContain(pk(3));
+    expect(kept()).toContain(pk(4));
+  });
+});
+

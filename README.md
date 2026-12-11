@@ -211,39 +211,60 @@ anything more than signing in already asks (your public key). Signed out, none o
   relay says, and one that doesn't check out counts for nothing, even if it is newer. Of two from the
   same second, the one with the lower id counts (NIP-01). One dated more than ten minutes ahead isn't
   believed, whether a relay sent it or it was kept on this TV (while its clock was wrong, say). Only lower-case hex keys count, each once, and at most 2,000 of them (the newest on the list).
-  A list too big to read (over 5,000 entries or 256 KB) isn't read at all.
+  A contact list may be far bigger than any other event (up to 20,000 entries or 2 MB, against 5,000
+  and 256 KB); a bigger one isn't read at all.
 - **Which of them are shops.** Those with a listing (kind 30402) that the app would show: test
-  listings don't count. They are found by asking for the listings of everybody you follow, 150 at a
-  time; that stops at once, between one question and the next, if you sign out or switch it off. One
-  missed then, whose listing you come across later (opening its shop, say), shows in Shops from then on,
-  but Home never asks about it until asking about the whole list finds it too.
-- **Shops** has a "Shops you follow" group first: your saved shops and the shops you follow together,
-  each once, the saved ones with their heart. "More shops" follows.
+  listings don't count. They are found by asking for the listings of everybody you follow, 150 to a
+  question and one question at a time, once Home has had its first answer (or after four seconds), so
+  Home never waits behind them. Nothing found that way is kept with the listings Home shows. It stops
+  at once, between one question and the next, if you sign out or switch it off, in this window or
+  another. One missed then, whose listing you come across later (opening its shop, say), shows in Shops
+  from then on, but Home never asks about it until asking about the whole list finds it too. The two
+  are kept apart, so however many you come across, none of those found is pushed out. A list kept by an
+  earlier version of the app, which didn't keep them apart, counts all its shops as only come across,
+  and is read again at once.
+- **Shops** has a "Your shops" group first: your saved shops and the shops you follow together, each
+  once, the saved ones with their heart. "More shops" follows. A shop that moves into the first group
+  while you are on it keeps the focus.
 - **Home** has a row "From shops you follow", after the one for your saved shops (a shop you saved and
-  follow is in that one). A newer list changes who is in it, and its "See all", at once; if you follow
-  no shop any more, the row goes. In the shuffled rows, their listings come up about twice as often, though still
+  follow is in that one). A newer list changes who is in it, and its "See all", at once, and asks for
+  the listings of those you follow now, even if the row was still being read for the ones before; if
+  nothing on it is from a shop you still follow, it comes back with theirs as they arrive. If you follow
+  no shop any more, the row goes. Signing out or switching it off closes its "See all", whether it is
+  open or waiting under another page for Back, and Home opens. In the shuffled rows, their listings come up about twice as often, though still
   at most two from one shop in a row. The same rules leave things off Home as for any other shop:
   adult, drugs, weapons, tests, no picture, and so on.
 - **Search** shows the same results, with those from shops you follow first, also those that come from
   a slower relay: such a one joins the end of that first group and the cards after it move along one.
-  The card you are on keeps the focus.
+  The card you are on keeps the focus. Signed out meanwhile (in any window), later ones just go at the end.
 - **Suggestions** count a shop you follow for less than a saved one (see "Suggested for you"). Health,
   adult, drug and weapon listings are never used or suggested, whoever sells them.
 
 **What it tells others.** Reading the list sends your public key to the relays listings are read from
-and `purplepag.es` (the same ones already asked for your own profile), and then asks the listings
-relays for the listings of the people you follow, which names every one of them. A follow list is
-public on Nostr anyway, but these questions tie it to this TV's internet address. Home's other rows
-then lean towards the shops you follow, so which pictures it loads depends on that too.
+and `purplepag.es` (the same ones already asked for your own profile; `purplepag.es` is waited for, as
+it has most lists). Then the listings relays are asked for the listings of the people you follow, 150
+to a question, which names every one of them, and with each question goes one for those same people's
+deletions (kind 5). The names and pictures (kind 0) of the shops among them are asked for when they
+show (in Shops, or on Home), from the relays listings are read from and `purplepag.es`, like any
+shop's. A follow list is public on Nostr anyway, but these questions tie it to this TV's internet
+address. Home's other rows then lean towards the shops you follow, so which pictures it loads depends
+on that too.
 
 **What is kept.** The list is kept in this TV's storage (`sofa-market:follows`): whose it is, its id and
-date, who is on it, and which of them sell here. It shows at once next time and is read again once it is
-six hours old (at start, or when Home opens), not sooner than five minutes after a read nobody answered.
-A relay that only has an older list never replaces a newer one kept. **Signing out forgets it**, from
-storage too, and another account never sees it. Home then starts again from what is read for everybody,
-and the listings it kept for next time are forgotten too, as some were read only for the shops you
-follow. Every open window of the app follows a sign-out, or the setting, at once, and none of them
-writes the list back for an account that is no longer signed in.
+date, who is on it, and which of them sell here (those found, and those only come across, apart). It
+shows at once next time and is read again once it is six hours old (at start, or when Home opens), not
+sooner than five minutes after a read nobody answered; also once the TV's clock has been put right
+since it was read, and then one dated more than ten minutes ahead goes. If this TV's storage won't
+keep it (you are signed in for this session only), it is used for the session all the same, and read
+again only as a kept one would be. A relay that only has an older list never replaces a newer one
+kept. **Signing out forgets it**, from storage too, and another account never sees it. Home then
+starts again from what is read for everybody, last time's listings that were still being checked are
+no longer asked about, and the listings it kept for next time are forgotten too, as some were read
+only for the shops you follow. The names and pictures of the shops you followed are forgotten from
+this TV as well (they are kept with every other shop's, `sofa-market:shop-faces`), except a saved
+shop's; one you come across again afterwards is looked up again, like any shop. Every open window of
+the app follows a sign-out, or the setting, at once, and none of them asks about the list, or writes
+it back, for an account that is no longer signed in there.
 
 **Settings → "Use who I follow on Nostr"** is on by default once you sign in. Off forgets the list at once
 and asks nothing; the choice is remembered on this TV (`sofa-market:use-follows`).
@@ -531,7 +552,7 @@ and the payment provider still see some facts:
 | The shop | The order, your delivery details and your public key |
 | The shop's inbox relays | That the shop received a message, when it arrived, roughly how big it was, and this TV's internet address |
 | Your own inbox relays | The same about you, and that you read your inbox |
-| The relays listings and profiles are read from | Which listings and shop this TV looked up and, asked separately, your public key (to find your inbox list, and your follow list) |
+| The relays listings and profiles are read from | Which listings and shop this TV looked up and, asked separately, your public key (to find your inbox list, and your follow list) and, signed in, the people you follow (their listings, deletions, and the names of those who sell) |
 | The shop's payment provider | The amount, when it's paid and this TV's internet address, if the shop is paid through a Lightning address. With `lud16` the TV asks it for its limits **before the order is sent**, and later for the invoice and whether it's paid. A shop's own payment request can name such an address too |
 | Whoever hosts a listing's pictures | That this TV loaded them |
 | Your signer's relay | That the TV and your phone are talking |
@@ -880,7 +901,8 @@ Small, and not fixed yet:
   Home, and the other rows lean towards the shops you follow only from the next visit (LOW).
 - Shops you follow are found 150 at a time, from the newest 300 listings each relay has for them. A few very
   busy sellers among them can leave a quieter one out of Home's row, and out of Shops until you come across
-  one of its listings elsewhere (LOW).
+  one of its listings elsewhere. Such an answer counts as incomplete, so shops already known to sell stay
+  (LOW).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.
 

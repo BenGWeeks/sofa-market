@@ -58,7 +58,7 @@
   <div class="headline"><h1>Shops</h1>{#if live.ended && !live.down}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
   <FilterBar onchange={() => void live.read(ask, app.place.about)} />
   {#if groups.mine.length}
-    <h2>Shops you follow</h2>
+    <h2>Your shops</h2>
     <div class="grid">{#each groups.mine as s (s.key)}{@render card(s)}{/each}</div>
     {#if groups.rest.length}<h2>More shops</h2>{/if}
   {/if}

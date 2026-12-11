@@ -28,8 +28,8 @@
     // Let go of the button that started this, so the first result can take focus.
     (document.activeElement as HTMLElement | null)?.blur();
     // Shops you follow first (signed in), across every answer: only the order changes, the same listings show.
-    const following = app.follows.following;
-    live.lead = following.size ? (p) => following.has(p.pubkey) : null;
+    // Who that is is looked up each time, so signing out (here or in another window) stops it at once.
+    live.lead = (p) => app.follows.following.has(p.pubkey);
     const ask = () => app.fitting(app.catalog.search(query), (p) => matchesQuery(p, query)), about = `${query}\n${app.place.about}`;
     await (again ? live.open(ask, (l) => app.catalog.standing(l), about) : live.read(ask, about));
   }

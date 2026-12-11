@@ -78,6 +78,9 @@ export interface Category { tag: string; count: number }
 /** `market` is that of the shop's newest listing. */
 export interface Shop { pubkey: string; market: Market; count: number; latest: number; profile?: MerchantProfile }
 
+/** Shops asked about in one question: more are left out (and asked about in the next, by whoever needs them). */
+export const SHOPS_PER_QUESTION = 150;
+
 /** A shop's reviews are asked for its first this-many listings: one question, of a bounded size. */
 export const MAX_REVIEWED = 60;
 
@@ -396,7 +399,36 @@ export class Catalog {
   }
 
   byShops(pubkeys: readonly string[], limit = 300): Promise<Listings> {
-    return this.listings({ authors: [...new Set(pubkeys)].sort().slice(0, 150), limit }, real);
+    return this.listings({ authors: [...new Set(pubkeys)].sort().slice(0, SHOPS_PER_QUESTION), limit }, real);
+  }
+
+  /**
+   * Which of these shops (the first SHOPS_PER_QUESTION, in order) have a listing that would be shown:
+   * for finding the sellers among someone's follows. Lighter than `byShops`: it waits for every relay,
+   * looks nothing else up (no sizes or colours), and keeps none of it, so a big search can't push out
+   * what is on screen, nor tell the rest of the app it saw anything. Deletions by the same shops are
+   * read alongside, as for any list. `complete`: every relay answered in full; if any sent `limit`, a
+   * shop may have been crowded out.
+   */
+  async sellers(pubkeys: readonly string[], limit = 300): Promise<{ found: Product[]; complete: boolean }> {
+    const authors = [...new Set(pubkeys)].sort().slice(0, SHOPS_PER_QUESTION);
+    if (!authors.length) return { found: [], complete: true };
+    await this.loadMuted().catch(() => {});
+    const deletions = this.learnDeletions([{ authors, '#k': [String(KIND.PRODUCT)], limit: 300 }]);
+    let complete = false;
+    const events = await this.q({ kinds: [KIND.PRODUCT], authors, limit }, { onDone: (_all, missing, all) => { complete = all && !missing.length; } });
+    const sure = await deletions.all;
+    const newest = new Map<string, NostrEvent>(), found: Product[] = [];
+    for (const ev of events) {
+      const address = addressOf(ev), had = address ? newest.get(address) : undefined;
+      if (address && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.created_at, id: had.id }))) newest.set(address, ev);
+    }
+    for (const [address, ev] of newest) {
+      // A newer version known here counts instead: it may say the listing is closed.
+      const seen = this.versions.get(address), p = seen && supersedes(seen, { at: ev.created_at, id: ev.id }) ? this.current(address) : parseProduct(ev);
+      if (p && real(p) && this.showable(p)) found.push(p);
+    }
+    return { found, complete: complete && sure && events.length < limit };
   }
 
   /** `tags` exactly as they might be written: relays match them letter for letter. */

@@ -73,6 +73,8 @@ interface Spec extends Shape {
   last?: boolean;
   /** The followed row: whose listings it holds. */
   shops?: string[];
+  /** Who it is about changed while it was being read: read it again once that is over. */
+  again?: boolean;
 }
 
 export interface VisitDeps {
@@ -237,9 +239,19 @@ export class Visit {
       return;
     }
     this.#member(spec, shops);
+    // Those followed now are read for, whenever this happens: a read under way asked about those before.
+    if (spec.fed === 'reading') spec.again = true;
+    else spec.fed = 'no';
     // Those no longer followed leave the row (unless one has the focus); those followed now fill it.
-    this.rows = this.rows.map((r) => (r.id === 'followed' ? { ...r, cards: r.cards.filter((p) => spec.fits(p) || this.#holds(r, p)), done: false } : r));
-    if (spec.fed === 'yes') spec.fed = 'no';
+    const row = this.rows.find((r) => r.id === 'followed'), cards = row?.cards.filter((p) => spec.fits(p) || this.#holds(row, p)) ?? [];
+    if (row && cards.length) this.rows = this.rows.map((r) => (r === row ? { ...r, cards, done: false } : r));
+    else if (this.#laid.get('followed') === spec) {
+      // Nothing left of it on screen: it comes again, next, once those followed now have enough to show.
+      this.rows = this.rows.filter((r) => r !== row);
+      this.#laid.delete('followed');
+      this.#queue = [spec, ...this.#queue.filter((s) => s !== spec)];
+      this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
+    }
     this.complete = false;
     this.#feed();
     this.#lay();
@@ -251,6 +263,8 @@ export class Visit {
    * for the shops followed.
    */
   reset(): void {
+    // Last time's listings still being asked about stop here: they may have been read for the shops followed.
+    this.#shelfEra++;
     this.#pool = new Bounded(3500);
     this.#saved = new Bounded(MAX_SAVED);
     this.#d.store.clear();
@@ -469,7 +483,8 @@ export class Visit {
           }
         } catch { spec.gaps = true; /* the row shows what there is, or not at all */ }
         if (run !== this.#run) return;
-        spec.fed = 'yes';
+        spec.fed = spec.again ? 'no' : 'yes';
+        spec.again = false;
         this.#reading--;
         this.#feed();
         this.#lay();
@@ -489,6 +504,8 @@ export class Visit {
   }
 
   #unasked: Product[] = [];
+  /** Bumped when last time's listings are let go: asking about them stops. */
+  #shelfEra = 0;
   /** Who sells and who delivers these: asked for all that was read, so it can't tell what is on screen, or why. */
   #about(list: readonly Product[]): void {
     this.#d.names(list.map((p) => p.pubkey));
@@ -502,11 +519,12 @@ export class Visit {
   #askShelf(): Product[] {
     const all = this.#saved.entries().map(([, p]) => p), ask = all.filter((p) => !this.#d.catalog.cached(p.address) && !this.#d.catalog.withdrawn(p.address));
     this.#d.names(all.map((p) => p.pubkey));
+    const era = this.#shelfEra, over = () => this.#over || era !== this.#shelfEra;
     const next = async (): Promise<void> => {
       const some = ask.splice(0, SHELF_BATCH);
-      if (!some.length || this.#over) return;
+      if (!some.length || over()) return;
       const gone = await this.#d.catalog.confirm(some).catch(() => []);
-      if (this.#over) return;
+      if (over()) return;
       if (gone.length) this.gone = new Set([...this.gone, ...gone]);
       this.#lay();
       return next();

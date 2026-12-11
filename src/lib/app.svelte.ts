@@ -7,7 +7,7 @@ import { readConfig } from './config';
 import { canDictate } from './dictation';
 import { AddressBook, localAddressStore } from './market/addresses';
 import { Cart, localCartStore } from './market/cart';
-import { Catalog, merged, type Listings } from './market/catalog';
+import { Catalog, merged, SHOPS_PER_QUESTION, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
 import { isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
 import { isPublicKey } from './nostr/keys';
@@ -53,7 +53,9 @@ const isKey = isPublicKey;
 export const PREVIEW_BUYER = '0'.repeat(64);
 
 /** Followed keys asked about in one question, when looking for which of them sell. */
-const FOLLOW_BATCH = 150;
+const FOLLOW_BATCH = SHOPS_PER_QUESTION;
+/** Looking for which follows sell waits for the first listings to come in (Home's, usually), or this long. */
+const SWEEP_AFTER_MS = 4000;
 /** Reviewers asked about in one question. */
 const REVIEWER_BATCH = 150;
 
@@ -88,13 +90,23 @@ export class AppState {
    */
   follows = new Follows({
     store: localFollowStore(), setting: localFollowSwitch(FOLLOW_SWITCH),
-    read: (owner) => queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }),
+    // purplepag.es has most lists, and is often slow: it isn't left behind after a moment, like other stragglers.
+    read: (owner) => queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }, { key: this.config.profileRelays }),
     sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
     onChange: (reset) => this.#followsChanged(reset),
     stored: () => this.#storedIdentity(),
   });
   /** Bumped when the shops followed, or the setting, change. */
   followTick = $state(0);
+  /** Shops followed this session (any list, found either way): their names and pictures go when the list does. */
+  #followedFaces = new Set<string>();
+  /** Home has had its first listings, or a few seconds have gone by: time to look for which follows sell. */
+  #settled = new Promise<void>((done) => {
+    let stop = () => {};
+    const go = () => { stop(); done(); };
+    stop = this.catalog.arrived((products) => { if (products.length) go(); });
+    setTimeout(go, SWEEP_AFTER_MS);
+  });
 
   /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
   faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
@@ -182,7 +194,7 @@ export class AppState {
     // Another window signed out, or in with another key, or changed the follows setting (null: its storage was cleared).
     window.addEventListener('storage', (e) => {
       if (e.key !== null && e.key !== FOLLOW_SWITCH && e.key !== (ORDERING ? SESSION_KEY : IDENTITY_KEY)) return;
-      if (ORDERING) { if (e.key !== FOLLOW_SWITCH) this.followSession(); this.follows.sync(); }
+      if (ORDERING) { if (e.key !== FOLLOW_SWITCH) this.followSession(); this.#syncFollows(); }
       else this.#followOtherWindows();
     });
     if (!ORDERING) return;
@@ -272,39 +284,56 @@ export class AppState {
   /** The relays asked about the signed-in account itself: its profile, and whom it follows. */
   #accountRelays(): string[] { return [...new Set([...this.config.readRelays, ...this.config.profileRelays])]; }
 
-  /** Which of these keys sell here: their listings, asked for 150 keys at a time (two questions at once). */
+  /**
+   * Which of these keys sell here: FOLLOW_BATCH keys to a question, one question at a time, once Home
+   * has had its first answer, so it never waits behind them.
+   */
   async #sellers(pubkeys: string[], alive: () => boolean): Promise<{ found: Product[]; complete: boolean }> {
-    const all = [...new Set(pubkeys)].sort(), batches: string[][] = [], found: Product[] = [];
+    const all = [...new Set(pubkeys)].sort(), found: Product[] = [];
     let complete = true;
-    for (let i = 0; i < all.length; i += FOLLOW_BATCH) batches.push(all.slice(i, i + FOLLOW_BATCH));
-    for (let i = 0; i < batches.length; i += 2) {
-      // Signed out, another account, or switched off meanwhile: not one more key is asked about.
+    await this.#settled;
+    for (let i = 0; i < all.length; i += FOLLOW_BATCH) {
+      // Signed out, another account, or switched off meanwhile, here or in another window: not one more key is asked about.
       if (!alive()) return { found: [], complete: false };
-      await Promise.all(batches.slice(i, i + 2).map(async (batch) => {
-        try {
-          let list = await this.catalog.byShops(batch, 300);
-          while (list.later) list = await list.later;
-          if (await list.partial) complete = false;
-          found.push(...list);
-        } catch { complete = false; }
-      }));
+      try {
+        const some = await this.catalog.sellers(all.slice(i, i + FOLLOW_BATCH));
+        if (!some.complete) complete = false;
+        found.push(...some.found);
+      } catch { complete = false; }
     }
     return { found, complete };
   }
 
   #followsChanged(reset: boolean): void {
     this.followTick++;
-    if (!reset) { this.#visit?.follow(); return; }
-    // Taken away (signed out, another account, switched off): Home starts again from what is read for
-    // everybody. Nothing read only for those shops stays, on screen or kept for next time.
+    if (!reset) {
+      for (const s of this.follows.shops) this.#followedFaces.add(s.pubkey);
+      this.#visit?.follow();
+      return;
+    }
+    // Taken away (signed out, another account, switched off): a "See all" of their row, open or to go
+    // Back to, goes, and Home starts again from what is read for everybody. Nothing read only for those
+    // shops stays, on screen or kept for next time.
+    if (this.router.stack.some((e) => e.screen.name === 'list' && e.screen.id === 'followed')) this.router.tabTo({ name: 'home' });
     localShelfStore().clear();
     this.#stopSuggesting();
     this.#visit?.withdraw('suggested');
     this.#visit?.reset();
+    // Nor their names and pictures (a saved shop keeps its own).
+    const saved = new Set(this.favourites.shops.map((f) => f.pubkey));
+    this.faces.forget([...this.#followedFaces].filter((k) => !saved.has(k)));
+    this.#followedFaces.clear();
   }
+
+  /** The setting changed in another window, maybe with nothing kept to show it by: follow it here, and show it. */
+  #syncFollows(): void { this.follows.sync(); this.followTick++; }
+
+  /** Signed in, but this TV's storage wouldn't keep it: for this session only, and no other window can have changed it. */
+  #sessionOnly = false;
 
   /** Who this TV's storage says is signed in now: another window may have changed it. */
   #storedIdentity(): string {
+    if (this.#sessionOnly) return this.userPubkey;
     try {
       if (!ORDERING) return localStorage.getItem(IDENTITY_KEY) ?? '';
       const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
@@ -316,8 +345,8 @@ export class AppState {
   #followOtherWindows(): void {
     const who = this.#storedIdentity();
     if (!isKey(who)) { if (this.userPubkey) void this.leave(); }
-    else if (who !== this.userPubkey) { this.#session++; this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
-    this.follows.sync();
+    else if (who !== this.userPubkey) { this.#session++; this.#sessionOnly = false; this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
+    this.#syncFollows();
   }
 
   /** "Use who I follow on Nostr". */
@@ -551,7 +580,7 @@ export class AppState {
     if (!isKey(pubkey)) return false;
     this.signer = null;
     this.userPubkey = pubkey;
-    try { localStorage.setItem(IDENTITY_KEY, pubkey); } catch { /* for this session only */ }
+    try { localStorage.setItem(IDENTITY_KEY, pubkey); this.#sessionOnly = false; } catch { this.#sessionOnly = true; /* for this session only */ }
     this.#knowAccount(pubkey);
     this.follows.start(pubkey);
     return true;
@@ -635,6 +664,7 @@ export class AppState {
     this.signer = null;
     this.userPubkey = '';
     this.#client = '';
+    this.#sessionOnly = false;
     this.#session++;
     this.orders?.forget();
     this.account = null;

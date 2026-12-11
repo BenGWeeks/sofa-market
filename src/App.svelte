@@ -55,6 +55,8 @@
   // back to, a page's data-autofocus button, or else its first listing. Any key press ends it.
   const FOCUS_WAIT_MS = 30_000;
   let pending: { key: string | null; view?: View | null; until: number; placed: HTMLElement | null } | null = null;
+  /** What last had the focus on the page: if it is drawn again elsewhere (a shop moving to another group), it gets it back. */
+  let lastKey = '';
 
   function settle(): void {
     if (!pending || !content) return;
@@ -107,13 +109,20 @@
   // When focus is lost (the focused thing re-rendered or went away) or content arrives, settle.
   onMount(() => {
     if (!content) return;
+    const page = content;
+    const remember = (e: FocusEvent) => { lastKey = (e.target as HTMLElement | null)?.dataset?.key ?? ''; };
+    page.addEventListener('focusin', remember);
     const watch = new MutationObserver(() => {
       const active = document.activeElement;
-      if (!pending && !top && (!active || active === document.body)) pending = { key: null, until: Date.now() + FOCUS_WAIT_MS, placed: null };
+      if (!pending && !top && (!active || active === document.body)) {
+        // Back onto the same thing if it is still there (now in another place), else the page's first.
+        const again = lastKey && focusables(page).some((el) => el.dataset.key === lastKey && chosen(el)) ? lastKey : null;
+        pending = { key: again, until: Date.now() + FOCUS_WAIT_MS, placed: null };
+      }
       settle();
     });
-    watch.observe(content, { childList: true, subtree: true });
-    return () => watch.disconnect();
+    watch.observe(page, { childList: true, subtree: true });
+    return () => { watch.disconnect(); page.removeEventListener('focusin', remember); };
   });
 
   const ok = new OkPress();

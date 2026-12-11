@@ -47,6 +47,9 @@ export class Faces {
   #gather: ReturnType<typeof setTimeout> | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped by `forget`; with when each shop was last forgotten, so an answer to an older lookup doesn't bring it back. */
+  #forgets = 0;
+  #forgotten = new Bounded<string, number>(MAX_LIVE);
 
   constructor(private readonly opts: { ask: AskProfiles; store?: FaceStore; onChange?: () => void; now?: () => number }) {
     const loaded = opts.store?.load();
@@ -86,8 +89,27 @@ export class Faces {
     if (this.opts.store) this.#saving ??= setTimeout(() => this.#save(), SAVE_MS);
   }
 
+  /** Forget these shops' names and pictures, here and on this TV (they were looked up for someone who has signed out). */
+  forget(pubkeys: readonly string[]): void {
+    if (!pubkeys.length) return;
+    this.#forgets++;
+    let had = false;
+    for (const p of pubkeys) {
+      had ||= !!this.#known.get(p);
+      this.#known.delete(p);
+      this.#asked.delete(p);
+      this.#queue.delete(p);
+      this.#forgotten.set(p, this.#forgets);
+    }
+    if (!had) return;
+    this.opts.onChange?.();
+    clearTimeout(this.#saving);
+    if (this.opts.store) this.#save();
+  }
+
   async #flush(): Promise<void> {
     this.#gather = undefined;
+    const asked = this.#forgets, gone = (p: string) => (this.#forgotten.get(p) ?? 0) > asked;
     const all = [...this.#queue].sort();
     this.#queue.clear();
     const batches: string[][] = [];
@@ -95,9 +117,10 @@ export class Faces {
     await Promise.all(batches.map(async (batch) => {
       const missed = new Set(batch);
       try {
-        await this.opts.ask(batch, (p, at) => { missed.delete(p.pubkey); this.learn(p, at); });
+        await this.opts.ask(batch, (p, at) => { missed.delete(p.pubkey); if (!gone(p.pubkey)) this.learn(p, at); });
       } catch { /* nobody answered: the same as not found, for now */ }
       for (const p of batch) {
+        if (gone(p)) continue;
         const tries = this.#asked.get(p)?.tries ?? 1;
         this.#asked.set(p, { tries, ended: true, next: missed.has(p) ? this.#now() + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]! : Infinity });
       }
