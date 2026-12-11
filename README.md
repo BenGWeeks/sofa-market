@@ -283,7 +283,12 @@ this TV's storage, whether or not the window you do it in ever read the list:
   window that hasn't heard of the sign-out yet. Until the server says it has forgotten, for that epoch
   or a later one, the forget is owed (`sofa-market:vector-forget-pending` holds the epoch): it is asked
   again at every start, and every minute, and nothing else is sent to it first. A forget for an older
-  epoch never pays a newer one.
+  epoch never pays a newer one. Home's suggestions say the epoch as they began, before waiting for
+  anything (whether the server can suggest, or a forget owed), so a sign-out meanwhile, anywhere, has
+  everything they then send refused. An epoch storage couldn't keep reads as the clock, never as 0, so
+  it is never older than a forget the server has had. If storage has no room even for the forget owed,
+  the reload waits for the server to say it has forgotten, for up to 3 seconds; if it doesn't, the page
+  after says so, and asks again every minute while it is open.
 
 Signing out removes who is signed in first, and switching off removes the switch first (see Settings,
 below), so the page going at any point never leaves you signed in, or switched on. Then the page reloads, in this window and every other open one (they hear of
@@ -308,6 +313,9 @@ no list is kept at all, and one dated more than ten minutes ahead is never kept 
 and asks nothing. It is on while `sofa-market:follows-on` holds the key signed in, so switching it off
 only removes something, which works even when the TV's storage is full. Signing in switches it on,
 unless it was switched off on this TV before (`sofa-market:use-follows`, remembered if there is room).
+Somebody signed in already when this build first runs gets it on too, once: `sofa-market:follows-seen`
+notes that this has been done (every sign-in, and switching off, writes it as well). Signing out removes
+`sofa-market:follows-on` with who was signed in.
 
 ## Test listings are left out
 

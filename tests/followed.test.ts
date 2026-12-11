@@ -632,6 +632,8 @@ describe('signing out clears what was read for the shops followed, then reloads,
       await leave();
       expect(reloads).toBe(1);
       expect(atReload).toEqual(clean);
+      // Whether their follows were used goes too, once signed out; switched off, it is off.
+      expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
       expect(Number(localStorage.getItem('sofa-market:follows-epoch'))).toBeGreaterThan(0);
       // The suggestions server was asked to forget (offline here): owed, for this epoch, until it says it has.
       expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe(localStorage.getItem('sofa-market:follows-epoch'));
@@ -683,6 +685,86 @@ describe('signing out clears what was read for the shops followed, then reloads,
     });
   }
 
+  describe('with no room in storage for the forget owed', () => {
+    /** The suggestions server, with what it worked out from their follows still kept. */
+    const server = (how: () => 'up' | 'down' | 'silent') => {
+      const s = { kept: new Set(['six-0', 'six-1', 'six-2']), forgets: [] as string[], order: [] as string[] };
+      vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        if (!String(url).endsWith('/forget')) throw new Error('offline');
+        if (how() === 'silent') { s.order.push('forget (no answer)'); return new Promise<Response>(() => {}); }
+        if (how() === 'down') { s.order.push('forget (down)'); throw new Error('down'); }
+        // Had, and answered a little later.
+        s.forgets.push((init?.headers as Record<string, string>)['X-Sofa-Market-Epoch']!); s.kept.clear();
+        await new Promise((r) => setTimeout(r, 500));
+        s.order.push('forget');
+        return new Response('{"ok":true}');
+      });
+      return s;
+    };
+    const full = () => {
+      const set = Storage.prototype.setItem;
+      return vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) { if (this === localStorage && k.startsWith('sofa-market:')) throw new DOMException('full', 'QuotaExceededError'); set.call(this, k, v); });
+    };
+    const NOT_FORGOTTEN = 'What was worked out from the shops you follow couldn’t be deleted yet. The TV keeps trying while Sofa Market is open.';
+
+    it('it is asked for before the reload, which waits for it: nothing worked out from their follows is left', async () => {
+      const s = server(() => 'up');
+      await session();
+      app.reloadPage = () => { reloads++; s.order.push('reload'); };
+      const refusing = full();
+      try {
+        expect(await app.signOut()).toBe(true);
+        await pass(400);
+        expect(reloads).toBe(0);
+        await pass(100);
+      } finally { refusing.mockRestore(); }
+      expect(s.order).toEqual(['forget', 'reload']);
+      expect(s.kept.size).toBe(0);
+      expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBeNull();
+      await reloaded(relays());
+      expect(app.toasts.map((t) => t.text)).toEqual(['Signed out']);
+      await pass(60_000);
+      expect(s.forgets).toHaveLength(1);
+    });
+
+    it('if the server doesn’t answer in a moment, the page reloads all the same, says so, and asks again until it has', async () => {
+      let how: 'up' | 'down' | 'silent' = 'silent';
+      const s = server(() => how);
+      await session();
+      app.reloadPage = () => { reloads++; s.order.push('reload'); };
+      const refusing = full();
+      try {
+        app.setUseFollows(false);
+        await pass(2900);
+        expect(reloads).toBe(0);
+        await pass(100);
+      } finally { refusing.mockRestore(); }
+      expect(s.order).toEqual(['forget (no answer)', 'reload']);
+      expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBeNull();
+      how = 'down';
+      await reloaded(relays());
+      expect(app.router.current.screen.name).toBe('settings');
+      expect(app.toasts.map((t) => t.text)).toEqual([NOT_FORGOTTEN]);
+      await pass(1000);
+      how = 'up'; await pass(60_000);
+      expect(s.order.slice(2)).toEqual(['forget (down)', 'forget']);
+      expect(s.kept.size).toBe(0);
+      await start(relays()); // once only
+      expect(app.toasts).toEqual([]);
+    });
+
+    it('if it fails at once, the page reloads at once, and the next says so', async () => {
+      const s = server(() => 'down');
+      await session();
+      app.reloadPage = () => { reloads++; s.order.push('reload'); };
+      const refusing = full();
+      try { expect(await app.signOut()).toBe(true); await pass(0); } finally { refusing.mockRestore(); }
+      expect(s.order).toEqual(['forget (down)', 'reload']);
+      await reloaded(relays());
+      expect(app.toasts.map((t) => t.text)).toEqual(['Signed out', NOT_FORGOTTEN]);
+    });
+  });
+
   it('switching off with room in storage for nothing but who is signed in holds after the reload, and nothing is asked', async () => {
     // Signed in (and switched on) when there was room; since then, not one more thing can be written.
     me();
@@ -696,6 +778,9 @@ describe('signing out clears what was read for the shops followed, then reloads,
       app.setUseFollows(false);
       expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
       asked = [];
+      // Storage couldn't keep the forget owed (the suggestions server is offline here): the reload waits for it, a moment.
+      expect(reloads).toBe(0);
+      await pass(3000);
       await reloaded(relays());
       await pass(12_000);
       expect(app.follows.on).toBe(false);
@@ -854,6 +939,49 @@ describe('signing out clears what was read for the shops followed, then reloads,
     expect(app.router.current.screen).toEqual({ name: 'list', id: 'followed' });
     expect(titles().some((t) => t.startsWith('Five'))).toBe(true);
     expect(titles().some((t) => t.startsWith('Two'))).toBe(false);
+  });
+});
+
+describe('signed in already when this build first runs', () => {
+  const seen = () => localStorage.getItem('sofa-market:follows-seen');
+  it('follows are on, as for a sign-in, once; and read', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    await start({ [PLEB]: relay() });
+    await pass(9000);
+    expect(app.follows.on).toBe(true);
+    expect([localStorage.getItem('sofa-market:follows-on'), seen()]).toEqual([ME, '1']);
+    expect(contactReads().length).toBeGreaterThan(0);
+    expect(row('From shops you follow')).toBeDefined();
+    // Switched off, it stays off: the marker says this has been done.
+    app.setUseFollows(false);
+    await reloaded({ [PLEB]: relay() });
+    expect(app.follows.on).toBe(false);
+    localStorage.removeItem('sofa-market:use-follows'); // even with the "off" forgotten
+    await start({ [PLEB]: relay() });
+    expect(app.follows.on).toBe(false);
+  });
+
+  it('but not when switched off on this TV before, nor when nobody is signed in; and every sign-in says it has been seen', async () => {
+    localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:use-follows', 'off');
+    await start({ [PLEB]: relay() });
+    expect(app.follows.on).toBe(false);
+    expect([localStorage.getItem('sofa-market:follows-on'), seen()]).toEqual([null, '1']);
+    localStorage.clear();
+    await start({ [PLEB]: relay() });
+    expect(seen()).toBeNull();
+    expect(app.adoptIdentity(ME)).toBe(true);
+    expect([localStorage.getItem('sofa-market:follows-on'), seen()]).toEqual([ME, '1']);
+  });
+
+  it('if storage won’t keep the marker, nothing is switched on (to be tried again next time)', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    const set = Storage.prototype.setItem;
+    const refusing = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) { if (k === 'sofa-market:follows-seen') throw new DOMException('full', 'QuotaExceededError'); set.call(this, k, v); });
+    try { await start({ [PLEB]: relay() }); } finally { refusing.mockRestore(); }
+    expect(app.follows.on).toBe(false);
+    expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
+    await start({ [PLEB]: relay() });
+    expect(app.follows.on).toBe(true);
   });
 });
 

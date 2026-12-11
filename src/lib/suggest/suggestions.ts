@@ -54,7 +54,7 @@ export class Suggester {
 
   #era = 0;
   /** Forget all that was worked out, here and on the server's disk. False if the server couldn't. */
-  async forget(epoch = this.debt?.epoch() ?? 0): Promise<boolean> {
+  async forget(epoch = this.debt?.epoch() ?? Date.now()): Promise<boolean> {
     this.#era++;
     this.#known = new Bounded(1500);
     try {
@@ -66,12 +66,12 @@ export class Suggester {
   }
 
   /** Fills in what isn't known yet, a few at a time. Throws if the server can't, or once nobody wants it. */
-  async #learn(items: readonly { id: string; text: string }[], signal?: AbortSignal): Promise<void> {
+  async #learn(items: readonly { id: string; text: string }[], at: number, signal?: AbortSignal): Promise<void> {
     const owed = this.debt?.owed() ?? null;
     if (owed !== null && !(await this.forget(owed))) throw new Error('forget owed');
-    // The epoch of what is being learnt, as this run began: every batch says it, so a run that began
-    // before a sign-out elsewhere is refused from then on, however late its batches go.
-    const epoch = String(this.debt?.epoch() ?? 0);
+    // The epoch of what is being learnt, as the run began (`at`), not as it is now: every batch says it,
+    // so a run that began before a sign-out elsewhere is refused from then on, however late its batches go.
+    const epoch = String(at);
     const era = this.#era, ask = [...new Map(items.filter((i) => i.text && !this.#known.get(i.id)).map((i) => [i.id, i])).values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (let i = 0; i < ask.length; i += BATCH) {
       signal?.throwIfAborted();
@@ -91,9 +91,11 @@ export class Suggester {
    * The row, best first; [] if there is too little to go on or nothing is really alike. Never throws.
    * Only the newest of what Home read for everybody is worked out, the same whatever was looked at,
    * and only what was looked at among those counts: nothing else about the viewer reaches the server.
-   * `followed`: shops followed on Nostr (signed in), the most recently followed first.
+   * `followed`: shops followed on Nostr (signed in), the most recently followed first. `epoch`: the
+   * follows epoch as what is picked from began to be gathered (by default, now).
    */
-  async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; signal?: AbortSignal; followed?: readonly Shop[] } = {}): Promise<Pick[]> {
+  async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; signal?: AbortSignal; followed?: readonly Shop[]; epoch?: number } = {}): Promise<Pick[]> {
+    const at = opts.epoch ?? this.debt?.epoch() ?? Date.now();
     const now = opts.now ?? Date.now();
     if (!looks.on) return [];
     const batch = pool.filter(learnable).sort((a, b) => b.createdAt - a.createdAt || (a.address < b.address ? -1 : 1)).slice(0, MAX_COMPARED);
@@ -116,7 +118,7 @@ export class Suggester {
     }
     if (new Set(signals.map((s) => (s.saved ? s.shop : s.address))).size < MIN_SIGNALS) return [];
     try {
-      await this.#learn(batch.map((p) => ({ id: p.id, text: describe(p) })), opts.signal);
+      await this.#learn(batch.map((p) => ({ id: p.id, text: describe(p) })), at, opts.signal);
     } catch { return []; }
     if (opts.signal?.aborted) return [];
     const vector = (address: string) => { const p = of.get(address); return p ? this.#known.get(p.id) : undefined; };

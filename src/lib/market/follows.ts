@@ -107,6 +107,8 @@ export const localFollowStore = (key = 'sofa-market:follows'): FollowStore => ({
  */
 export interface SwitchStore { load(owner: string): boolean; save(on: boolean, owner: string): void; signedIn?(owner: string): void }
 export const FOLLOWS_ON = 'sofa-market:follows-on', FOLLOWS_OFF = 'sofa-market:use-follows';
+/** Somebody has been signed in since the switch was there (see the app's start): written by every sign-in. */
+export const FOLLOWS_SEEN = 'sofa-market:follows-seen';
 export const localFollowSwitch = (on = FOLLOWS_ON, off = FOLLOWS_OFF): SwitchStore => {
   let here: { owner: string; on: boolean } | null = null;
   const tried = (f: () => void) => { try { f(); } catch { /* for this page only */ } };
@@ -117,7 +119,7 @@ export const localFollowSwitch = (on = FOLLOWS_ON, off = FOLLOWS_OFF): SwitchSto
     },
     save: (want, owner) => {
       here = { owner, on: want };
-      if (!want) { tried(() => localStorage.removeItem(on)); tried(() => localStorage.setItem(off, 'off')); return; }
+      if (!want) { tried(() => localStorage.removeItem(on)); tried(() => localStorage.setItem(off, 'off')); tried(() => localStorage.setItem(FOLLOWS_SEEN, '1')); return; }
       tried(() => localStorage.removeItem(off));
       tried(() => localStorage.setItem(on, owner));
     },
@@ -126,6 +128,7 @@ export const localFollowSwitch = (on = FOLLOWS_ON, off = FOLLOWS_OFF): SwitchSto
       try { remembered = localStorage.getItem(off) === 'off'; } catch { /* not that we know */ }
       here = { owner, on: !remembered };
       if (!remembered) tried(() => localStorage.setItem(on, owner));
+      tried(() => localStorage.setItem(FOLLOWS_SEEN, '1'));
     },
   };
 };
