@@ -21,9 +21,13 @@ const myList = (keys = [pk(2), pk(3), pk(4), QUIET], at = NOW - 50) => signed(ME
 const PLEB = 'relay.plebeian.market', CONDUIT = 'relay.conduit.market', DITTO = 'relay.ditto.pub', DAMUS = 'relay.damus.io';
 const listingAsks = (who: string) => asked.filter((f) => f.kinds?.includes(30402) && f.authors?.includes(who));
 
-let stop: (() => void) | undefined, app: AppState, flush: () => void, asked: Filter[], sent: string[];
+let stop: (() => void) | undefined, app: AppState, flush: () => void, asked: Filter[], sent: string[], reloads = 0;
 async function start(relays: Record<string, FakeRelay>, at = '/') {
   stop?.();
+  // As a reload does: nothing the app before had waiting goes on (and the clock, which that resets, carries on).
+  const now = Date.now();
+  vi.clearAllTimers();
+  vi.setSystemTime(now);
   vi.resetModules();
   globalThis.WebSocket = FakeSocket;
   setRelays(relays);
@@ -31,6 +35,8 @@ async function start(relays: Record<string, FakeRelay>, at = '/') {
   document.body.innerHTML = '<div id="app"></div>';
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
+  // A reload is counted, and then done by starting again (`start`), as the test says.
+  app.reloadPage = () => { reloads++; };
   const { default: App } = await import('../src/App.svelte');
   // What this app listens to on the window goes with it: an app from an earlier test never hears another's storage.
   const add = window.addEventListener, added: [string, EventListenerOrEventListenerObject][] = [];
@@ -45,6 +51,8 @@ async function start(relays: Record<string, FakeRelay>, at = '/') {
   (flush = () => flushSync())();
 }
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
+/** The app asked to reload (once or more): it starts again, from what this TV's storage says. */
+const reloaded = async (relays: Record<string, FakeRelay>, at = '/') => { expect(reloads).toBeGreaterThan(0); reloads = 0; await start(relays, at); };
 const rows = () => [...document.querySelectorAll<HTMLElement>('.shelf')].map((s) => ({ label: s.getAttribute('aria-label')!, cards: [...s.querySelectorAll('.card:not(.blank) .title')].map((t) => t.textContent!) }));
 const row = (label: string) => rows().find((r) => r.label === label);
 const click = (key: string) => { document.querySelector<HTMLElement>(`[data-key="${key}"]`)!.click(); flush(); };
@@ -65,7 +73,7 @@ const shopsPage = () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'requestAnimationFrame', 'performance'] });
   vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
-  localStorage.clear(); asked = []; sent = [];
+  localStorage.clear(); asked = []; sent = []; reloads = 0;
   const send = FakeSocket.prototype.send;
   vi.spyOn(FakeSocket.prototype, 'send').mockImplementation(function (this: WebSocket, data) { sent.push(String(data)); return send.call(this, data); });
   Element.prototype.scrollTo ??= () => {};
@@ -137,10 +145,13 @@ describe('shops you follow, signed in', () => {
     expect(button().textContent).toBe('Use who I follow on Nostr: on');
     expect(button().getAttribute('aria-pressed')).toBe('true');
     click('use-follows');
-    expect(button().textContent).toBe('Use who I follow on Nostr: off');
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
     expect(localStorage.getItem('sofa-market:use-follows')).toBe('off');
+    // The page reloads, with nothing from before.
+    await reloaded({ [PLEB]: relay() });
     const reads = contactReads().length;
+    app.router.tabTo({ name: 'settings' }); await pass(500);
+    expect(button().textContent).toBe('Use who I follow on Nostr: off');
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     expect(shopsPage().map((g) => g.heading)).toEqual(['']);
     expect(shopsPage()[0]!.shops[0]).toEqual({ pubkey: pk(4), heart: true });
@@ -151,6 +162,7 @@ describe('shops you follow, signed in', () => {
     // And on again: read at once.
     app.router.tabTo({ name: 'settings' }); await pass(500);
     click('use-follows'); await pass(9000);
+    expect(reloads).toBe(0);
     expect(contactReads().length).toBeGreaterThan(reads);
     expect(app.follows.shops).toHaveLength(3);
   });
@@ -177,15 +189,11 @@ describe('signed out', () => {
     expect(app.follows.following.size).toBeGreaterThan(0);
     expect(await app.signOut()).toBe(true);
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
-    expect(app.follows.shops).toEqual([]);
-    expect(app.follows.following.size).toBe(0);
     const reads = contactReads().length;
-    app.router.tabTo({ name: 'home' }); await pass(9000);
-    expect(row('From shops you follow')).toBeUndefined();
-    expect(contactReads()).toHaveLength(reads);
-    // A restart signed out asks nothing either.
-    await start({ [PLEB]: relay() });
+    await reloaded({ [PLEB]: relay() });
     await pass(9000);
+    expect(app.follows.shops).toEqual([]);
+    expect(row('From shops you follow')).toBeUndefined();
     expect(contactReads()).toHaveLength(reads);
   });
 });
@@ -214,7 +222,8 @@ describe('after the review', () => {
     app.follows.seen([{ pubkey: QUIET, market: 'gamma', test: false }]);
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
     window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' }));
-    await pass(100);
+    await reloaded({ [PLEB]: relay() });
+    await pass(9000);
     expect(app.userPubkey).toBe('');
     expect(app.follows.shops).toEqual([]);
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
@@ -226,6 +235,7 @@ describe('after the review', () => {
     await pass(9000);
     localStorage.setItem('sofa-market:use-follows', 'off'); localStorage.removeItem('sofa-market:follows');
     window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' }));
+    await reloaded({ [PLEB]: relay() });
     await pass(9000);
     expect(app.follows.on).toBe(false);
     expect(app.follows.shops).toEqual([]);
@@ -242,9 +252,9 @@ describe('after the review', () => {
     expect(rows().flatMap((r) => r.cards).some((t) => t.startsWith('Two'))).toBe(true); // the fixture does what it says
     expect(localStorage.getItem('sofa-market:last-visit')).toContain('Two ');
     expect(await app.signOut()).toBe(true);
-    // At once, not only once Home has saved again.
+    // At once, before the page reloads.
     expect(localStorage.getItem('sofa-market:last-visit') ?? '').not.toContain('Two ');
-    app.router.tabTo({ name: 'home' });
+    await reloaded({ [PLEB]: relay([...set('home', 3)]), [DITTO]: followOnly });
     await pass(12_000);
     expect(row('Just listed')!.cards.length).toBeGreaterThan(0);
     expect(rows().flatMap((r) => r.cards).some((t) => t.startsWith('Two'))).toBe(false);
@@ -323,20 +333,16 @@ describe('after the second review', () => {
     ({ events, after: ((f: Filter) => (f.authors && f.kinds?.includes(30402) ? after?.(f) ?? 10 : f.authors ? 10 : 'silent')) as never });
   const fresh = (shop: number, n: number, name: string) => own(shop, n, name).map((e, i) => signed(shops[shop]!, 30402, e.tags, '', NOW + 10 - i));
 
-  it('a “See all” of the followed row, open or to go Back to, goes when another window signs out', async () => {
+  it('another window signing out reloads this one, wherever it is (a “See all” of the followed row, say)', async () => {
     signedIn();
     await start({ [PLEB]: relay() });
     await pass(9000);
     app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
     expect(titles().some((t) => t.startsWith('Two'))).toBe(true);
     others(); await heard('sofa-market:identity');
+    await reloaded({ [PLEB]: relay() });
     expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
-    // Under a listing opened from it, to go Back to.
-    app.adoptIdentity(ME); await pass(9000);
-    app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
-    app.router.push({ name: 'shop', pubkey: pk(2) }); await pass(3000);
-    others(); await heard('sofa-market:identity');
-    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
+    expect(app.userPubkey).toBe('');
   });
 
   it('signing out stops asking about last time’s listings, which may have been read for the shops followed', async () => {
@@ -350,26 +356,12 @@ describe('after the second review', () => {
     await pass(3000);
     expect(confirms()).toBe(2); // two batches of 100, waiting for their answer; 25 to go
     expect(await app.signOut()).toBe(true);
+    expect(localStorage.getItem('sofa-market:last-visit')).toBeNull();
+    // The reload stops the rest; and with nothing kept, nothing of last time's is asked about again.
+    asked = [];
+    await reloaded({ [PLEB]: { events: set('home', 24), after: ((f: Filter) => { asked.push(f); return 10; }) as never } });
     await pass(30_000);
-    expect(confirms()).toBe(2);
-  });
-
-  it('Search: signing out between answers stops putting the shops followed first', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
-    const plain = Array.from({ length: 6 }, (_, i) => item(`home plain ${i}`, 5 + i, NOW - i, [['t', 'home']]));
-    const theirs = Array.from({ length: 4 }, (_, i) => item(`home Two ${i}`, 2, NOW - 100 - i, [['t', 'home']]));
-    const relays = () => ({ [PLEB]: relay([...plain, myList()]), [CONDUIT]: { events: theirs, after: ((f: Filter) => (f.authors ? 10 : 4000)) as never } });
-    await start(relays());
-    await pass(12_000);
-    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
-    await start(relays(), '/?q=home');
-    await pass(1500);
-    expect(titles().every((t) => t.startsWith('home plain'))).toBe(true);
-    others(); await heard('sofa-market:identity');
-    expect(app.userPubkey).toBe('');
-    await pass(12_000);
-    expect(titles()).toHaveLength(10);
-    expect(titles().slice(0, 6).every((t) => t.startsWith('home plain'))).toBe(true);
+    expect(confirms()).toBe(0);
   });
 
   it('finding which follows sell stops when another window signs out or switches it off, before it has heard', async () => {
@@ -440,7 +432,9 @@ describe('after the second review', () => {
     const button = () => document.querySelector<HTMLElement>('[data-key="use-follows"]')!;
     expect(button().textContent).toBe('Use who I follow on Nostr: off');
     localStorage.removeItem('sofa-market:use-follows');
-    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' })); flush();
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' }));
+    await reloaded({ [PLEB]: { events: relay().events, after: ((f: Filter) => (f.kinds?.includes(3) ? 'silent' : 10)) as never } });
+    app.router.tabTo({ name: 'settings' }); await pass(500);
     expect(app.follows.shops).toEqual([]);
     expect(button().textContent).toBe('Use who I follow on Nostr: on');
     expect(button().getAttribute('aria-pressed')).toBe('true');
@@ -555,7 +549,7 @@ describe('after the third review: what isn’t about who is signed in', () => {
     expect(drawn[0]).toBeGreaterThan(0);
   });
 
-  it('a window signed in while storage refused it follows a sign-in and sign-out in another window later', async () => {
+  it('a window signed in while storage refused it reloads for a sign-in and sign-out in another window later', async () => {
     await start({ [PLEB]: relay() });
     await pass(3000);
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
@@ -563,12 +557,14 @@ describe('after the third review: what isn’t about who is signed in', () => {
     await pass(9000);
     expect(app.follows.shops).toHaveLength(3);
     setItem.mockRestore();
-    // Storage works again: another window signs in as the same key, then out.
+    // Storage works again: another window signs in as the same key (this one reloads), then out (and again).
     localStorage.setItem('sofa-market:identity', ME);
-    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' })); await pass(100);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' }));
+    await reloaded({ [PLEB]: relay() }); await pass(9000);
     expect(app.userPubkey).toBe(ME);
     localStorage.removeItem('sofa-market:identity');
-    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' })); await pass(100);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' }));
+    await reloaded({ [PLEB]: relay() });
     expect(app.userPubkey).toBe('');
     expect(app.follows.shops).toEqual([]);
     // And nothing is written back later.
@@ -579,7 +575,7 @@ describe('after the third review: what isn’t about who is signed in', () => {
 });
 
 
-describe('signing out forgets everything read for the shops followed, in every window (option B)', () => {
+describe('signing out clears what was read for the shops followed, then reloads, in every window', () => {
   const others = () => { localStorage.removeItem('sofa-market:identity'); localStorage.removeItem('sofa-market:follows'); };
   const heard = async (key: string) => { window.dispatchEvent(new StorageEvent('storage', { key })); await pass(100); };
   const titles = () => [...document.querySelectorAll('.content .card .title')].map((t) => t.textContent!);
@@ -594,109 +590,155 @@ describe('signing out forgets everything read for the shops followed, in every w
   const faces = () => Object.keys(JSON.parse(localStorage.getItem('sofa-market:shop-faces') ?? '{}') as object);
   const face = (n: number) => signed(shops[n]!, 0, [], JSON.stringify({ name: `Shop number ${n}` }), NOW);
 
-  it('a window that never read the list signs out: a new Home, signed out, shows and asks for nothing of theirs', async () => {
+  const PURGED = ['sofa-market:last-visit', 'sofa-market:shop-faces', 'sofa-market:follows', 'sofa-market:follow-owner', 'sofa-market:purge-pending'];
+  const kept = () => Object.fromEntries(PURGED.map((k) => [k, localStorage.getItem(k)]));
+  const clean = Object.fromEntries(PURGED.map((k) => [k, null]));
+  const relays = () => ({ [PLEB]: relay([...set('home', 3), mine(), face(6)]), [DITTO]: followOnly(sixes) });
+  /** Signed in as me, following 6 and 7, with Home and Shops seen: all kept on this TV. */
+  const session = async () => {
     signedIn();
-    await start({ [PLEB]: relay([...set('home', 3), mine(), face(6)]), [DITTO]: followOnly(sixes) });
+    await start(relays());
     await pass(12_000);
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     expect(localStorage.getItem('sofa-market:last-visit')).toContain('Six ');
     expect(faces()).toContain(pk(6));
     expect(localStorage.getItem('sofa-market:follow-owner')).toBe(ME);
+  };
+  /** Started again signed out (or switched off): nothing of theirs shown, asked for, or kept. */
+  const nothingOfTheirs = async () => {
+    asked = [];
+    await start(relays());
+    await pass(12_000);
+    app.router.tabTo({ name: 'shops' }); await pass(9000);
+    expect(sixShown()).toBe(false);
+    expect(oldAsks().filter((f) => !f.kinds?.includes(3))).toEqual([]);
+    expect(localStorage.getItem('sofa-market:last-visit') ?? '').not.toContain('Six ');
+    expect(faces()).not.toContain(pk(6));
+    expect(localStorage.getItem('sofa-market:follow-owner')).toBeNull();
+    expect(localStorage.getItem('sofa-market:purge-pending')).toBeNull();
+  };
+
+  for (const [how, leave] of [['signing out', async () => { expect(await app.signOut()).toBe(true); }], ['switching it off', async () => { app.setUseFollows(false); }]] as const) {
+    it(`${how}: this TV's storage is clean before the page reloads, and the next page has nothing of theirs`, async () => {
+      await session();
+      let atReload: Record<string, string | null> = {};
+      app.reloadPage = () => { reloads++; atReload = kept(); };
+      await leave();
+      expect(reloads).toBe(1);
+      expect(atReload).toEqual(clean);
+      expect(localStorage.getItem('sofa-market:follows-epoch')).not.toBeNull();
+      // The suggestions server was asked to forget (offline here): owed until it says it has.
+      expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('1');
+      reloads = 0;
+      await nothingOfTheirs();
+    });
+  }
+
+  it('a window that never read the list signs out: a new Home, signed out, shows and asks for nothing of theirs', async () => {
+    await session();
     // Another window, opened before the list was kept, that never reads it (its relays don't answer for it).
     localStorage.removeItem('sofa-market:follows');
     await start({ [PLEB]: { events: set('home', 3), after: ((f: Filter) => (f.kinds?.includes(3) ? 'silent' : 10)) as never } });
     await pass(3000);
     expect(app.follows.follows).toEqual([]);
     expect(await app.signOut()).toBe(true);
-    expect(localStorage.getItem('sofa-market:last-visit') ?? '').not.toContain('Six ');
-    expect(faces()).toEqual([]);
-    expect(localStorage.getItem('sofa-market:follow-owner')).toBeNull();
-    // Next time, signed out.
-    asked = [];
-    await start({ [PLEB]: relay(set('home', 3)), [DITTO]: followOnly(sixes) });
-    await pass(12_000);
-    expect(sixShown()).toBe(false);
-    expect(oldAsks()).toEqual([]);
+    expect(reloads).toBe(1);
+    expect(kept()).toEqual(clean);
+    await nothingOfTheirs();
   });
 
-  it('a window that crashed before it could forget: the next start, signed out, forgets', async () => {
-    signedIn();
-    await start({ [PLEB]: relay([...set('home', 3), mine()]), [DITTO]: followOnly(sixes) });
-    await pass(12_000);
-    expect(localStorage.getItem('sofa-market:last-visit')).toContain('Six ');
-    // Gone without a word, and signed out since (storage cleared of who it was, by hand say).
-    stop?.(); stop = undefined;
-    localStorage.removeItem('sofa-market:identity');
-    asked = [];
-    await start({ [PLEB]: relay(set('home', 3)), [DITTO]: followOnly(sixes) });
-    await pass(12_000);
-    expect(sixShown()).toBe(false);
-    expect(oldAsks()).toEqual([]);
-    expect(localStorage.getItem('sofa-market:follow-owner')).toBeNull();
+  /** What clearing does, in order: the page may go after any of them. */
+  const steps = [
+    () => localStorage.setItem('sofa-market:purge-pending', '1'),
+    () => localStorage.removeItem('sofa-market:last-visit'),
+    () => localStorage.removeItem('sofa-market:shop-faces'),
+    () => localStorage.removeItem('sofa-market:follows'),
+    () => localStorage.setItem('sofa-market:vector-forget-pending', '1'),
+    () => localStorage.setItem('sofa-market:follows-epoch', 'crashed'),
+    () => localStorage.removeItem('sofa-market:follow-owner'),
+  ];
+  for (const [how, left] of [['signed out', () => localStorage.removeItem('sofa-market:identity')], ['switched off', () => localStorage.setItem('sofa-market:use-follows', 'off')]] as const) {
+    it(`the page went at any step of clearing (${how}): the next start finishes it before anything is asked`, async () => {
+      await session();
+      const before = { ...localStorage } as Record<string, string>;
+      for (let done = 0; done <= steps.length; done++) {
+        localStorage.clear();
+        for (const [k, v] of Object.entries(before)) localStorage.setItem(k, v);
+        left();
+        steps.slice(0, done).forEach((step) => step());
+        await nothingOfTheirs();
+        expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+        expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('1');
+      }
+    });
+  }
+
+  it('a forget the suggestions server didn’t get is asked for again at the next start, until it works', async () => {
+    let up = false;
+    const forgets: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (String(url).endsWith('/forget')) { forgets.push(up ? 'ok' : 'down'); if (up) return new Response('{"ok":true}'); }
+      throw new Error('offline');
+    });
+    await session();
+    expect(await app.signOut()).toBe(true);
+    expect(forgets).toEqual(['down']);
+    await reloaded(relays());
+    await pass(1000);
+    expect(forgets).toEqual(['down', 'down']);
+    expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('1');
+    up = true;
+    await pass(60_000);
+    expect(forgets).toEqual(['down', 'down', 'ok']);
+    expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBeNull();
+    await pass(10 * 60_000);
+    expect(forgets).toHaveLength(3);
+  });
+
+  it('another window reloads when one clears, signs in or out, or switches follows; not for anything else', async () => {
+    await session();
+    for (const key of ['sofa-market:follows-epoch', 'sofa-market:identity', 'sofa-market:use-follows', 'sofa-market:cart']) {
+      reloads = 0;
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+      expect(reloads).toBe(key === 'sofa-market:cart' ? 0 : 1);
+    }
+  });
+
+  it('a cold start signed out keeps no follow list, and nobody keeps one dated ahead', async () => {
+    await session();
+    const record = localStorage.getItem('sofa-market:follows')!;
+    expect(record).toContain(ME);
+    // Signed out by hand (storage edited), with the list still there and no marker.
+    localStorage.removeItem('sofa-market:identity'); localStorage.removeItem('sofa-market:follow-owner');
+    await start(relays());
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    // Signed in, with a list kept while the clock was a day ahead; the relays are down.
+    const ahead = JSON.parse(record) as { list: { at: number } };
+    ahead.list.at = Math.floor(Date.now() / 1000) + 86_400;
+    localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:follows', JSON.stringify(ahead));
+    await start({});
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    expect(app.follows.follows).toEqual([]);
   });
 
   it('a shop taken off the list keeps no name on this TV after a restart and a sign-out', async () => {
     signedIn();
-    const r = relay([...set('home', 3), mine(), face(6), face(7)]), relays = () => ({ [PLEB]: r, [DITTO]: followOnly([...sixes, ...fresh(7, 3, 'Seven')]) });
-    await start(relays());
+    const r = relay([...set('home', 3), mine(), face(6), face(7)]), both = () => ({ [PLEB]: r, [DITTO]: followOnly([...sixes, ...fresh(7, 3, 'Seven')]) });
+    await start(both());
     await pass(12_000);
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     expect(faces()).toEqual(expect.arrayContaining([pk(6), pk(7)]));
     // 6 is unfollowed; the TV is restarted (6's name is still kept), and then they sign out.
     r.events.push(mine([pk(7)], NOW - 20));
     const read = app.follows.refresh(true); await pass(9000); await read;
-    await start(relays());
+    await start(both());
     await pass(12_000);
     expect(await app.signOut()).toBe(true);
+    await reloaded(both());
     app.router.tabTo({ name: 'shops' });
     await pass(60 * 60_000);
     expect(faces()).not.toContain(pk(6));
     expect(faces()).not.toContain(pk(7));
-  });
-
-  it('what the suggestions server worked out goes too', async () => {
-    const posts: string[] = [];
-    vi.stubGlobal('fetch', async (url: string) => { posts.push(String(url)); throw new Error('offline'); });
-    signedIn();
-    await start({ [PLEB]: relay() });
-    await pass(9000);
-    expect(posts).not.toContain('/api/vectors/forget');
-    expect(await app.signOut()).toBe(true);
-    expect(posts).toContain('/api/vectors/forget');
-  });
-
-  it('“See all” of Just listed is read again when another window signs out: none of theirs stays', async () => {
-    signedIn();
-    await start({ [PLEB]: relay([...set('home', 3), mine()]), [DITTO]: followOnly(sixes) });
-    await pass(12_000);
-    app.router.push({ name: 'list', id: 'just' }); await pass(5000);
-    expect(titles().some((t) => t.startsWith('Six'))).toBe(true); // the fixture does what it says
-    others(); await heard('sofa-market:identity');
-    expect(app.userPubkey).toBe('');
-    await pass(12_000);
-    expect(app.router.current.screen).toEqual({ name: 'list', id: 'just' });
-    expect(titles().length).toBeGreaterThan(0);
-    expect(titles().some((t) => t.startsWith('Six'))).toBe(false);
-  });
-
-  it('“See all” of the followed row: after a change of account, none of the first one’s shops', async () => {
-    signedIn();
-    const B_SK = generateSecretKey(), B = getPublicKey(B_SK);
-    const r = relay([...relay().events, ...own(5, 6, 'Five'), signed(B_SK, 3, [['p', pk(5)]], '', NOW - 50)]);
-    await start({ [PLEB]: r });
-    await pass(9000);
-    app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
-    expect(titles().some((t) => t.startsWith('Two'))).toBe(true);
-    // Another window signs in as somebody else.
-    localStorage.setItem('sofa-market:identity', B); localStorage.removeItem('sofa-market:follows');
-    await heard('sofa-market:identity');
-    expect(app.userPubkey).toBe(B);
-    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
-    await pass(9000);
-    expect(app.follows.shops.map((s) => s.pubkey)).toEqual([pk(5)]);
-    app.router.push({ name: 'list', id: 'followed' }); await pass(5000);
-    expect(titles().some((t) => t.startsWith('Five'))).toBe(true);
-    expect(titles().some((t) => /^(Two|Three)/.test(t))).toBe(false);
   });
 
   it('“See all” of the followed row, open, when a newer list follows other shops: none of those no longer followed', async () => {
@@ -711,44 +753,5 @@ describe('signing out forgets everything read for the shops followed, in every w
     expect(app.router.current.screen).toEqual({ name: 'list', id: 'followed' });
     expect(titles().some((t) => t.startsWith('Five'))).toBe(true);
     expect(titles().some((t) => t.startsWith('Two'))).toBe(false);
-  });
-
-  it('Search: signing out once every answer is in puts the results back in their own order', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
-    const plain = Array.from({ length: 6 }, (_, i) => item(`home plain ${i}`, 5 + i, NOW - i, [['t', 'home']]));
-    const theirs = Array.from({ length: 4 }, (_, i) => item(`home Two ${i}`, 2, NOW - 100 - i, [['t', 'home']]));
-    const relays = () => ({ [PLEB]: relay([...plain, ...theirs, myList()]) });
-    // As anybody signed out sees them.
-    localStorage.removeItem('sofa-market:identity');
-    await start(relays(), '/?q=home');
-    await pass(12_000);
-    const theirOwn = titles();
-    expect(theirOwn.slice(0, 6).every((t) => t.startsWith('home plain'))).toBe(true);
-    localStorage.setItem('sofa-market:identity', ME);
-    await start(relays());
-    await pass(12_000);
-    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
-    await start(relays(), '/?q=home');
-    await pass(12_000);
-    expect(titles().slice(0, 4).every((t) => t.startsWith('home Two'))).toBe(true);
-    others(); await heard('sofa-market:identity');
-    await pass(12_000);
-    expect(titles()).toEqual(theirOwn);
-  });
-
-  it('every window forgets when one does: the epoch is all it needs to hear', async () => {
-    signedIn();
-    await start({ [PLEB]: relay([...set('home', 3), mine()]), [DITTO]: followOnly(sixes) });
-    await pass(12_000);
-    expect(sixShown()).toBe(true);
-    // Another window has signed out and forgotten: the epoch is heard of first.
-    others(); localStorage.removeItem('sofa-market:follow-owner'); localStorage.setItem('sofa-market:follows-epoch', 'elsewhere');
-    await heard('sofa-market:follows-epoch');
-    expect(app.userPubkey).toBe('');
-    asked = [];
-    await pass(30 * 60_000);
-    expect(sixShown()).toBe(false);
-    expect(oldAsks()).toEqual([]);
-    expect(localStorage.getItem('sofa-market:follows-epoch')).not.toBe('elsewhere'); // and this window forgot too
   });
 });

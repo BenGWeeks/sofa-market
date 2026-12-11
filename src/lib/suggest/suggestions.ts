@@ -44,7 +44,11 @@ const bytes = (b64: unknown): Int8Array | null => {
 
 export class Suggester {
   #known = new Bounded<string, Int8Array>(1500);
-  constructor(private readonly fetch: Fetch) {}
+  /**
+   * `owed`: a forget asked for that may not have reached the server (the page was reloaded at once, or
+   * it was down). It is sent, and must work, before anything more is sent to be worked out.
+   */
+  constructor(private readonly fetch: Fetch, private readonly owed?: { pending(): boolean; paid(): void }) {}
 
   #era = 0;
   /** Forget all that was worked out, here and on the server's disk. False if the server couldn't. */
@@ -52,12 +56,16 @@ export class Suggester {
     this.#era++;
     this.#known = new Bounded(1500);
     try {
-      return (await this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', referrerPolicy: 'same-origin' })).ok;
+      // keepalive: it goes even if the page is reloaded straight after (as it is after a sign-out).
+      const ok = (await this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', referrerPolicy: 'same-origin', keepalive: true })).ok;
+      if (ok) this.owed?.paid();
+      return ok;
     } catch { return false; }
   }
 
   /** Fills in what isn't known yet, a few at a time. Throws if the server can't, or once nobody wants it. */
   async #learn(items: readonly { id: string; text: string }[], signal?: AbortSignal): Promise<void> {
+    if (this.owed?.pending() && !(await this.forget())) throw new Error('forget owed');
     const era = this.#era, ask = [...new Map(items.filter((i) => i.text && !this.#known.get(i.id)).map((i) => [i.id, i])).values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (let i = 0; i < ask.length; i += BATCH) {
       signal?.throwIfAborted();

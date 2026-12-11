@@ -86,6 +86,8 @@ export interface Shop { pubkey: string; market: Market; count: number; latest: n
 
 /** Shops asked about in one question: more are left out (and asked about in the next, by whoever needs them). */
 export const SHOPS_PER_QUESTION = 150;
+/** A question about followed shops asked again, without those found, when so many came back that some may have been crowded out: at most this often. */
+const MAX_SELLER_ROUNDS = 6;
 
 /** A shop's reviews are asked for its first this-many listings: one question, of a bounded size. */
 export const MAX_REVIEWED = 60;
@@ -111,23 +113,6 @@ export class Catalog {
 
   /** True for as long as the follows epoch is what it was when this was called. */
   private live(): () => boolean { const at = this.opts.epoch?.() ?? 0; return () => (this.opts.epoch?.() ?? 0) === at; }
-
-  /**
-   * Forget every listing, version, deletion and shop profile held, and every list kept for the next
-   * screen: some may have been read only for the shops someone followed. All is read again as needed.
-   */
-  clear(): void {
-    this.products = new Bounded(4000);
-    this.versions = new Bounded(10_000);
-    this.remembered = new Bounded(1000);
-    this.behind = new Bounded(1000);
-    this.deletions = new Deletions();
-    this.profiles = new Bounded(500);
-    this.checks = new Bounded(200);
-    this.recents.clear();
-    this.#lately = null;
-    this.watchers.forEach((look) => look());
-  }
 
   private async q(filter: Parameters<Query>[1], options?: QueryOptions): Promise<NostrEvent[]> {
     return this.opts.query(this.opts.relays, filter, { key: this.opts.marketRelays ?? [], ...options });
@@ -184,9 +169,9 @@ export class Catalog {
     return p && v?.id === p.id && !v.gone && !this.products.has(address) ? p : undefined;
   }
 
-  /** May this version be shown right now? */
-  private showable(p: Product): boolean {
-    if ((p.expires && p.expires <= Date.now() / 1000) || this.deletions.has(p)) return false;
+  /** May this version be shown right now? (`deletions`: those to go by, all known by default.) */
+  private showable(p: Product, deletions = this.deletions): boolean {
+    if ((p.expires && p.expires <= Date.now() / 1000) || deletions.has(p)) return false;
     if (this.muted.pubkeys.has(p.pubkey) || this.muted.addresses.has(p.address)) return false;
     return !((this.opts.hideSensitive ?? true) && p.contentWarning);
   }
@@ -437,32 +422,48 @@ export class Catalog {
    * (no sizes or colours), and keeps none of it, so a big search can't push out what is on screen, nor
    * tell the rest of the app it saw anything. It waits for every relay (up to the usual limit), so a
    * slow one's answer counts, and it goes by what this question was sent alone: what was opened on
-   * this TV before (a newer version seen on a shop's page, say) makes no difference. Deletions by the
-   * same shops are read alongside, as for any list. `complete`: every relay answered in full, for the
-   * listings and the deletions; if `limit` came back, a shop may have been crowded out.
+   * this TV before (a newer version seen on a shop's page, or a deletion learnt there) makes no
+   * difference: deletions by the same shops are read alongside, and only those count. If `limit` came
+   * back, a quiet shop may have been crowded out by a busy one: the question is asked again without the
+   * shops already found (a few times at most). `complete`: every relay answered every question in full,
+   * for the listings and the deletions, and nobody can have been crowded out.
    */
   async sellers(pubkeys: readonly string[], limit = 300, alive: () => boolean = () => true): Promise<{ found: Product[]; complete: boolean }> {
     const authors = [...new Set(pubkeys)].sort().slice(0, SHOPS_PER_QUESTION), live = this.live();
     if (!authors.length) return { found: [], complete: true };
     await this.loadMuted().catch(() => {});
-    // Signed out, or switched off, while the curator's list was read: nothing is asked about them.
-    if (!live() || !alive()) return { found: [], complete: false };
-    let complete = false, deleted = false;
     // `first` that never says yes: no early answer, and no leaving a slow relay behind.
     const everyone: QueryOptions = { first: () => false };
-    const deletions = this.learnDeletions([{ authors, '#k': [String(KIND.PRODUCT)], limit: 300 }], { ...everyone, onDone: (_all, _missing, _complete, all) => { deleted = !!all; } });
-    const events = await this.q({ kinds: [KIND.PRODUCT], authors, limit }, { ...everyone, onDone: (_all, _missing, _complete, all) => { complete = !!all; } });
-    const sure = (await deletions.all) && deleted;
-    const newest = new Map<string, NostrEvent>(), found: Product[] = [];
-    for (const ev of events) {
-      const address = addressOf(ev), had = address ? newest.get(address) : undefined;
-      if (address && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.created_at, id: had.id }))) newest.set(address, ev);
+    // Only these questions' own deletions count: none learnt while browsing.
+    const deletions = new Deletions(), newest = new Map<string, NostrEvent>(), found = new Map<string, Product>();
+    let left = authors, complete = true;
+    for (let round = 0; left.length; round++) {
+      // Signed out, or switched off, meanwhile (while the curator's list was read, say): nothing more is asked about them.
+      if (!live() || !alive()) return { found: [], complete: false };
+      if (round === MAX_SELLER_ROUNDS) { complete = false; break; }
+      let listed = false, deleted = false, gone = 0;
+      const asking = this.q({ kinds: [KIND.DELETION], authors: left, '#k': [String(KIND.PRODUCT)], limit: 300 }, {
+        ...everyone, onEvent: (ev) => { deletions.add(ev); this.deletions.add(ev); gone++; }, onDone: (_all, missing, _complete, all) => { deleted = !!all && !missing.length; },
+      }).catch(() => []);
+      const events = await this.q({ kinds: [KIND.PRODUCT], authors: left, limit }, { ...everyone, onDone: (_all, _missing, _complete, all) => { listed = !!all; } });
+      await asking;
+      if (!listed || !deleted || gone >= 300) complete = false;
+      for (const ev of events) {
+        const address = addressOf(ev), had = address ? newest.get(address) : undefined;
+        if (address && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.created_at, id: had.id }))) newest.set(address, ev);
+      }
+      found.clear();
+      for (const ev of newest.values()) {
+        const p = parseProduct(ev);
+        if (p && real(p) && this.showable(p, deletions)) found.set(p.address, p);
+      }
+      if (events.length < limit) break;
+      // So many came back that a quiet shop may have been crowded out: asked again without those already found.
+      const selling = new Set([...found.values()].map((p) => p.pubkey)), rest = left.filter((a) => !selling.has(a));
+      if (rest.length === left.length) { complete = false; break; }
+      left = rest;
     }
-    for (const ev of newest.values()) {
-      const p = parseProduct(ev);
-      if (p && real(p) && this.showable(p)) found.push(p);
-    }
-    return { found, complete: complete && sure && events.length < limit };
+    return { found: [...found.values()], complete };
   }
 
   /** `tags` exactly as they might be written: relays match them letter for letter. */

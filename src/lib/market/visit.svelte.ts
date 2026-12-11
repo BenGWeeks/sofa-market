@@ -257,23 +257,6 @@ export class Visit {
     this.#lay();
   }
 
-  /**
-   * Start again from nothing but what is read for everybody (signed out, or follows switched off): the
-   * same seed, but none of the listings this visit or the last one held, which may have been read only
-   * for the shops followed.
-   */
-  reset(): void {
-    // Last time's listings still being asked about stop here: they may have been read for the shops followed.
-    this.#shelfEra++;
-    this.#pool = new Bounded(3500);
-    this.#saved = new Bounded(MAX_SAVED);
-    this.#d.store.clear();
-    this.gone = new Set();
-    this.#unasked = [];
-    this.#shelfAsked = false;
-    this.refilter();
-  }
-
   /** When every row's listings have been read for, so there is enough to suggest from. */
   whenRead(): Promise<void> {
     return new Promise((done) => { this.#whenRead.push(done); if (this.#allRead()) this.#tellRead(); });
@@ -504,8 +487,6 @@ export class Visit {
   }
 
   #unasked: Product[] = [];
-  /** Bumped when last time's listings are let go: asking about them stops. */
-  #shelfEra = 0;
   /** Who sells and who delivers these: asked for all that was read, so it can't tell what is on screen, or why. */
   #about(list: readonly Product[]): void {
     this.#d.names(list.map((p) => p.pubkey));
@@ -519,12 +500,11 @@ export class Visit {
   #askShelf(): Product[] {
     const all = this.#saved.entries().map(([, p]) => p), ask = all.filter((p) => !this.#d.catalog.cached(p.address) && !this.#d.catalog.withdrawn(p.address));
     this.#d.names(all.map((p) => p.pubkey));
-    const era = this.#shelfEra, over = () => this.#over || era !== this.#shelfEra;
     const next = async (): Promise<void> => {
       const some = ask.splice(0, SHELF_BATCH);
-      if (!some.length || over()) return;
+      if (!some.length || this.#over) return;
       const gone = await this.#d.catalog.confirm(some).catch(() => []);
-      if (over()) return;
+      if (this.#over) return;
       if (gone.length) this.gone = new Set([...this.gone, ...gone]);
       this.#lay();
       return next();

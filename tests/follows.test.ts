@@ -484,8 +484,10 @@ describe('after the second review', () => {
     // One question, about each shop once; and its deletions, about the same shops.
     expect(log.filter((f) => f.kinds?.includes(30402))).toEqual([{ kinds: [30402], authors: [other, shop].sort(), limit: 300 }]);
     expect(log.filter((f) => f.kinds?.includes(5)).map((f) => f.authors)).toEqual([[other, shop].sort()]);
-    // As many as were asked for: there may be more, from somebody else.
-    expect((await c.sellers([shop], 2)).complete).toBe(false);
+    // As many as were asked for, and none of them would show (a test listing): one that would may be behind it.
+    expect((await c.sellers([shop], 1)).complete).toBe(false);
+    // As many as were asked for, but the shop is found: nobody else was asked about, so nobody was crowded out.
+    expect(await c.sellers([shop], 2)).toEqual({ found: [expect.objectContaining({ d: 'a' })], complete: true });
     expect(SHOPS_PER_QUESTION).toBe(150);
     expect((await c.sellers(Array.from({ length: 200 }, (_, i) => key(i + 1)))).found).toEqual([]);
     expect(log.at(-2)!.authors).toHaveLength(SHOPS_PER_QUESTION);
@@ -499,34 +501,7 @@ describe('after the second review', () => {
     expect(sizeOf({ kind: 3, content: '', tags: Array.from({ length: 20_001 }, () => ['p']) })).toBe(Infinity);
   });
 
-  it('names and pictures cleared aren’t brought back, or asked for again, by an older question', async () => {
-    let answer!: () => void;
-    const saved: unknown[] = [], asked: string[][] = [];
-    const faces = new Faces({
-      ask: async (pubkeys, found) => {
-        asked.push([...pubkeys]);
-        await new Promise<void>((r) => { answer = r; });
-        // Only one is found: the other would be tried again later, if it still counted.
-        found({ pubkey: pubkeys[0], name: 'Found', picture: '' } as never, 1);
-      },
-      store: { load: () => ({ [key(1)]: { name: 'One', picture: '', at: 1, seen: 1 } }), save: (f) => saved.push(f) },
-    });
-    vi.useFakeTimers();
-    try {
-      faces.want([key(3), key(4)]);
-      await vi.advanceTimersByTimeAsync(50);
-      expect(asked).toHaveLength(1);
-      faces.clear();
-      expect(faces.get(key(1)).status).toBe('loading');
-      expect(saved.at(-1)).toEqual({});
-      answer();
-      await vi.advanceTimersByTimeAsync(60 * 60_000);
-      expect(saved.at(-1)).toEqual({});
-      expect(asked).toHaveLength(1);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it('a lookup from before the follows epoch changed, in another window, doesn’t count either', async () => {
+  it('a name or picture looked up before the follows epoch changed (a sign-out, in any window) isn’t kept, or asked for again', async () => {
     let answer!: () => void, epoch = 1;
     const saved: unknown[] = [], asked: string[][] = [];
     const faces = new Faces({
@@ -589,7 +564,7 @@ describe('after the third review', () => {
 });
 
 
-describe('forgotten on sign-out: nothing under way asks any more (option B)', () => {
+describe('signed out in any window: nothing under way asks any more, until the page reloads', () => {
   const sk = generateSecretKey(), shop = getPublicKey(sk);
   const CURATOR_SK = generateSecretKey(), CURATOR = getPublicKey(CURATOR_SK);
 
@@ -630,12 +605,12 @@ describe('forgotten on sign-out: nothing under way asks any more (option B)', ()
   it('the shipping survey that ends after a sign-out asks for no shop’s delivery options', async () => {
     vi.useFakeTimers();
     try {
-      for (const how of ['forget', 'epoch'] as const) {
+      {
         let epoch = 1, survey!: (all: never[]) => void;
         const shippingOptions = vi.fn(async () => []);
         const place = new Place({ allShipping: () => new Promise((r) => { survey = r; }), shippingOptions, byShops: async () => listed([]) } as never, { load: () => null, save: () => {} }, 'GB', () => epoch);
         place.all([product(1, { shipping: [{ coord: `30406:${key(1)}:post`, extraCost: 0 }] })]);
-        if (how === 'forget') place.forget(); else epoch = 2;
+        epoch = 2;
         survey([]);
         await vi.advanceTimersByTimeAsync(60_000);
         expect(shippingOptions).not.toHaveBeenCalled();
@@ -655,5 +630,31 @@ describe('forgotten on sign-out: nothing under way asks any more (option B)', ()
       // The first batch of 80 was asked for; the 20 after it never are.
       expect(shippingOptions).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('which follows sell: only the sweep’s own answers count', () => {
+  it('a deletion learnt while browsing (a listing opened) makes no difference to who sells', async () => {
+    const sk = generateSecretKey(), shop = getPublicKey(sk);
+    const pot = signed(sk, 30402, [['d', 'pot'], ['title', 'Pot'], ['price', '1000', 'SATS']], '', NOW_S - 100);
+    // Deleted by its address, without saying what kind it was: a question for deletions of listings (#k) doesn't find it.
+    const del = signed(sk, 5, [['a', `30402:${shop}:pot`]], '', NOW_S - 10);
+    const c = new Catalog({ relays: ['wss://r.invalid'], query: fakeQuery([pot, del]) });
+    const before = await c.sellers([shop]);
+    expect(before.found.map((p) => p.d)).toEqual(['pot']);
+    await c.check(`30402:${shop}:pot`);
+    expect(await c.sellers([shop])).toEqual(before);
+  });
+
+  it('a quiet shop crowded out by a busy one is found by asking again without the busy one', async () => {
+    const busySk = generateSecretKey(), busy = getPublicKey(busySk), quietSk = generateSecretKey(), quiet = getPublicKey(quietSk);
+    const many = Array.from({ length: 300 }, (_, i) => signed(busySk, 30402, [['d', `b${i}`], ['title', `Busy ${i}`], ['price', '1000', 'SATS']], '', NOW_S - i));
+    const old = signed(quietSk, 30402, [['d', 'q'], ['title', 'Quiet pot'], ['price', '1000', 'SATS']], '', NOW_S - 10_000);
+    const log: Filter[] = [];
+    const c = new Catalog({ relays: ['wss://r.invalid'], query: fakeQuery([...many, old], log) });
+    const r = await c.sellers([busy, quiet]);
+    expect(new Set(r.found.map((p) => p.pubkey))).toEqual(new Set([busy, quiet]));
+    expect(r.complete).toBe(true);
+    expect(log.filter((f) => f.kinds?.includes(30402)).map((f) => f.authors)).toEqual([[busy, quiet].sort(), [quiet]]);
   });
 });

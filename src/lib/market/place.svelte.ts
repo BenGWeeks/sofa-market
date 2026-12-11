@@ -30,10 +30,8 @@ export class Place {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #reaching: { at: number; country: string; list: Promise<Listings> } | null = null;
 
-  /** Bumped by `forget`. */
-  #era = 0;
-  /** What was known, and asked, as of now: work begun before `forget` (or the follows epoch changing, in any window) asks nothing more. */
-  #still(): () => boolean { const era = this.#era, epoch = this.epoch?.(); return () => era === this.#era && epoch === this.epoch?.(); }
+  /** Work begun before the follows epoch changed (signed out, in any window) asks nothing more. */
+  #still(): () => boolean { const epoch = this.epoch?.(); return () => epoch === this.epoch?.(); }
 
   constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached' | 'arrived' | 'held'>>, private readonly store: PlaceStore, fallback: string, private readonly epoch?: () => unknown) {
     const saved = readPlace(store.load(), fallback);
@@ -43,22 +41,6 @@ export class Place {
     // Where shops are is learnt from every listing a relay sends, not from what is drawn.
     catalog.arrived?.((products) => this.see(products));
   }
-  /**
-   * Forget all that is known about delivery, and all still to be asked: some of it may have come from
-   * listings read only for the shops someone followed. What is needed is asked for again.
-   */
-  forget(): void {
-    this.#era++;
-    this.#delivery = new Delivery(this.country);
-    this.#asked = new Bounded(4000);
-    this.#queue.clear();
-    clearTimeout(this.#timer);
-    this.#timer = undefined;
-    this.#reaching = null;
-    this.#survey = null;
-    this.#changed();
-  }
-
   /** Listings a relay has sent. */
   see(products: readonly Product[]): void { if (this.#delivery.see(products)) this.#changed(); }
 
@@ -125,7 +107,7 @@ export class Place {
   /** The same as `want` for a great many: what everybody's options don't have is looked up after that. */
   all(products: readonly Product[]): void {
     const still = this.#still();
-    // Forgotten meanwhile (signed out, say): these listings, which may have been read for the shops followed, are asked about no more.
+    // Signed out meanwhile: these listings, which may have been read for the shops followed, are asked about no more.
     void this.#everyone().catch(() => {}).then(() => { if (still()) this.want(products); });
   }
 

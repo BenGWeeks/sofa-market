@@ -188,6 +188,27 @@ describe('putting it together', () => {
     expect(await new Suggester(async () => new Response('', { status: 500 })).forget()).toBe(false);
   });
 
+  it('a forget that may not have reached the server is sent, and must work, before anything else is sent to it', async () => {
+    let owed = true, up = false;
+    const urls: string[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      if (url.endsWith('/forget')) return new Response('{"ok":true}', { status: up ? 200 : 503 });
+      return server()(url, init);
+    });
+    const s = new Suggester(fetch, { pending: () => owed, paid: () => { owed = false; } });
+    expect(await s.pick(looks(), pool, [], 'a', { now: NOW })).toEqual([]);
+    expect(urls).toEqual(['/api/vectors/forget']);
+    expect(owed).toBe(true);
+    up = true;
+    expect((await s.pick(looks(), pool, [], 'a', { now: NOW })).length).toBeGreaterThan(0);
+    expect(urls.slice(1, 3)).toEqual(['/api/vectors/forget', '/api/vectors']);
+    expect(urls.filter((u) => u.endsWith('/forget'))).toHaveLength(2);
+    expect(owed).toBe(false);
+    // Sent so it goes even if the page reloads straight after.
+    expect(fetch.mock.calls.find(([u]) => u.endsWith('/forget'))![1]).toMatchObject({ keepalive: true });
+  });
+
   it('gives nothing when off, short of signs, or when the server fails', async () => {
     const off = looks(); off.set(false, NOW);
     const fetch = server(), s = new Suggester(fetch);

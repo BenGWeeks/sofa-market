@@ -47,8 +47,6 @@ export class Faces {
   #gather: ReturnType<typeof setTimeout> | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
-  /** Bumped by `clear`: an answer to a lookup from before then is dropped, and nothing from then is asked again. */
-  #era = 0;
 
   constructor(private readonly opts: { ask: AskProfiles; store?: FaceStore; onChange?: () => void; now?: () => number; /** As Catalog's: changed in any window by a sign-out, it stops a lookup from counting too. */ epoch?: () => unknown }) {
     const loaded = opts.store?.load();
@@ -88,25 +86,9 @@ export class Faces {
     if (this.opts.store) this.#saving ??= setTimeout(() => this.#save(), SAVE_MS);
   }
 
-  /**
-   * Forget every name and picture, here and on this TV, and every lookup still to come (some were of the
-   * shops someone followed, who has signed out). Shops are looked up again as they show.
-   */
-  clear(): void {
-    this.#era++;
-    const had = this.#known.size > 0;
-    this.#known = new Bounded(MAX_LIVE);
-    this.#asked = new Bounded(MAX_LIVE);
-    this.#queue.clear();
-    for (const t of [this.#gather, this.#retry, this.#saving]) clearTimeout(t);
-    this.#gather = this.#retry = this.#saving = undefined;
-    this.opts.store?.save({});
-    if (had) this.opts.onChange?.();
-  }
-
   async #flush(): Promise<void> {
     this.#gather = undefined;
-    const era = this.#era, epoch = this.opts.epoch?.(), gone = () => era !== this.#era || epoch !== this.opts.epoch?.();
+    const epoch = this.opts.epoch?.(), gone = () => epoch !== this.opts.epoch?.();
     const all = [...this.#queue].sort();
     this.#queue.clear();
     const batches: string[][] = [];

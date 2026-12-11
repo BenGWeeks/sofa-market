@@ -217,7 +217,10 @@ anything more than signing in already asks (your public key). Signed out, none o
   listings don't count. They are found by asking for the listings of everybody you follow, 150 to a
   question and one question at a time, once Home has shown its first cards (or after four seconds), so
   Home never waits behind them. Every relay's answer counts, a slow one's too (up to the usual five
-  seconds), and only what was sent for these questions decides: nothing opened on this TV before does.
+  seconds), and only what was sent for these questions decides: nothing opened on this TV before does,
+  not even a deletion learnt there (only the deletions read alongside these questions count). If a
+  question's answer is full (300 listings), a busy shop may have crowded a quiet one out, so it is asked
+  again without the shops already found, a few times at most.
   Nothing found that way is kept with the listings Home shows. It stops
   at once, between one question and the next, if you sign out or switch it off, in this window or
   another. One missed then, whose listing you come across later (opening its shop, say), shows in Shops
@@ -232,13 +235,13 @@ anything more than signing in already asks (your public key). Signed out, none o
   follow is in that one). A newer list changes who is in it, and its "See all", at once, and asks for
   the listings of those you follow now, even if the row was still being read for the ones before; if
   nothing on it is from a shop you still follow, it comes back with theirs as they arrive. If you follow
-  no shop any more, the row goes. Signing out or switching it off closes its "See all", whether it is
-  open or waiting under another page for Back, and Home opens. In the shuffled rows, their listings come up about twice as often, though still
+  no shop any more, the row goes. Signing out or switching it off reloads the page (see "What signing out
+  clears"). In the shuffled rows, their listings come up about twice as often, though still
   at most two from one shop in a row. The same rules leave things off Home as for any other shop:
   adult, drugs, weapons, tests, no picture, and so on.
 - **Search** shows the same results, with those from shops you follow first, also those that come from
   a slower relay: such a one joins the end of that first group and the cards after it move along one.
-  The card you are on keeps the focus. Signed out meanwhile (in any window), later ones just go at the end.
+  The card you are on keeps the focus. Signed out (in any window), the page reloads.
 - **Suggestions** count a shop you follow for less than a saved one (see "Suggested for you"). Health,
   adult, drug and weapon listings are never used or suggested, whoever sells them.
 
@@ -264,8 +267,8 @@ kept. Before anything is asked on its strength, whose list it is is noted in thi
 (`sofa-market:follow-owner`).
 
 **What signing out clears.** Signing out (in any window), switching "Use who I follow on Nostr" off,
-another account signing in, or your list going (no list on any relay any more), clears all of this,
-whether or not the window you do it in ever read the list:
+another account signing in, or your list going (no list on any relay any more), clears all of this from
+this TV's storage, whether or not the window you do it in ever read the list:
 
 - the list itself (`sofa-market:follows`) and the note of whose it was (`sofa-market:follow-owner`);
 - the listings Home kept for next time (`sofa-market:last-visit`), as some were read only for the
@@ -273,20 +276,22 @@ whether or not the window you do it in ever read the list:
 - every shop's name and picture kept on this TV (`sofa-market:shop-faces`), not only those of the shops
   you followed: they are looked up again as shops show (a saved shop keeps its own, with its heart, in
   `sofa-market:favourite-shops`);
-- in every open window: every listing, deletion and delivery option held in memory, and the lists on
-  screen, which are read again (Search, a "See all", and so on; a "See all" of the followed row closes
-  and Home opens), and Home, which starts again from what is read for everybody;
-- what the suggestions server worked out from the listings (`/api/vectors/forget`, the same as
-  "Clear viewing history" asks for), and the "Suggested for you" row.
+- what the suggestions server worked out from the listings: it is asked to forget all of it
+  (`/api/vectors/forget`, the same as "Clear viewing history" asks for). Until it says it has
+  (`sofa-market:vector-forget-pending`), it is asked again at every start, and every minute, and
+  nothing else is sent to it first.
 
-Anything still under way when it happens asks nothing more: not the rest of the shops on the list, not
-their deletions after the curator's mute list comes in, not a variation's main listing, not their
-delivery options (nor any asked for after the delivery survey ends), and not a name or picture tried
-again later. Every window hears of it at once, through a change to `sofa-market:follows-epoch`. A
-window that was closed, or crashed, before it could clear them is cleared at the next start, before
-anything is shown or asked: the note says whose they were, and they go unless that account is still
-signed in with "Use who I follow on Nostr" on. Your viewing history, saved shops, cart and orders are
-not touched.
+Then the page reloads, in this window and every other open one (they hear of it through a change to
+`sofa-market:follows-epoch`, or to who is signed in, or to the setting): every listing, name and
+delivery option held in memory, every question still under way, and everything on screen goes with it.
+Your viewing history, saved shops, cart and orders are not touched.
+
+The storage is cleared in an order that survives the page going at any point: a note that it has begun
+(`sofa-market:purge-pending`) is written first, and it and the note of whose the list was are removed
+last. At every start, before anything is shown or asked, a clearing that didn't finish is finished, and
+so is one that never began (a window closed, or crashed, after the list was used): unless the note
+names whoever is signed in now, with "Use who I follow on Nostr" on, everything above goes. Signed out,
+no list is kept at all, and one dated more than ten minutes ahead is never kept either.
 
 **Settings → "Use who I follow on Nostr"** is on by default once you sign in. Off forgets the list at once
 and asks nothing; the choice is remembered on this TV (`sofa-market:use-follows`).
