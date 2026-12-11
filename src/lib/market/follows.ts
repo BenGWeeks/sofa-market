@@ -164,6 +164,8 @@ export interface FollowDeps {
    * sent, or saw, is never lost to relays that haven't had it. Taken when it is newer than theirs.
    */
   known?: (owner: string) => NostrEvent | null;
+  /** A read of the list (and the look for who among them sells) began, or is over. */
+  busy?: (reading: boolean) => void;
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -219,7 +221,7 @@ export class Follows {
    */
   #clear(storage: boolean): void {
     this.#era++;
-    this.#reading = null;
+    this.#setReading(null);
     this.#none = false;
     const had = !!this.#record;
     this.#set(null);
@@ -278,8 +280,14 @@ export class Follows {
     // (A try that seems to come from the future was made while the clock was wrong: it holds nothing back.)
     if (!force && (!this.stale() || (since >= 0 && since < (this.#none ? REFRESH_MS : RETRY_MS)))) return Promise.resolve();
     this.#triedAt = now;
-    const era = this.#era, reading = this.#read(this.#owner, era).finally(() => { if (this.#reading === reading) this.#reading = null; });
-    return (this.#reading = reading);
+    const era = this.#era, reading = this.#read(this.#owner, era).finally(() => { if (this.#reading === reading) this.#setReading(null); });
+    this.#setReading(reading);
+    return reading;
+  }
+  #setReading(reading: Promise<void> | null): void {
+    const was = !!this.#reading;
+    this.#reading = reading;
+    if (was !== !!reading) this.#d.busy?.(!!reading);
   }
 
   async #read(owner: string, era: number): Promise<void> {

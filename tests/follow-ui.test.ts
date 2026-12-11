@@ -455,28 +455,83 @@ describe('Favourite shops, from Nostr follows (and what was saved on this TV)', 
 });
 
 describe('New from shops you follow', () => {
-  it('at the top of Home: the newest first, each listing once (from any relay), only the shops followed', async () => {
+  const LABEL = 'New from shops you follow';
+  /** Listings asked for by who sells them (who among those followed sells, and their listings) answer after `slow` ms; the rest at once. */
+  const relays = (events: Event[], slow = 3000, more: Record<string, FakeRelay> = {}): Record<string, FakeRelay> => ({
+    [PLEB]: { events: [...set('home', 24), ...events], after: ((f: Filter) => (f.authors && f.kinds?.includes(30402) ? slow : 10)) as never }, ...more,
+  });
+  const cards = (label: string) => document.querySelectorAll<HTMLElement>(`.shelf[aria-label="${label}"] .card:not(.blank)`);
+
+  it('Home\'s first row on the first visit (its place kept while the list is read, then filled in place) and on later ones: newest first, each listing once, only the shops followed', async () => {
     signIn();
     const list = listOf([pk(2), pk(3)], NOW - 50);
     // Shop 2's newest is newer than shop 3's; one of shop 3's is on two relays.
     const two = own(2, 3, 'Two', NOW - 100), three = own(3, 3, 'Three', NOW - 4000);
-    const relays = () => ({ [PLEB]: { events: [...set('home', 24), ...two, ...three, list], after: 10 }, [CONDUIT]: { events: [three[0]!], after: 10 } });
-    await start(relays());
-    await pass(12_000);
-    await start(relays()); // the list is kept now: the row has its place from the start
-    await pass(12_000);
-    expect(rows()[0]!.label).toBe('New from shops you follow');
-    const cards = row('New from shops you follow')!.cards;
-    expect(cards.slice(0, 6)).toEqual(['Two 0', 'Two 1', 'Two 2', 'Three 0', 'Three 1', 'Three 2']);
-    expect(new Set(cards).size).toBe(cards.length);
-    expect(cards.every((t) => /^(Two|Three) /.test(t))).toBe(true);
+    const all = () => relays([...two, ...three, list], 3000, { [CONDUIT]: { events: [three[0]!], after: 10 } });
+    await start(all());
+    await pass(500);
+    // Nothing of theirs is known yet: the place at the top is kept, as blank cards nothing can focus.
+    expect(rows().map((r) => r.label).slice(0, 2)).toEqual([LABEL, 'Just listed']);
+    expect(row(LABEL)!.cards).toEqual([]);
+    expect(document.querySelectorAll(`.shelf[aria-label="${LABEL}"] [data-focusable]`)).toHaveLength(0);
+    expect(row('Just listed')!.cards.length).toBeGreaterThan(0);
+    await pass(15_000);
+    expect(rows()[0]!.label).toBe(LABEL);
+    const first = row(LABEL)!.cards;
+    expect(first.slice(0, 6)).toEqual(['Two 0', 'Two 1', 'Two 2', 'Three 0', 'Three 1', 'Three 2']);
+    expect(new Set(first).size).toBe(first.length);
+    expect(first.every((t) => /^(Two|Three) /.test(t))).toBe(true);
+    expect(rows().filter((r) => r.label === LABEL)).toHaveLength(1);
+    // Later visits: first from the start.
+    await start(all());
+    await pass(500);
+    expect(rows()[0]!.label).toBe(LABEL);
+    await pass(15_000);
+    expect(rows()[0]!.label).toBe(LABEL);
+    expect(row(LABEL)!.cards.slice(0, 6)).toEqual(['Two 0', 'Two 1', 'Two 2', 'Three 0', 'Three 1', 'Three 2']);
   });
 
-  it('none when the shops followed have nothing listed', async () => {
+  it('arriving late moves no focus: the card in focus keeps it, in its row', async () => {
     signIn();
-    await start(relay(listOf([pk(1), FRIEND], NOW - 50)));
-    await pass(12_000);
-    expect(row('New from shops you follow')).toBeUndefined();
+    await start(relays([...own(2, 6, 'Two', NOW - 100), listOf([pk(2)], NOW - 50)]));
+    await pass(500);
+    const card = cards('Just listed')[0]!;
+    card.focus();
+    expect(document.activeElement).toBe(card);
+    const top = card.getBoundingClientRect().top;
+    await pass(15_000);
+    expect(row(LABEL)!.cards.length).toBeGreaterThan(0);
+    expect(rows()[0]!.label).toBe(LABEL);
+    expect(document.activeElement).toBe(card);
+    expect(card.isConnected).toBe(true);
+    expect(card.getBoundingClientRect().top).toBe(top);
+  });
+
+  it('absent when empty: the place kept for it goes once the shops followed turn out to have nothing listed; none at all with no shop followed', async () => {
+    signIn();
+    await start(relays([listOf([pk(1), FRIEND], NOW - 50)]));
+    await pass(500);
+    expect(rows()[0]!.label).toBe(LABEL); // not known yet
+    await pass(15_000);
+    expect(row(LABEL)).toBeUndefined();
+    expect(rows()[0]!.label).toBe('Just listed');
+    // Known now (kept): no place is kept for it next time.
+    await start(relays([listOf([pk(1), FRIEND], NOW - 50)]));
+    await pass(500);
+    expect(row(LABEL)).toBeUndefined();
+  });
+
+  it('no place kept signed out, or with "Use who I follow on Nostr" off', async () => {
+    await start(relays([listOf([pk(2)], NOW - 50), ...own(2, 6, 'Two')]));
+    await pass(500);
+    expect(row(LABEL)).toBeUndefined();
+    localStorage.clear();
+    signIn(ME, { follows: false });
+    await start(relays([listOf([pk(2)], NOW - 50), ...own(2, 6, 'Two')]));
+    await pass(500);
+    expect(row(LABEL)).toBeUndefined();
+    await pass(15_000);
+    expect(row(LABEL)).toBeUndefined();
   });
 });
 

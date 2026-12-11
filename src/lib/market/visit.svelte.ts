@@ -85,8 +85,8 @@ export interface VisitDeps {
   store: ShelfStore;
   /**
    * Shops the signed-in viewer follows on Nostr that sell here, the most recently followed first
-   * (none signed out, or with that switched off). Their newest listings get the first row after "Just
-   * listed" (Home shows it above that one when it comes first).
+   * (none signed out, or with that switched off). Their newest listings get a row of their own,
+   * which Home always shows first, above "Just listed" (see Visit.followedWaiting).
    */
   followed?: () => readonly string[];
   /** Everyone they follow: those shops' listings come up a little more often in the shuffled rows. */
@@ -123,6 +123,11 @@ export class Visit {
   complete = $state(false);
   /** The main read is over, for better or worse. */
   ended = $state(false);
+  /**
+   * The followed row is known to be coming (there are shops followed) but its listings haven't all been
+   * read yet: Home keeps its place at the top meanwhile. False once read, whether it has cards or not.
+   */
+  followedWaiting = $state(false);
   down = $state(false);
   partial = $state.raw<Promise<boolean>>();
   /** Were on a shelf from last time, and aren't for sale any more. */
@@ -223,6 +228,7 @@ export class Visit {
       // Next to be laid, and next to be read: not after every category's read.
       this.#queue = [fresh, ...this.#queue];
       this.#reads = [fresh, ...this.#reads];
+      this.followedWaiting = true;
       // Room for it now, below the rows there: not only once the end of the page comes near.
       this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
       this.complete = false;
@@ -237,6 +243,7 @@ export class Visit {
       this.#reads = this.#reads.filter((s) => s !== spec);
       this.#laid.delete('followed');
       this.rows = this.rows.filter((r) => r.id !== 'followed');
+      this.followedWaiting = false;
       this.#lay();
       return;
     }
@@ -253,6 +260,7 @@ export class Visit {
       this.#laid.delete('followed');
       this.#queue = [spec, ...this.#queue.filter((s) => s !== spec)];
       this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
+      this.followedWaiting = true;
     }
     this.complete = false;
     this.#feed();
@@ -335,6 +343,7 @@ export class Visit {
     this.#slotted = false;
     this.#reads = [...this.#queue];
     this.#followedUntil = Date.now() + FOLLOWED_FIRST_MS;
+    this.followedWaiting = this.#queue.some((s) => s.id === 'followed');
     if (this.#queue.some((s) => s.id === 'followed')) setTimeout(() => this.#lay(), FOLLOWED_FIRST_MS + 10);
     this.#read();
     const pool = this.#good();
@@ -469,6 +478,7 @@ export class Visit {
         this.#reading--;
         this.#feed();
         this.#lay();
+        if (spec.id === 'followed' && spec.fed === 'yes') this.followedWaiting = false;
       })();
     }
     if (this.#allRead()) this.#tellRead();

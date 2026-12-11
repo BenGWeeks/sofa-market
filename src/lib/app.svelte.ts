@@ -29,7 +29,7 @@ import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
 import { Looks, memoryHistory, openHistory } from './suggest/history';
 import { canSuggest, PLENTY, Suggester, type Shop as Liked } from './suggest/suggestions';
-import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
+import { newSeed, Visit, VISIT_MS, type Row } from './market/visit.svelte';
 import { readAgain } from './market/live.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
@@ -258,6 +258,8 @@ export class AppState {
    * Shops followed on Nostr, while signed in and "Use who I follow on Nostr" is on (see market/follows).
    * Only read: nothing is published or signed. Forgotten on sign-out.
    */
+  /** The follow list (and who among them sells) is being read now. */
+  followsReading = $state(false);
   follows = new Follows({
     // Signed in for this session only: nothing about it is kept on this TV either.
     store: ((kept) => ({ ...kept, save: (r) => { if (!this.#sessionOnly) this.#keep(() => kept.save(r)); } }))(localFollowStore()), setting: localFollowSwitch(), fresh: () => this.#started,
@@ -270,6 +272,7 @@ export class AppState {
       return lists;
     },
     known: (owner) => this.#knownList(owner),
+    busy: (reading) => { this.followsReading = reading; },
     sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
     onChange: (reset) => this.#followsChanged(reset),
     stored: () => this.#storedIdentity(),
@@ -648,6 +651,19 @@ export class AppState {
 
   /** Shops followed on Nostr that sell here, most recently followed first (none signed out, or switched off). */
   followedShops(): readonly { pubkey: string; market: Market }[] { void this.followTick; return this.follows.shops; }
+  /**
+   * Home's first row: "New from shops you follow" once it has cards; 'waiting' while it may still come
+   * (signed in, follows on, and the list being read for the first time, or those shops' listings still
+   * being read), so its place is kept at the top; null otherwise (signed out, follows off, or nothing to show).
+   */
+  followedSlot(visit: Visit): Row | 'waiting' | null {
+    void this.followTick;
+    if (!this.userPubkey || !this.follows.on) return null;
+    const row = visit.rows.find((r) => r.id === 'followed' && r.cards.length > 0);
+    if (row) return row;
+    if (visit.down) return null;
+    return (this.followsReading && !this.follows.at) || visit.followedWaiting ? 'waiting' : null;
+  }
 
   /** For suggestions: a weaker sign than a saved shop. */
   #followedLiked(): Liked[] {

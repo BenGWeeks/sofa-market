@@ -5,6 +5,7 @@
   import FilterBar from '../components/FilterBar.svelte';
   import Loading from '../components/Loading.svelte';
   import ProductRow from '../components/ProductRow.svelte';
+  import { FOLLOWED_LABEL, type Row } from '../lib/market/visit.svelte';
 
   const visit = app.enterHome();
   let end = $state<HTMLElement>();
@@ -32,8 +33,31 @@
   // Its first cards are drawn (effects run after the page is updated): looking for which follows sell may start.
   $effect(() => { if (live) app.homeShown(); });
   onMount(() => () => app.leaveHome());
-  /** "New from shops you follow", when it is the first row after "Just listed": shown above it, at the top. */
-  const top = (rows: typeof visit.rows) => (rows[1]?.id === 'followed' ? [rows[1], rows[0]!, ...rows.slice(2)] : rows);
+  /**
+   * "New from shops you follow" is always the first row, above "Just listed": its place is kept while it
+   * may still come (the list being read), as blank cards that can't be focused, so it arrives in place.
+   * If it turns out empty the place goes.
+   */
+  const followed = $derived(app.followedSlot(visit));
+  const keep: Row = { id: 'followed', label: FOLLOWED_LABEL, cards: [], done: false, early: true };
+  const others = (rows: readonly Row[]) => rows.filter((r) => r.id !== 'followed');
+  // When that place opens or closes above what has the focus, the page scrolls with it: the focused row stays where it is on screen.
+  let top = $state<HTMLElement>();
+  const open = $derived(!!followed);
+  let before: { el: Element; at: number } | null = null;
+  $effect.pre(() => {
+    void open;
+    const el = document.activeElement;
+    before = el && el !== document.body && top?.parentElement?.contains(el) ? { el, at: el.getBoundingClientRect().top } : null;
+  });
+  $effect(() => {
+    void open;
+    const was = before;
+    before = null;
+    if (!was || document.activeElement !== was.el) return;
+    const moved = was.el.getBoundingClientRect().top - was.at;
+    if (moved) was.el.closest('.content')?.scrollBy?.({ top: moved, behavior: 'instant' });
+  });
 </script>
 
 <section class="screen home">
@@ -43,7 +67,10 @@
   </header>
   <FilterBar />
   <FavouriteShops />
-  {#each top(ended ? visit.rows.slice(0, ended) : visit.rows) as row (row.id)}
+  <div class="top" bind:this={top}>
+    {#if followed}<ProductRow row={followed === 'waiting' ? keep : followed} waiting={followed === 'waiting'} />{/if}
+  </div>
+  {#each others(ended ? visit.rows.slice(0, ended) : visit.rows) as row (row.id)}
     {#if row.id === 'just'}<ProductRow {row} waiting={!visit.ended} down={visit.down} partial={visit.partial} onretry={() => visit.retry()} />
     {:else}<ProductRow {row} />{/if}
   {/each}
@@ -52,13 +79,15 @@
       <button class="btn" data-focusable data-key="more-categories" onclick={() => app.router.tabTo({ name: 'categories' })}>All categories</button>
       <button class="btn" data-focusable data-key="more-shops" onclick={() => app.router.tabTo({ name: 'shops' })}>All shops</button>
     </div>
-    {#each visit.rows.slice(ended) as row (row.id)}<ProductRow {row} />{/each}
+    {#each others(visit.rows.slice(ended)) as row (row.id)}<ProductRow {row} />{/each}
   {/if}
   {#if !visit.complete}<div bind:this={end}><Loading text="Looking for more…" /></div>{/if}
 </section>
 
 <style>
   .home { gap: 1.6rem; }
+  /* Only a place to hold that row: it adds no gap of its own when empty. */
+  .top { display: contents; }
   .hero { display: flex; align-items: baseline; gap: 1.8rem; }
   .hero h1 { font-size: 2.4rem; }
   .hero p { font-size: 1.4rem; }

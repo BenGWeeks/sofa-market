@@ -261,9 +261,11 @@ Favourite shops"). Signed out, none of this happens.
 - **Shops** has a "Shops you follow" group first, each once, marked "Followed on Nostr". "More shops"
   follows. A shop that moves into the first group
   while you are on it keeps the focus.
-- **Home** has a row "New from shops you follow": their listings, newest first, each once, above
-  "Just listed" (the first time the list is read it arrives after Home began, so it joins lower down
-  until the next visit). A newer list changes who is in it, and its "See all", at once, and asks for
+- **Home** has a row "New from shops you follow": their listings, newest first, each once, always
+  Home's first row, above "Just listed". While it may still come (the list being read for the first
+  time, or those shops' listings), its place at the top is kept as blank cards that can't be focused,
+  so it arrives in place; if it turns out empty, the place goes. When that place opens or closes above
+  the card in focus, the page scrolls with it, so the focused row stays where it is. A newer list changes who is in it, and its "See all", at once, and asks for
   the listings of those you follow now, even if the row was still being read for the ones before; if
   nothing on it is from a shop you still follow, it comes back with theirs as they arrive. If you follow
   no shop any more, the row goes. Signing out or switching it off reloads the page (see "What signing out
