@@ -376,6 +376,8 @@ can reach a relay, a wallet server or a price API.
    The remote's Back goes back one screen, or closes a dialog. On the home screen it returns
    to Sofa.
 
+Existing installs must re-copy `deploy/sofa-market.service` (then `systemctl --user daemon-reload`) to pick up `RestartPreventExitStatus=78`, so a refused build isn't restarted in a loop.
+
 After a rebuild (`npm run build && node scripts/check-build.ts`), the service picks up the new `dist/` with no restart needed; it checks the ordering marker on every page, and answers 503 for a build that may order. If `scripts/`
 changed, restart it: `systemctl --user restart sofa-market.service`.
 

@@ -73,6 +73,20 @@ describe('build scan', () => {
     expect(problems[0]).toContain('sourcemaps are on');
   });
 
+  it('says "sourcemaps are on" for an inline sourcemap in a .js or .css file', () => {
+    build(`${CLEAN}\n//# sourceMappingURL=data:application/json;base64,e30=`);
+    expect(scanBuild(dir).problems.join('\n')).toContain('sourcemaps are on');
+  });
+
+  it.each([['data-content before content', '<meta name="sofa-market-ordering" data-content="off" content="on">'], ['unquoted on beside a quoted off', `${OFF}<meta name=sofa-market-ordering content=on>`]])('refuses %s', (_, meta) => {
+    build(CLEAN, meta);
+    expect(orderingRefusal(dir)).toMatch(/ordering/);
+  });
+  it('accepts a single unquoted off tag', () => {
+    build(CLEAN, '<meta name=sofa-market-ordering content=off>');
+    expect(orderingRefusal(dir)).toBeNull();
+  });
+
   it('is ASCII-only, so no escaping can hide a string', () => {
     for (const s of [...ORDERING_ONLY, ...APP_MARKERS]) expect(s).toMatch(/^[\x20-\x7e]+$/);
   });
@@ -120,6 +134,24 @@ describe('serve.mjs and the ordering marker', () => {
   it('refuses two tags, one saying on', () => {
     build(CLEAN, `${OFF}<meta name="sofa-market-ordering" content="on">`);
     expect(orderingRefusal(dir)).toContain('2 sofa-market-ordering tags');
+  });
+
+  it('checks the page it sends, not index.html: another .html saying "on" is refused', async () => {
+    build(CLEAN);
+    writeFileSync(join(dir, 'other.html'), '<meta name="sofa-market-ordering" content="on">');
+    const server = createMarketServer({ root: dir, socketPath: null, vectors: { available: async () => false, of: async () => [], close: async () => {} } });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as AddressInfo).port;
+    const get = (path: string) => new Promise<number>((resolve, reject) => {
+      request({ host: '127.0.0.1', port, path, headers: { Host: `127.0.0.1:${port}` } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode!)); }).on('error', reject).end();
+    });
+    try {
+      expect(await get('/')).toBe(200);
+      expect(await get('/other.html')).toBe(503);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+    }
   });
 
   it('refuses the next page after a rebuild under a running server turns ordering on', async () => {

@@ -19,7 +19,7 @@
  * (vite.config.ts writes it): that build can order. Only a developer passes --allow-ordering-build.
  */
 import { createReadStream, readFileSync } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,8 +104,16 @@ export const REFUSED_EXIT = 78;
  * uses this too, so the scan and the server can't disagree.
  */
 export function markerRefusal(html) {
-  const tags = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').match(/<meta\b[^>]*\bname=["']sofa-market-ordering["'][^>]*>/gi) ?? [];
-  const says = tags.map((t) => /\bcontent=["']([^"']*)["']/i.exec(t)?.[1]);
+  const says = [];
+  // Each <meta …> tag (quoted values may hold ">"), its attributes read as a browser would: name and value, in "…", '…' or bare; the first of a repeated attribute wins.
+  for (const [tag] of html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').matchAll(/<meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+    const attrs = new Map();
+    for (const m of tag.slice(5).matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+      const key = m[1].toLowerCase();
+      if (!attrs.has(key)) attrs.set(key, m[2] ?? m[3] ?? m[4] ?? '');
+    }
+    if (attrs.get('name')?.toLowerCase() === 'sofa-market-ordering') says.push(attrs.get('content'));
+  }
   if (says.length === 1 && says[0] === 'off') return null;
   if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
   if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
@@ -177,22 +185,27 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     const pathname = name.endsWith('/') ? `${name}index.html` : name;
     const path = resolve(join(root, pathname));
     if (!path.startsWith(root + sep)) return res.writeHead(403).end();
-    // Checked on every page, not once at startup: a rebuild under a running server can change what it holds.
-    if (!allowOrdering && extname(path).toLowerCase() === '.html') {
-      const why = orderingRefusal(root);
-      if (why) {
-        console.error(`Sofa Market: refusing to serve ${pathname}: ${why}`);
-        return res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`Sofa Market is not serving this build: ${why}.\nRebuild without SOFA_MARKET_ORDERING.`);
-      }
-    }
     const s = await file(root, path);
     if (!s) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
-    res.writeHead(200, {
+    const headers = {
       'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
       'Content-Length': s.size,
       'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
       'Last-Modified': s.mtime.toUTCString(),
-    });
+    };
+    if (extname(path).toLowerCase() === '.html') {
+      // Read once, checked, and those same bytes sent: a rebuild in between can't slip an unchecked page through.
+      // (Checked on every page, not once at startup: a rebuild under a running server can change what it holds.)
+      const bytes = await readFile(path);
+      const why = allowOrdering ? null : markerRefusal(bytes.toString('utf8'));
+      if (why) {
+        console.error(`Sofa Market: refusing to serve ${pathname}: ${why}`);
+        return res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`Sofa Market is not serving this build: ${why}.\nRebuild without SOFA_MARKET_ORDERING.`);
+      }
+      res.writeHead(200, { ...headers, 'Content-Length': bytes.length });
+      return res.end(req.method === 'HEAD' ? undefined : bytes);
+    }
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') return res.end();
     createReadStream(path).on('error', () => res.destroy()).pipe(res);
   }
