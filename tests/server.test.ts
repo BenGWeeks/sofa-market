@@ -34,7 +34,7 @@ async function start(answer?: (socket: Socket) => void, dictateTimeoutMs?: numbe
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'sofa-market-'));
   socketPath = join(dir, 'control.sock');
-  writeFileSync(join(dir, 'index.html'), '<title>Sofa Market</title>');
+  writeFileSync(join(dir, 'index.html'), '<title>Sofa Market</title><meta name="sofa-market-ordering" content="off">');
 });
 afterEach(async () => {
   http.closeAllConnections();
