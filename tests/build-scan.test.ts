@@ -78,6 +78,20 @@ describe('build scan', () => {
     expect(scanBuild(dir).problems.join('\n')).toContain('sourcemaps are on');
   });
 
+  it('says "sourcemaps are on" for DATA: in capitals, and spaces around =', () => {
+    build(`${CLEAN}\n//# sourceMappingURL = DATA:application/json;base64,e30=`);
+    expect(scanBuild(dir).problems.join('\n')).toContain('sourcemaps are on');
+  });
+
+  it.each([['marker text in the title', `${OFF}<title>sofa-market-ordering</title>`], ['a character reference in the name', '<meta name="sofa&#45;market-ordering" content="on">'], ['a character reference beside the real tag', `${OFF}<meta name="x" content="a&amp;b">`]])('fails closed on %s', (_, meta) => {
+    build(CLEAN, meta);
+    expect(orderingRefusal(dir)).toBeTruthy();
+  });
+  it('still passes the plain Vite tag', () => {
+    build(CLEAN, '<title>Sofa Market</title><meta name="sofa-market-ordering" content="off">');
+    expect(orderingRefusal(dir)).toBeNull();
+  });
+
   it.each([['data-content before content', '<meta name="sofa-market-ordering" data-content="off" content="on">'], ['unquoted on beside a quoted off', `${OFF}<meta name=sofa-market-ordering content=on>`]])('refuses %s', (_, meta) => {
     build(CLEAN, meta);
     expect(orderingRefusal(dir)).toMatch(/ordering/);
@@ -148,6 +162,11 @@ describe('serve.mjs and the ordering marker', () => {
     try {
       expect(await get('/')).toBe(200);
       expect(await get('/other.html')).toBe(503);
+      writeFileSync(join(dir, 'ok.html'), OFF);
+      expect(await get('/ok.html')).toBe(200);
+      build(CLEAN, '<meta name="sofa-market-ordering" content="on">'); // root says on, the sibling says off
+      expect(await get('/ok.html')).toBe(503);
+      expect(await get('/gone.html')).toBe(404);
     } finally {
       server.closeAllConnections();
       await new Promise((r) => server.close(r));

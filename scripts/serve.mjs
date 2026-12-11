@@ -18,8 +18,8 @@
  * It refuses to serve a build whose index.html doesn't say <meta name="sofa-market-ordering" content="off">
  * (vite.config.ts writes it): that build can order. Only a developer passes --allow-ordering-build.
  */
-import { createReadStream, readFileSync } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { open, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +107,7 @@ export function markerRefusal(html) {
   const says = [];
   // Each <meta …> tag (quoted values may hold ">"), its attributes read as a browser would: name and value, in "…", '…' or bare; the first of a repeated attribute wins.
   for (const [tag] of html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').matchAll(/<meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+    if (tag.includes('&')) return 'a <meta> tag holds a character reference (&), which could disguise the sofa-market-ordering marker';
     const attrs = new Map();
     for (const m of tag.slice(5).matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
       const key = m[1].toLowerCase();
@@ -114,6 +115,10 @@ export function markerRefusal(html) {
     }
     if (attrs.get('name')?.toLowerCase() === 'sofa-market-ordering') says.push(attrs.get('content'));
   }
+  if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
+  // Fail closed: the marker's name must appear exactly once in the whole text (a <title>, a script, anything else counts).
+  const seen = html.match(/sofa-market-ordering/gi)?.length ?? 0;
+  if (says.length === 1 && seen > 1) return `index.html mentions sofa-market-ordering ${seen} times (exactly one <meta> tag, saying "off", is allowed)`;
   if (says.length === 1 && says[0] === 'off') return null;
   if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
   if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
@@ -185,29 +190,45 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     const pathname = name.endsWith('/') ? `${name}index.html` : name;
     const path = resolve(join(root, pathname));
     if (!path.startsWith(root + sep)) return res.writeHead(403).end();
-    const s = await file(root, path);
-    if (!s) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
-    const headers = {
-      'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Length': s.size,
-      'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'Last-Modified': s.mtime.toUTCString(),
-    };
-    if (extname(path).toLowerCase() === '.html') {
-      // Read once, checked, and those same bytes sent: a rebuild in between can't slip an unchecked page through.
-      // (Checked on every page, not once at startup: a rebuild under a running server can change what it holds.)
-      const bytes = await readFile(path);
-      const why = allowOrdering ? null : markerRefusal(bytes.toString('utf8'));
-      if (why) {
-        console.error(`Sofa Market: refusing to serve ${pathname}: ${why}`);
-        return res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`Sofa Market is not serving this build: ${why}.\nRebuild without SOFA_MARKET_ORDERING.`);
-      }
-      res.writeHead(200, { ...headers, 'Content-Length': bytes.length });
-      return res.end(req.method === 'HEAD' ? undefined : bytes);
+    if (!await file(root, path)) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+    const isHtml = extname(path).toLowerCase() === '.html';
+    // Opened once: the size, the date and the bytes (checked, for a page) all come from this one file, even if a rebuild replaces it.
+    let fh;
+    try { fh = await open(path, 'r'); } catch (e) {
+      if (e?.code === 'ENOENT') return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+      throw e;
     }
-    res.writeHead(200, headers);
-    if (req.method === 'HEAD') return res.end();
-    createReadStream(path).on('error', () => res.destroy()).pipe(res);
+    try {
+      const s = await fh.stat();
+      if (!s.isFile()) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+      const headers = {
+        'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
+        'Content-Length': s.size,
+        'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Last-Modified': s.mtime.toUTCString(),
+      };
+      if (isHtml) {
+        // Every page needs the page itself AND the root index.html to say "off" (checked on every request: a rebuild under a running server can change what it holds).
+        const bytes = await fh.readFile();
+        const why = allowOrdering ? null : markerRefusal(bytes.toString('utf8')) ?? (path === join(root, 'index.html') ? null : orderingRefusal(root));
+        if (why) {
+          console.error(`Sofa Market: refusing to serve ${pathname}: ${why}`);
+          return res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`Sofa Market is not serving this build: ${why}.\nRebuild without SOFA_MARKET_ORDERING.`);
+        }
+        res.writeHead(200, { ...headers, 'Content-Length': bytes.length });
+        return res.end(req.method === 'HEAD' ? undefined : bytes);
+      }
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') return res.end();
+      await new Promise((done) => {
+        const out = fh.createReadStream({ autoClose: false, start: 0 });
+        out.on('error', () => { res.destroy(); done(); }).on('end', done);
+        res.on('close', () => { out.destroy(); done(); });
+        out.pipe(res);
+      });
+    } finally {
+      await fh.close().catch(() => {});
+    }
   }
 
   const server = createServer((req, res) => {

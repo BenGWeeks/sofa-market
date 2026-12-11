@@ -81,7 +81,7 @@ export function scanBuild(dir: string): ScanResult {
     if (file.endsWith('.map')) { sourcemaps.push(file.slice(dir.length + 1)); continue; } // they keep the source of code the build dropped
     if (!/\.(js|mjs|html|css|json|webmanifest|svg|txt)$/.test(file)) continue;
     const text = readFileSync(file, 'utf8');
-    if (/\.(js|mjs|css)$/.test(file) && text.includes('sourceMappingURL=data:')) sourcemaps.push(`${file.slice(dir.length + 1)} (inline)`);
+    if (/\.(js|mjs|css)$/.test(file) && /sourceMappingURL\s*=\s*data:/i.test(text)) sourcemaps.push(`${file.slice(dir.length + 1)} (inline)`);
     for (const s of ORDERING_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (ordering is locked off)`);
   }
   if (sourcemaps.length) problems.push(`sourcemaps are on (${sourcemaps.join(', ')}): they hold source text the build dropped, so the scan can't tell; build without them`);
