@@ -54,7 +54,7 @@ export const PREVIEW_BUYER = '0'.repeat(64);
 
 /** Followed keys asked about in one question, when looking for which of them sell. */
 const FOLLOW_BATCH = SHOPS_PER_QUESTION;
-/** Looking for which follows sell waits for the first listings to come in (Home's, usually), or this long. */
+/** Looking for which follows sell waits for Home to show its first cards, or this long. */
 const SWEEP_AFTER_MS = 4000;
 /** Reviewers asked about in one question. */
 const REVIEWER_BATCH = 150;
@@ -89,7 +89,8 @@ export class AppState {
    * Only read: nothing is published or signed. Forgotten on sign-out.
    */
   follows = new Follows({
-    store: localFollowStore(), setting: localFollowSwitch(FOLLOW_SWITCH),
+    // Signed in for this session only: nothing about it is kept on this TV either.
+    store: ((kept) => ({ ...kept, save: (r) => { if (!this.#sessionOnly) kept.save(r); } }))(localFollowStore()), setting: localFollowSwitch(FOLLOW_SWITCH),
     // purplepag.es has most lists, and is often slow: it isn't left behind after a moment, like other stragglers.
     read: (owner) => queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }, { key: this.config.profileRelays }),
     sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
@@ -100,13 +101,11 @@ export class AppState {
   followTick = $state(0);
   /** Shops followed this session (any list, found either way): their names and pictures go when the list does. */
   #followedFaces = new Set<string>();
-  /** Home has had its first listings, or a few seconds have gone by: time to look for which follows sell. */
-  #settled = new Promise<void>((done) => {
-    let stop = () => {};
-    const go = () => { stop(); done(); };
-    stop = this.catalog.arrived((products) => { if (products.length) go(); });
-    setTimeout(go, SWEEP_AFTER_MS);
-  });
+  #shown = () => {};
+  /** Home has shown its first cards, or a few seconds have gone by: time to look for which follows sell. */
+  #settled = new Promise<void>((done) => { this.#shown = done; setTimeout(done, SWEEP_AFTER_MS); });
+  /** Home's first cards are on screen. */
+  homeShown(): void { this.#shown(); }
 
   /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
   faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
@@ -194,6 +193,8 @@ export class AppState {
     // Another window signed out, or in with another key, or changed the follows setting (null: its storage was cleared).
     window.addEventListener('storage', (e) => {
       if (e.key !== null && e.key !== FOLLOW_SWITCH && e.key !== (ORDERING ? SESSION_KEY : IDENTITY_KEY)) return;
+      // Another window wrote who is signed in: this TV's storage works, and says who it is from now on.
+      if (e.key !== FOLLOW_SWITCH) this.#sessionOnly = false;
       if (ORDERING) { if (e.key !== FOLLOW_SWITCH) this.followSession(); this.#syncFollows(); }
       else this.#followOtherWindows();
     });

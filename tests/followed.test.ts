@@ -233,7 +233,7 @@ describe('after the review', () => {
     const followOnly: FakeRelay = { events: own(2, 6, 'Two').map((e, i) => signed(shops[2]!, 30402, e.tags, '', NOW + 10 - i)), after: ((f: Filter) => (f.authors ? 10 : 'silent')) as never };
     await start({ [PLEB]: relay([...set('home', 3), myList()]), [DITTO]: followOnly }); // little for everybody, so there is room
     await pass(12_000);
-    expect(row('Just listed')!.cards.some((t) => t.startsWith('Two'))).toBe(true); // the fixture does what it says
+    expect(rows().flatMap((r) => r.cards).some((t) => t.startsWith('Two'))).toBe(true); // the fixture does what it says
     expect(localStorage.getItem('sofa-market:last-visit')).toContain('Two ');
     expect(await app.signOut()).toBe(true);
     // At once, not only once Home has saved again.
@@ -402,7 +402,8 @@ describe('after the second review', () => {
     // The first question about shop 2 (finding who sells) is answered at once; the row's own, slowly.
     const ditto = followOnly([...fresh(2, 6, 'Two'), ...fresh(3, 6, 'Three')], (f) => (f.authors!.includes(pk(2)) && ++asks === 2 ? 4000 : 10));
     await start({ [PLEB]: pleb, [DITTO]: ditto });
-    await pass(2500);
+    // (The row is read once Home's first reads have made room: this relay never answers those, so they take their full time.)
+    for (let i = 0; i < 60 && asks < 2; i++) await pass(250);
     expect(asks).toBe(2);
     pleb.events.push(myList([pk(3)], NOW - 20));
     const read = app.follows.refresh(true); await pass(12_000); await read;
@@ -519,6 +520,54 @@ describe('after the second review', () => {
     expect(kept()).not.toContain(pk(2));
     expect(kept()).not.toContain(pk(3));
     expect(kept()).toContain(pk(4));
+  });
+});
+
+describe('after the third review: what isn’t about who is signed in', () => {
+  it('a slow relay’s answer counts when looking for which follows sell', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    // The only listing of shop 2 is on a relay that isn't a marketplace's, and answers after 1.8 s.
+    const slow: FakeRelay = { events: own(2, 1, 'Two'), after: ((f: Filter) => (f.authors && f.kinds?.includes(30402) ? 1800 : f.authors ? 10 : 'silent')) as never };
+    await start({ [PLEB]: relay([...set('home', 24).filter((e) => !e.tags.some((t) => t[1]?.startsWith('home') && Number(t[1].split(' ')[1]) % 12 === 2)), myList()]), [DITTO]: slow });
+    await pass(15_000);
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
+  });
+
+  it('looking for which follows sell starts once Home has drawn its first cards', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    const drawn: number[] = [];
+    // Listings come in at once from one relay, but none Home shows (no picture); the others' a second later.
+    const bare = Array.from({ length: 6 }, (_, i) => signed(shops[7]!, 30402, [['d', `bare ${i}`], ['title', `Bare ${i}`], ['price', '15000', 'SATS']], '', NOW - i));
+    await start({ [PLEB]: { events: relay().events, after: ((f: Filter) => {
+      asked.push(f);
+      if (f.kinds?.includes(30402) && f.authors?.length === 4) drawn.push(document.querySelectorAll('.shelf .card:not(.blank)').length);
+      return f.kinds?.includes(30402) && !f.authors ? 1000 : 10;
+    }) as never }, [CONDUIT]: { events: bare, after: 10 } });
+    await pass(12_000);
+    expect(drawn.length).toBeGreaterThan(0);
+    expect(drawn[0]).toBeGreaterThan(0);
+  });
+
+  it('a window signed in while storage refused it follows a sign-in and sign-out in another window later', async () => {
+    await start({ [PLEB]: relay() });
+    await pass(3000);
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    expect(app.adoptIdentity(ME)).toBe(true);
+    await pass(9000);
+    expect(app.follows.shops).toHaveLength(3);
+    setItem.mockRestore();
+    // Storage works again: another window signs in as the same key, then out.
+    localStorage.setItem('sofa-market:identity', ME);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' })); await pass(100);
+    expect(app.userPubkey).toBe(ME);
+    localStorage.removeItem('sofa-market:identity');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' })); await pass(100);
+    expect(app.userPubkey).toBe('');
+    expect(app.follows.shops).toEqual([]);
+    // And nothing is written back later.
+    app.router.tabTo({ name: 'shops' }); await pass(7 * 3_600_000);
+    app.router.tabTo({ name: 'home' }); await pass(9000);
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
   });
 });
 

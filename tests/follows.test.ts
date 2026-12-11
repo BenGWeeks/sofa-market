@@ -521,3 +521,43 @@ describe('after the second review', () => {
   });
 });
 
+describe('after the third review', () => {
+  it('a list dated ahead goes once the clock is put right, even if no relay answers', async () => {
+    const ahead = list([key(3)], NOW_S + 86_400 - 10);
+    const t = make({ now: () => NOW + 86_400_000, events: [ahead], sells: [product(3)] });
+    t.f.start(ME); await t.f.refresh();
+    expect(t.f.follows).toEqual([key(3)]);
+    t.later(-86_400_000);
+    t.read.mockImplementation(async () => { throw new Error('down'); });
+    await t.f.refresh();
+    expect(t.f.follows).toEqual([]);
+    expect(t.store.kept()).toBeNull();
+    expect(t.changes.at(-1)).toBe(true);
+  });
+
+  it('which shops sell doesn’t depend on what was opened before: only on what this question was sent', async () => {
+    const sk = generateSecretKey(), shop = getPublicKey(sk);
+    const older = signed(sk, 30402, [['d', 'a'], ['title', 'Pot'], ['price', '1000', 'SATS']], '', NOW_S - 500);
+    const hidden = signed(sk, 30402, [['d', 'a'], ['title', 'Pot'], ['price', '1000', 'SATS'], ['visibility', 'hidden']], '', NOW_S - 10);
+    const events: NostrEvent[] = [older];
+    const c = new Catalog({ relays: ['wss://r.invalid'], query: fakeQuery(events) });
+    expect((await c.sellers([shop])).found).toHaveLength(1);
+    // Its shop's page was opened, where a relay had the newer, hidden version.
+    events.push(hidden); await c.byMerchant(shop); events.pop();
+    expect((await c.sellers([shop])).found).toHaveLength(1);
+    // Sent both, the newer one counts, whatever was opened.
+    events.push(hidden);
+    expect((await c.sellers([shop])).found).toHaveLength(0);
+  });
+
+  it('the shops getter gives the same list until something changes', async () => {
+    const t = make({ events: [list([key(1), key(2)])], sells: [product(1)] });
+    t.f.start(ME); await t.f.refresh();
+    t.f.seen([product(2)]);
+    const a = t.f.shops;
+    expect(t.f.shops).toBe(a);
+    t.f.seen([product(9)]); // not followed: nothing changes
+    expect(t.f.shops).toBe(a);
+  });
+});
+

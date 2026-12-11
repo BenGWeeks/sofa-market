@@ -29,6 +29,8 @@
   // Once this visit's first listings show, so it never slows those down; and again when all are in.
   const live = $derived(!!visit.rows[0]?.cards.length);
   $effect(() => { if ((live || visit.ended) && !visit.down) void app.suggest(visit); });
+  // Its first cards are drawn (effects run after the page is updated): looking for which follows sell may start.
+  $effect(() => { if (live) app.homeShown(); });
   onMount(() => () => app.leaveHome());
 </script>
 

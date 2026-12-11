@@ -89,6 +89,8 @@
     void app.router.dialogs.length;
     const key = app.router.restoreKey, view = app.router.restoreView;
     app.router.restoreKey = app.router.restoreView = null;
+    // A new page: what had the focus on the one before is nothing to go back to here.
+    lastKey = '';
     void tick().then(() => {
       const active = document.activeElement as HTMLElement | null;
       const scope = topScope();

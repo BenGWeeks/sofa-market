@@ -157,7 +157,13 @@ export class Follows {
   get follows(): readonly string[] { return this.#record?.list.follows ?? []; }
   get following(): ReadonlySet<string> { return this.#following; }
   /** The followed who sell here, found either way, the most recently followed first: what Shops shows. */
-  get shops(): readonly FollowedShop[] { const r = this.#record; return r ? (r.seen.length ? this.#ordered([...r.shops, ...r.seen], r.list.follows, Infinity) : r.shops) : []; }
+  get shops(): readonly FollowedShop[] {
+    const r = this.#record;
+    if (!r) return [];
+    if (this.#merged?.of !== r) this.#merged = { of: r, shops: r.seen.length ? this.#ordered([...r.shops, ...r.seen], r.list.follows, Infinity) : r.shops };
+    return this.#merged.shops;
+  }
+  #merged: { of: FollowRecord; shops: readonly FollowedShop[] } | null = null;
   /** Of those, the ones found by asking about the whole list: all Home asks about. */
   get discovered(): readonly FollowedShop[] { return this.#record?.shops ?? []; }
   /** When the list was written (Unix seconds), 0 for none. */
@@ -224,6 +230,8 @@ export class Follows {
   /** Read the list again if it is old (or there is none), and find which of them sell. */
   refresh(force = false): Promise<void> {
     if (!this.#wanted(this.#owner)) return Promise.resolve();
+    // Kept while the clock was wrong: it goes now, even if nobody answers the read that follows.
+    if (this.#record && this.#record.list.at > this.#now() / 1000 + AHEAD_S) this.#clear(true);
     if (this.#reading) return this.#reading;
     const now = this.#now(), since = now - this.#triedAt;
     // (A try that seems to come from the future was made while the clock was wrong: it holds nothing back.)

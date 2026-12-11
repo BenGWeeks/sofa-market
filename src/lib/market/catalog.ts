@@ -212,7 +212,7 @@ export class Catalog {
     const add = (ev: NostrEvent) => { this.deletions.add(ev); this.watchers.forEach((look) => look()); };
     const all = Promise.all(filters.map(async (filter) => {
       let sure = true;
-      try { await this.q({ kinds: [KIND.DELETION], ...filter }, { ...options, onEvent: add, onDone: (_all, missing) => { sure = !missing.length; } }); } catch { sure = false; /* show what we have */ }
+      try { await this.q({ kinds: [KIND.DELETION], ...filter }, { ...options, onEvent: add, onDone: (found, missing, complete, everyone) => { sure = !missing.length; options?.onDone?.(found, missing, complete, everyone); } }); } catch { sure = false; /* show what we have */ }
       return sure;
     })).then((r) => r.every(Boolean));
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -404,28 +404,31 @@ export class Catalog {
 
   /**
    * Which of these shops (the first SHOPS_PER_QUESTION, in order) have a listing that would be shown:
-   * for finding the sellers among someone's follows. Lighter than `byShops`: it waits for every relay,
-   * looks nothing else up (no sizes or colours), and keeps none of it, so a big search can't push out
-   * what is on screen, nor tell the rest of the app it saw anything. Deletions by the same shops are
-   * read alongside, as for any list. `complete`: every relay answered in full; if any sent `limit`, a
-   * shop may have been crowded out.
+   * for finding the sellers among someone's follows. Lighter than `byShops`: it looks nothing else up
+   * (no sizes or colours), and keeps none of it, so a big search can't push out what is on screen, nor
+   * tell the rest of the app it saw anything. It waits for every relay (up to the usual limit), so a
+   * slow one's answer counts, and it goes by what this question was sent alone: what was opened on
+   * this TV before (a newer version seen on a shop's page, say) makes no difference. Deletions by the
+   * same shops are read alongside, as for any list. `complete`: every relay answered in full, for the
+   * listings and the deletions; if `limit` came back, a shop may have been crowded out.
    */
   async sellers(pubkeys: readonly string[], limit = 300): Promise<{ found: Product[]; complete: boolean }> {
     const authors = [...new Set(pubkeys)].sort().slice(0, SHOPS_PER_QUESTION);
     if (!authors.length) return { found: [], complete: true };
     await this.loadMuted().catch(() => {});
-    const deletions = this.learnDeletions([{ authors, '#k': [String(KIND.PRODUCT)], limit: 300 }]);
-    let complete = false;
-    const events = await this.q({ kinds: [KIND.PRODUCT], authors, limit }, { onDone: (_all, missing, all) => { complete = all && !missing.length; } });
-    const sure = await deletions.all;
+    let complete = false, deleted = false;
+    // `first` that never says yes: no early answer, and no leaving a slow relay behind.
+    const everyone: QueryOptions = { first: () => false };
+    const deletions = this.learnDeletions([{ authors, '#k': [String(KIND.PRODUCT)], limit: 300 }], { ...everyone, onDone: (_all, _missing, _complete, all) => { deleted = !!all; } });
+    const events = await this.q({ kinds: [KIND.PRODUCT], authors, limit }, { ...everyone, onDone: (_all, _missing, _complete, all) => { complete = !!all; } });
+    const sure = (await deletions.all) && deleted;
     const newest = new Map<string, NostrEvent>(), found: Product[] = [];
     for (const ev of events) {
       const address = addressOf(ev), had = address ? newest.get(address) : undefined;
       if (address && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.created_at, id: had.id }))) newest.set(address, ev);
     }
-    for (const [address, ev] of newest) {
-      // A newer version known here counts instead: it may say the listing is closed.
-      const seen = this.versions.get(address), p = seen && supersedes(seen, { at: ev.created_at, id: ev.id }) ? this.current(address) : parseProduct(ev);
+    for (const ev of newest.values()) {
+      const p = parseProduct(ev);
       if (p && real(p) && this.showable(p)) found.push(p);
     }
     return { found, complete: complete && sure && events.length < limit };

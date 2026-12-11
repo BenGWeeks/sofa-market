@@ -23,8 +23,11 @@ export interface QueryOptions {
   first?: (found: NostrEvent[]) => boolean;
   /** The relays that matter most for this question: these get longer (KEY_WAIT_MS) to answer. */
   key?: string[];
-  /** Called once, when reading has really ended: everything found, and which key relays hadn't finished. */
-  onDone?: (all: NostrEvent[], missing: string[], complete: boolean) => void;
+  /**
+   * Called once, when reading has really ended: everything found, and which key relays hadn't finished.
+   * `everyone`: every relay asked sent all it had (none left behind, down, or cut off).
+   */
+  onDone?: (all: NostrEvent[], missing: string[], complete: boolean, everyone?: boolean) => void;
   /**
    * For strangers' content (reviews, comments): every event a relay sends counts, rejected ones
    * too. A relay that sends more than `perRelay` is cut off (only that relay); once `total` have
@@ -102,7 +105,7 @@ export function tidy(filter: Filter): Filter {
 export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone, budget } = {}) =>
   new Promise((resolve, reject) => {
     // No relay to ask: with a budget (strangers' content) that is not a whole answer either.
-    if (!relays.length) { onDone?.([], [], !budget); resolve([]); return; }
+    if (!relays.length) { onDone?.([], [], !budget, !budget); resolve([]); return; }
     const filter = tidy(asked);
     const found = new Map<string, NostrEvent>();
     const subs = new Set<{ close(): void }>();
@@ -123,7 +126,7 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
       for (const s of subs) s.close();
       // Nothing found proves nothing if most relays, or all the ones that matter, never answered.
       if (!found.size && (answered * 2 < relays.length || (keys && missing.size === keys))) reject(new RelaysDownError());
-      else { onDone?.([...found.values()], [...missing], !cut && answered > 0); resolve([...found.values()]); }
+      else { onDone?.([...found.values()], [...missing], !cut && answered > 0, !cut && answered === relays.length); resolve([...found.values()]); }
     };
     const limit = setTimeout(finish, maxWaitMs);
 

@@ -215,8 +215,10 @@ anything more than signing in already asks (your public key). Signed out, none o
   and 256 KB); a bigger one isn't read at all.
 - **Which of them are shops.** Those with a listing (kind 30402) that the app would show: test
   listings don't count. They are found by asking for the listings of everybody you follow, 150 to a
-  question and one question at a time, once Home has had its first answer (or after four seconds), so
-  Home never waits behind them. Nothing found that way is kept with the listings Home shows. It stops
+  question and one question at a time, once Home has shown its first cards (or after four seconds), so
+  Home never waits behind them. Every relay's answer counts, a slow one's too (up to the usual five
+  seconds), and only what was sent for these questions decides: nothing opened on this TV before does.
+  Nothing found that way is kept with the listings Home shows. It stops
   at once, between one question and the next, if you sign out or switch it off, in this window or
   another. One missed then, whose listing you come across later (opening its shop, say), shows in Shops
   from then on, but Home never asks about it until asking about the whole list finds it too. The two
@@ -254,9 +256,10 @@ on that too.
 date, who is on it, and which of them sell here (those found, and those only come across, apart). It
 shows at once next time and is read again once it is six hours old (at start, or when Home opens), not
 sooner than five minutes after a read nobody answered; also once the TV's clock has been put right
-since it was read, and then one dated more than ten minutes ahead goes. If this TV's storage won't
-keep it (you are signed in for this session only), it is used for the session all the same, and read
-again only as a kept one would be. A relay that only has an older list never replaces a newer one
+since it was read, and then one dated more than ten minutes ahead goes, even if no relay answers. If
+this TV's storage won't keep it (you are signed in for this session only), it is used for the session
+all the same, read again only as a kept one would be, and not written to storage later either; such a
+window still follows a sign-in or sign-out made in another window once storage works again. A relay that only has an older list never replaces a newer one
 kept. **Signing out forgets it**, from storage too, and another account never sees it. Home then
 starts again from what is read for everybody, last time's listings that were still being checked are
 no longer asked about, and the listings it kept for next time are forgotten too, as some were read
@@ -899,6 +902,10 @@ Small, and not fixed yet:
   listings Home reads afterwards. Relays already saw those searches and pages (LOW).
 - The first time your follow list is read (just after signing in), its row comes below the rows already on
   Home, and the other rows lean towards the shops you follow only from the next visit (LOW).
+- Signing out clears what was read for the shops you follow only in the windows that had read the list.
+  Signed out in a window that never did (opened later, say), Home's kept listings, the shops' names
+  and pictures, and the descriptions sent for suggestions stay on this TV until they are replaced in
+  the ordinary way, and an open list or search keeps what it shows until it is read again (MEDIUM).
 - Shops you follow are found 150 at a time, from the newest 300 listings each relay has for them. A few very
   busy sellers among them can leave a quieter one out of Home's row, and out of Shops until you come across
   one of its listings elsewhere. Such an answer counts as incomplete, so shops already known to sell stay
