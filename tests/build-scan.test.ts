@@ -87,6 +87,16 @@ describe('build scan', () => {
     build(CLEAN, meta);
     expect(orderingRefusal(dir)).toBeTruthy();
   });
+  it.each([['inside the title', '<title><meta name="sofa-market-ordering" content="off"></title>'], ['inside a script', '<script>"<meta name=\'sofa-market-ordering\' content=\'off\'>"</script>'], ['inside a textarea', '<textarea><meta name="sofa-market-ordering" content="off"></textarea>']])('refuses a page whose only off marker is text %s (not a real tag), in the server and the scan', (_, meta) => {
+    build(CLEAN, meta);
+    expect(orderingRefusal(dir)).toMatch(/lacks/);
+    expect(scanBuild(dir).problems.join('\n')).toMatch(/lacks/);
+  });
+  it('the scan and the server agree on a second mention of the marker in a comment (both refuse)', () => {
+    build(CLEAN, `${OFF}<!-- sofa-market-ordering -->`);
+    expect(orderingRefusal(dir)).toBeTruthy();
+    expect(scanBuild(dir).problems.join('\n')).toMatch(/mentions sofa-market-ordering 2 times/);
+  });
   it('still passes the plain Vite tag', () => {
     build(CLEAN, '<title>Sofa Market</title><meta name="sofa-market-ordering" content="off">');
     expect(orderingRefusal(dir)).toBeNull();

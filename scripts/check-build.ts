@@ -52,8 +52,10 @@ export function scanBuild(dir: string): ScanResult {
 
   const index = join(dir, 'index.html');
   // Comments taken out first: a commented-out <script> or <meta> loads or says nothing.
-  const html = (existsSync(index) ? readFileSync(index, 'utf8') : '').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-  const marker = markerRefusal(html);
+  const raw = existsSync(index) ? readFileSync(index, 'utf8') : '';
+  // The marker is checked on the page exactly as the server sends it, so the scan and the server agree.
+  const marker = markerRefusal(raw);
+  const html = raw.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
   if (marker) problems.push(marker);
   const entries = [...html.matchAll(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)].map((m) => inBuild(m[1]!, index)).filter((f): f is string => !!f);
   if (!entries.length) problems.push('index.html loads no app (no module script found in the build)');

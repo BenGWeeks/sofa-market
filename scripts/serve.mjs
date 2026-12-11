@@ -106,7 +106,9 @@ export const REFUSED_EXIT = 78;
 export function markerRefusal(html) {
   const says = [];
   // Each <meta …> tag (quoted values may hold ">"), its attributes read as a browser would: name and value, in "…", '…' or bare; the first of a repeated attribute wins.
-  for (const [tag] of html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').matchAll(/<meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+  // Comments, and the text inside elements whose content is never parsed as tags (<title>, <script>, <style>, <textarea>, …), are taken out first: a <meta> written there is text, not a tag.
+  const tags = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(title|textarea|script|style|noscript|template|xmp|iframe|noembed|noframes)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+  for (const [tag] of tags.matchAll(/<meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
     if (tag.includes('&')) return 'a <meta> tag holds a character reference (&), which could disguise the sofa-market-ordering marker';
     const attrs = new Map();
     for (const m of tag.slice(5).matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
@@ -121,7 +123,6 @@ export function markerRefusal(html) {
   if (says.length === 1 && seen > 1) return `index.html mentions sofa-market-ordering ${seen} times (exactly one <meta> tag, saying "off", is allowed)`;
   if (says.length === 1 && says[0] === 'off') return null;
   if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
-  if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
   return `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
 }
 
