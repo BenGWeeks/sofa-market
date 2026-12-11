@@ -23,6 +23,7 @@ import { open, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'parse5';
 import { controlSocketPath, dictate, dictationAvailable } from './dictate.mjs';
 import { MAX_ITEMS, readItems, Vectors } from './vectors.mjs';
 
@@ -100,30 +101,28 @@ export const REFUSED_EXIT = 78;
 
 /**
  * Why this index.html (its text) must not be served, or null if it says, exactly once, that
- * ordering is off. A missing, "on", repeated or commented-out marker all refuse. scripts/check-build.ts
+ * ordering is off. A missing, "on", repeated, commented-out or text-only marker all refuse. scripts/check-build.ts
  * uses this too, so the scan and the server can't disagree.
  */
 export function markerRefusal(html) {
+  // Read as a browser reads it (parse5, the HTML standard's parser): comments, <title>, <script>, attribute values and
+  // character references all land where a browser puts them, so text that only looks like a tag is never counted.
   const says = [];
-  // Each <meta …> tag (quoted values may hold ">"), its attributes read as a browser would: name and value, in "…", '…' or bare; the first of a repeated attribute wins.
-  // Comments, and the text inside elements whose content is never parsed as tags (<title>, <script>, <style>, <textarea>, …), are taken out first: a <meta> written there is text, not a tag.
-  const tags = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(title|textarea|script|style|noscript|template|xmp|iframe|noembed|noframes)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
-  for (const [tag] of tags.matchAll(/<meta(?=[\s/>])(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
-    if (tag.includes('&')) return 'a <meta> tag holds a character reference (&), which could disguise the sofa-market-ordering marker';
-    const attrs = new Map();
-    for (const m of tag.slice(5).matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-      const key = m[1].toLowerCase();
-      if (!attrs.has(key)) attrs.set(key, m[2] ?? m[3] ?? m[4] ?? '');
+  const walk = (node) => {
+    if (node.nodeName === 'meta' && node.attrs.find((a) => a.name === 'name')?.value.trim().toLowerCase() === 'sofa-market-ordering') {
+      says.push(node.attrs.find((a) => a.name === 'content')?.value.trim().toLowerCase() ?? '');
     }
-    if (attrs.get('name')?.toLowerCase() === 'sofa-market-ordering') says.push(attrs.get('content'));
-  }
+    if (node.content) walk(node.content); // <template>
+    for (const child of node.childNodes ?? []) walk(child);
+  };
+  walk(parse(html));
   if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
-  // Fail closed: the marker's name must appear exactly once in the whole text (a <title>, a script, anything else counts).
-  const seen = html.match(/sofa-market-ordering/gi)?.length ?? 0;
-  if (says.length === 1 && seen > 1) return `index.html mentions sofa-market-ordering ${seen} times (exactly one <meta> tag, saying "off", is allowed)`;
-  if (says.length === 1 && says[0] === 'off') return null;
   if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
-  return `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
+  if (says[0] !== 'off') return `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
+  // Fail closed as well: the marker's name, written plainly, must appear exactly once in the whole text (the one real tag).
+  const seen = html.match(/sofa-market-ordering/gi)?.length ?? 0;
+  if (seen !== 1) return `index.html mentions sofa-market-ordering ${seen} times (exactly one <meta> tag, saying "off", is allowed)`;
+  return null;
 }
 
 /** Why `root` must not be served, or null if its index.html, as it is now, says ordering is off. */

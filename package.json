@@ -23,6 +23,7 @@
     "@noble/curves": "2.0.1",
     "@scure/base": "^2.5.1",
     "nostr-tools": "^2.26.1",
+    "parse5": "^8.1.1",
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {

@@ -83,7 +83,7 @@ describe('build scan', () => {
     expect(scanBuild(dir).problems.join('\n')).toContain('sourcemaps are on');
   });
 
-  it.each([['marker text in the title', `${OFF}<title>sofa-market-ordering</title>`], ['a character reference in the name', '<meta name="sofa&#45;market-ordering" content="on">'], ['a character reference beside the real tag', `${OFF}<meta name="x" content="a&amp;b">`]])('fails closed on %s', (_, meta) => {
+  it.each([['marker text in the title', `${OFF}<title>sofa-market-ordering</title>`], ['a character reference in the name', '<meta name="sofa&#45;market-ordering" content="on">'], ['marker text in another tag\'s attribute, with no real tag', '<link rel="x" title=\'<meta name="sofa-market-ordering" content="off">\'>']])('fails closed on %s', (_, meta) => {
     build(CLEAN, meta);
     expect(orderingRefusal(dir)).toBeTruthy();
   });
@@ -96,6 +96,10 @@ describe('build scan', () => {
     build(CLEAN, `${OFF}<!-- sofa-market-ordering -->`);
     expect(orderingRefusal(dir)).toBeTruthy();
     expect(scanBuild(dir).problems.join('\n')).toMatch(/mentions sofa-market-ordering 2 times/);
+  });
+  it('reads attributes as a browser does: "<style>" inside an attribute, or an & in another tag, is harmless', () => {
+    build(CLEAN, `<link rel="x" title="Using <style>">${OFF}<meta property="og:url" content="https://x.example/?a=1&amp;b=2">`);
+    expect(orderingRefusal(dir)).toBeNull();
   });
   it('still passes the plain Vite tag', () => {
     build(CLEAN, '<title>Sofa Market</title><meta name="sofa-market-ordering" content="off">');
