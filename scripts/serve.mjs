@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. Node 18+, and no dependencies
- * (suggestions need two, loaded in a process of their own, and only if they are there).
+ * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. Node 20.19+, and one dependency, parse5, to read
+ * the ordering marker (suggestions need two more, loaded in a process of their own, and only if they are there).
  *
  * Loopback only, nothing outside dist/ (links inside it aren't followed). index.html is sent with "no-cache" so a rebuild shows up
  * on the next load; Vite's hashed files under /assets/ are cached for good.
@@ -14,13 +14,17 @@
  *   POST /api/vectors        {items: [{id, text}]} -> {ok, vectors: [base64]}; refused (409) if its
  *                            X-Sofa-Market-Epoch is older than the one the last forget came with
  *
- *   node scripts/serve.mjs [--port 8742] [--dir dist]
+ *   node scripts/serve.mjs [--port 8742] [--dir dist] [--allow-ordering-build]
+ *
+ * It refuses to serve a build whose index.html doesn't say <meta name="sofa-market-ordering" content="off">
+ * (vite.config.ts writes it): that build can order. Only a developer passes --allow-ordering-build.
  */
-import { createReadStream } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { open, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'parse5';
 import { controlSocketPath, dictate, dictationAvailable } from './dictate.mjs';
 import { MAX_ITEMS, readItems, Vectors } from './vectors.mjs';
 
@@ -93,6 +97,44 @@ export function refusal(req, port, acts) {
   return null;
 }
 
+/** Exit status when the server refuses to start (EX_CONFIG): deploy/sofa-market.service lists it in RestartPreventExitStatus, so systemd doesn't retry in a loop. */
+export const REFUSED_EXIT = 78;
+
+/**
+ * Why this index.html (its text) must not be served, or null if it says, exactly once, that
+ * ordering is off. A missing, "on", repeated, commented-out or text-only marker all refuse. scripts/check-build.ts
+ * uses this too, so the scan and the server can't disagree.
+ */
+export function markerRefusal(html) {
+  // Read as a browser reads it (parse5, the HTML standard's parser): comments, <title>, <script>, attribute values and
+  // character references all land where a browser puts them, so text that only looks like a tag is never counted.
+  const says = [];
+  // Every tag named sofa-market-ordering anywhere (even inside <template>) counts toward "more than one", but only one
+  // sitting directly in the document's <head>, saying exactly "off", can authorise serving.
+  let inHead = 0;
+  const walk = (node, parent) => {
+    if (node.nodeName === 'meta' && node.attrs.find((a) => a.name === 'name')?.value.trim().toLowerCase() === 'sofa-market-ordering') {
+      says.push(node.attrs.find((a) => a.name === 'content')?.value ?? '');
+      if (parent?.nodeName === 'head' && parent.parentNode?.nodeName === 'html') inHead++;
+    }
+    if (node.content) walk(node.content, node); // <template>: counted, never in <head> itself
+    for (const child of node.childNodes ?? []) walk(child, node);
+  };
+  walk(parse(html), null);
+  if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
+  if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
+  if (says[0] !== 'off' || inHead !== 1) return says[0] === 'off' ? 'index.html\'s sofa-market-ordering tag isn\'t in its <head>, where this repo\'s vite.config.ts puts it' : `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
+  // Fail closed as well: the marker's name, written plainly, must appear exactly once in the whole text (the one real tag).
+  const seen = html.match(/sofa-market-ordering/gi)?.length ?? 0;
+  if (seen !== 1) return `index.html mentions sofa-market-ordering ${seen} times (exactly one <meta> tag, saying "off", is allowed)`;
+  return null;
+}
+
+/** Why `root` must not be served, or null if its index.html, as it is now, says ordering is off. */
+export function orderingRefusal(root) {
+  try { return markerRefusal(readFileSync(join(root, 'index.html'), 'utf8')); } catch { return `${join(root, 'index.html')} can't be read`; }
+}
+
 /** The file at `name` under `root`, unless it is reached through a symlink, which could lead anywhere. */
 async function file(root, path) {
   try {
@@ -104,7 +146,8 @@ async function file(root, path) {
   }
 }
 
-export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs, vectors = new Vectors() }) {
+/** `allowOrdering`: serve builds that may order too (a developer testing it; --allow-ordering-build). */
+export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs, vectors = new Vectors(), allowOrdering = false }) {
   const json = (res, status, body) => {
     if (res.headersSent || res.destroyed) return;
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
@@ -160,16 +203,45 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     const pathname = name.endsWith('/') ? `${name}index.html` : name;
     const path = resolve(join(root, pathname));
     if (!path.startsWith(root + sep)) return res.writeHead(403).end();
-    const s = await file(root, path);
-    if (!s) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
-    res.writeHead(200, {
-      'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Length': s.size,
-      'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'Last-Modified': s.mtime.toUTCString(),
-    });
-    if (req.method === 'HEAD') return res.end();
-    createReadStream(path).on('error', () => res.destroy()).pipe(res);
+    if (!await file(root, path)) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+    const isHtml = extname(path).toLowerCase() === '.html';
+    // Opened once: the size, the date and the bytes (checked, for a page) all come from this one file, even if a rebuild replaces it.
+    let fh;
+    try { fh = await open(path, 'r'); } catch (e) {
+      if (e?.code === 'ENOENT') return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+      throw e;
+    }
+    try {
+      const s = await fh.stat();
+      if (!s.isFile()) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+      const headers = {
+        'Content-Type': TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream',
+        'Content-Length': s.size,
+        'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Last-Modified': s.mtime.toUTCString(),
+      };
+      if (isHtml) {
+        // Every page needs the page itself AND the root index.html to say "off" (checked on every request: a rebuild under a running server can change what it holds).
+        const bytes = await fh.readFile();
+        const why = allowOrdering ? null : markerRefusal(bytes.toString('utf8')) ?? (path === join(root, 'index.html') ? null : orderingRefusal(root));
+        if (why) {
+          console.error(`Sofa Market: refusing to serve ${pathname}: ${why}`);
+          return res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`Sofa Market is not serving this build: ${why}.\nRebuild without SOFA_MARKET_ORDERING.`);
+        }
+        res.writeHead(200, { ...headers, 'Content-Length': bytes.length });
+        return res.end(req.method === 'HEAD' ? undefined : bytes);
+      }
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') return res.end();
+      await new Promise((done) => {
+        const out = fh.createReadStream({ autoClose: false, start: 0 });
+        out.on('error', () => { res.destroy(); done(); }).on('end', done);
+        res.on('close', () => { out.destroy(); done(); });
+        out.pipe(res);
+      });
+    } finally {
+      await fh.close().catch(() => {});
+    }
   }
 
   const server = createServer((req, res) => {
@@ -201,7 +273,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   };
   const port = Number(arg('port', process.env.PORT || 8742));
   const root = resolve(arg('dir', fileURLToPath(new URL('../dist', import.meta.url))));
-  const server = createMarketServer({ root, port });
+  const allowed = process.argv.includes('--allow-ordering-build');
+  const why = orderingRefusal(root);
+  if (why && !allowed) {
+    console.error(`Sofa Market: refusing to serve ${root}: ${why}.\nRebuild without SOFA_MARKET_ORDERING (npm run build); a developer testing ordering can pass --allow-ordering-build.`);
+    process.exit(REFUSED_EXIT);
+  }
+  if (why) console.warn(`Sofa Market: WARNING serving a build that may order (--allow-ordering-build): ${why}`);
+  const server = createMarketServer({ root, port, allowOrdering: allowed });
   server.listen(port, HOST, () => console.log(`Sofa Market: serving ${root} on http://${HOST}:${port}/`));
   const stop = () => { server.close(() => process.exit(0)); server.closeAllConnections(); };
   process.on('SIGTERM', stop);
