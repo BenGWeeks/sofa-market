@@ -32,10 +32,16 @@ async function start(relays: Record<string, FakeRelay>, at = '/') {
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
   const { default: App } = await import('../src/App.svelte');
-  app.start();
-  const running = mount(App, { target: document.getElementById('app')! });
+  // What this app listens to on the window goes with it: an app from an earlier test never hears another's storage.
+  const add = window.addEventListener, added: [string, EventListenerOrEventListenerObject][] = [];
+  window.addEventListener = function (this: Window, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) { added.push([type, listener]); add.call(this, type, listener, options); } as typeof add;
+  let running: ReturnType<typeof mount>;
+  try {
+    app.start();
+    running = mount(App, { target: document.getElementById('app')! });
+  } finally { window.addEventListener = add; }
   void app.remember();
-  stop = () => void unmount(running);
+  stop = () => { void unmount(running); for (const [type, listener] of added) window.removeEventListener(type, listener); };
   (flush = () => flushSync())();
 }
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
@@ -508,7 +514,7 @@ describe('after the second review', () => {
     expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
   });
 
-  it('signing out forgets the names and pictures of the shops followed, but not a saved one’s', async () => {
+  it('signing out forgets the names and pictures of the shops followed; a saved one keeps its own, with its heart', async () => {
     signedIn();
     const face = (n: number) => signed(shops[n]!, 0, [], JSON.stringify({ name: `Shop number ${n}` }), NOW);
     await start({ [PLEB]: relay([...relay().events, face(2), face(3), face(4)]) });
@@ -517,9 +523,10 @@ describe('after the second review', () => {
     const kept = () => Object.keys(JSON.parse(localStorage.getItem('sofa-market:shop-faces') ?? '{}') as object);
     expect(kept()).toEqual(expect.arrayContaining([pk(2), pk(3), pk(4)]));
     expect(await app.signOut()).toBe(true);
-    expect(kept()).not.toContain(pk(2));
-    expect(kept()).not.toContain(pk(3));
-    expect(kept()).toContain(pk(4));
+    // Every name and picture goes (any may have been read for the shops followed), and is looked up again as shops show.
+    expect(kept()).toEqual([]);
+    await pass(9000);
+    expect(shopsPage()[0]!.shops[0]).toEqual({ pubkey: pk(4), heart: true });
   });
 });
 
@@ -571,3 +578,177 @@ describe('after the third review: what isn’t about who is signed in', () => {
   });
 });
 
+
+describe('signing out forgets everything read for the shops followed, in every window (option B)', () => {
+  const others = () => { localStorage.removeItem('sofa-market:identity'); localStorage.removeItem('sofa-market:follows'); };
+  const heard = async (key: string) => { window.dispatchEvent(new StorageEvent('storage', { key })); await pass(100); };
+  const titles = () => [...document.querySelectorAll('.content .card .title')].map((t) => t.textContent!);
+  const fresh = (shop: number, n: number, name: string) => own(shop, n, name).map((e, i) => signed(shops[shop]!, 30402, e.tags, '', NOW + 10 - i));
+  /** Answers only questions about given shops: its listings come only by asking about the shops followed. */
+  const followOnly = (events: ReturnType<typeof item>[]): FakeRelay => ({ events, after: ((f: Filter) => { asked.push(f); return f.authors ? 10 : 'silent'; }) as never });
+  /** Shop 6 sells nothing anybody else is shown: its listings, and their addresses. I follow it, and 7. */
+  const sixes = fresh(6, 6, 'Six'), sixDs = sixes.map((e) => e.tags.find((t) => t[0] === 'd')![1]!);
+  const mine = (keys = [pk(6), pk(7)], at = NOW - 50) => signed(ME_SK, 3, keys.map((k) => ['p', k]), '', at);
+  const oldAsks = () => asked.filter((f) => f.authors?.includes(pk(6)) || f['#d']?.some((d) => sixDs.includes(d)));
+  const sixShown = () => rows().flatMap((r) => r.cards).some((t) => t.startsWith('Six'));
+  const faces = () => Object.keys(JSON.parse(localStorage.getItem('sofa-market:shop-faces') ?? '{}') as object);
+  const face = (n: number) => signed(shops[n]!, 0, [], JSON.stringify({ name: `Shop number ${n}` }), NOW);
+
+  it('a window that never read the list signs out: a new Home, signed out, shows and asks for nothing of theirs', async () => {
+    signedIn();
+    await start({ [PLEB]: relay([...set('home', 3), mine(), face(6)]), [DITTO]: followOnly(sixes) });
+    await pass(12_000);
+    app.router.tabTo({ name: 'shops' }); await pass(9000);
+    expect(localStorage.getItem('sofa-market:last-visit')).toContain('Six ');
+    expect(faces()).toContain(pk(6));
+    expect(localStorage.getItem('sofa-market:follow-owner')).toBe(ME);
+    // Another window, opened before the list was kept, that never reads it (its relays don't answer for it).
+    localStorage.removeItem('sofa-market:follows');
+    await start({ [PLEB]: { events: set('home', 3), after: ((f: Filter) => (f.kinds?.includes(3) ? 'silent' : 10)) as never } });
+    await pass(3000);
+    expect(app.follows.follows).toEqual([]);
+    expect(await app.signOut()).toBe(true);
+    expect(localStorage.getItem('sofa-market:last-visit') ?? '').not.toContain('Six ');
+    expect(faces()).toEqual([]);
+    expect(localStorage.getItem('sofa-market:follow-owner')).toBeNull();
+    // Next time, signed out.
+    asked = [];
+    await start({ [PLEB]: relay(set('home', 3)), [DITTO]: followOnly(sixes) });
+    await pass(12_000);
+    expect(sixShown()).toBe(false);
+    expect(oldAsks()).toEqual([]);
+  });
+
+  it('a window that crashed before it could forget: the next start, signed out, forgets', async () => {
+    signedIn();
+    await start({ [PLEB]: relay([...set('home', 3), mine()]), [DITTO]: followOnly(sixes) });
+    await pass(12_000);
+    expect(localStorage.getItem('sofa-market:last-visit')).toContain('Six ');
+    // Gone without a word, and signed out since (storage cleared of who it was, by hand say).
+    stop?.(); stop = undefined;
+    localStorage.removeItem('sofa-market:identity');
+    asked = [];
+    await start({ [PLEB]: relay(set('home', 3)), [DITTO]: followOnly(sixes) });
+    await pass(12_000);
+    expect(sixShown()).toBe(false);
+    expect(oldAsks()).toEqual([]);
+    expect(localStorage.getItem('sofa-market:follow-owner')).toBeNull();
+  });
+
+  it('a shop taken off the list keeps no name on this TV after a restart and a sign-out', async () => {
+    signedIn();
+    const r = relay([...set('home', 3), mine(), face(6), face(7)]), relays = () => ({ [PLEB]: r, [DITTO]: followOnly([...sixes, ...fresh(7, 3, 'Seven')]) });
+    await start(relays());
+    await pass(12_000);
+    app.router.tabTo({ name: 'shops' }); await pass(9000);
+    expect(faces()).toEqual(expect.arrayContaining([pk(6), pk(7)]));
+    // 6 is unfollowed; the TV is restarted (6's name is still kept), and then they sign out.
+    r.events.push(mine([pk(7)], NOW - 20));
+    const read = app.follows.refresh(true); await pass(9000); await read;
+    await start(relays());
+    await pass(12_000);
+    expect(await app.signOut()).toBe(true);
+    app.router.tabTo({ name: 'shops' });
+    await pass(60 * 60_000);
+    expect(faces()).not.toContain(pk(6));
+    expect(faces()).not.toContain(pk(7));
+  });
+
+  it('what the suggestions server worked out goes too', async () => {
+    const posts: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => { posts.push(String(url)); throw new Error('offline'); });
+    signedIn();
+    await start({ [PLEB]: relay() });
+    await pass(9000);
+    expect(posts).not.toContain('/api/vectors/forget');
+    expect(await app.signOut()).toBe(true);
+    expect(posts).toContain('/api/vectors/forget');
+  });
+
+  it('“See all” of Just listed is read again when another window signs out: none of theirs stays', async () => {
+    signedIn();
+    await start({ [PLEB]: relay([...set('home', 3), mine()]), [DITTO]: followOnly(sixes) });
+    await pass(12_000);
+    app.router.push({ name: 'list', id: 'just' }); await pass(5000);
+    expect(titles().some((t) => t.startsWith('Six'))).toBe(true); // the fixture does what it says
+    others(); await heard('sofa-market:identity');
+    expect(app.userPubkey).toBe('');
+    await pass(12_000);
+    expect(app.router.current.screen).toEqual({ name: 'list', id: 'just' });
+    expect(titles().length).toBeGreaterThan(0);
+    expect(titles().some((t) => t.startsWith('Six'))).toBe(false);
+  });
+
+  it('“See all” of the followed row: after a change of account, none of the first one’s shops', async () => {
+    signedIn();
+    const B_SK = generateSecretKey(), B = getPublicKey(B_SK);
+    const r = relay([...relay().events, ...own(5, 6, 'Five'), signed(B_SK, 3, [['p', pk(5)]], '', NOW - 50)]);
+    await start({ [PLEB]: r });
+    await pass(9000);
+    app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
+    expect(titles().some((t) => t.startsWith('Two'))).toBe(true);
+    // Another window signs in as somebody else.
+    localStorage.setItem('sofa-market:identity', B); localStorage.removeItem('sofa-market:follows');
+    await heard('sofa-market:identity');
+    expect(app.userPubkey).toBe(B);
+    expect(app.router.stack.map((e) => e.screen.name)).toEqual(['home']);
+    await pass(9000);
+    expect(app.follows.shops.map((s) => s.pubkey)).toEqual([pk(5)]);
+    app.router.push({ name: 'list', id: 'followed' }); await pass(5000);
+    expect(titles().some((t) => t.startsWith('Five'))).toBe(true);
+    expect(titles().some((t) => /^(Two|Three)/.test(t))).toBe(false);
+  });
+
+  it('“See all” of the followed row, open, when a newer list follows other shops: none of those no longer followed', async () => {
+    signedIn();
+    const r = relay([...relay().events, ...own(5, 6, 'Five')]);
+    await start({ [PLEB]: r });
+    await pass(9000);
+    app.router.push({ name: 'list', id: 'followed' }); await pass(3000);
+    expect(titles().some((t) => t.startsWith('Two'))).toBe(true);
+    r.events.push(myList([pk(5), pk(3)], NOW - 20));
+    const read = app.follows.refresh(true); await pass(9000); await read; await pass(3000);
+    expect(app.router.current.screen).toEqual({ name: 'list', id: 'followed' });
+    expect(titles().some((t) => t.startsWith('Five'))).toBe(true);
+    expect(titles().some((t) => t.startsWith('Two'))).toBe(false);
+  });
+
+  it('Search: signing out once every answer is in puts the results back in their own order', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    const plain = Array.from({ length: 6 }, (_, i) => item(`home plain ${i}`, 5 + i, NOW - i, [['t', 'home']]));
+    const theirs = Array.from({ length: 4 }, (_, i) => item(`home Two ${i}`, 2, NOW - 100 - i, [['t', 'home']]));
+    const relays = () => ({ [PLEB]: relay([...plain, ...theirs, myList()]) });
+    // As anybody signed out sees them.
+    localStorage.removeItem('sofa-market:identity');
+    await start(relays(), '/?q=home');
+    await pass(12_000);
+    const theirOwn = titles();
+    expect(theirOwn.slice(0, 6).every((t) => t.startsWith('home plain'))).toBe(true);
+    localStorage.setItem('sofa-market:identity', ME);
+    await start(relays());
+    await pass(12_000);
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
+    await start(relays(), '/?q=home');
+    await pass(12_000);
+    expect(titles().slice(0, 4).every((t) => t.startsWith('home Two'))).toBe(true);
+    others(); await heard('sofa-market:identity');
+    await pass(12_000);
+    expect(titles()).toEqual(theirOwn);
+  });
+
+  it('every window forgets when one does: the epoch is all it needs to hear', async () => {
+    signedIn();
+    await start({ [PLEB]: relay([...set('home', 3), mine()]), [DITTO]: followOnly(sixes) });
+    await pass(12_000);
+    expect(sixShown()).toBe(true);
+    // Another window has signed out and forgotten: the epoch is heard of first.
+    others(); localStorage.removeItem('sofa-market:follow-owner'); localStorage.setItem('sofa-market:follows-epoch', 'elsewhere');
+    await heard('sofa-market:follows-epoch');
+    expect(app.userPubkey).toBe('');
+    asked = [];
+    await pass(30 * 60_000);
+    expect(sixShown()).toBe(false);
+    expect(oldAsks()).toEqual([]);
+    expect(localStorage.getItem('sofa-market:follows-epoch')).not.toBe('elsewhere'); // and this window forgot too
+  });
+});

@@ -13,9 +13,10 @@ import { suggest, type Candidate, type Signal } from '../src/lib/suggest/rank';
 import { FOLLOWED, Suggester } from '../src/lib/suggest/suggestions';
 import { Looks, type HistoryStore } from '../src/lib/suggest/history';
 import { fakeQuery, sampleProduct, signed } from './helpers/fakes';
-import { Catalog, SHOPS_PER_QUESTION } from '../src/lib/market/catalog';
+import { Catalog, listed, SHOPS_PER_QUESTION } from '../src/lib/market/catalog';
+import { Place } from '../src/lib/market/place.svelte';
 import { Faces } from '../src/lib/market/faces';
-import { MAX_EVENT_CHARS, sizeOf } from '../src/lib/nostr/query';
+import { MAX_EVENT_CHARS, sizeOf, type Query } from '../src/lib/nostr/query';
 
 const SK = generateSecretKey(), ME = getPublicKey(SK);
 const NOW_S = 1_765_000_000, NOW = NOW_S * 1000;
@@ -498,25 +499,51 @@ describe('after the second review', () => {
     expect(sizeOf({ kind: 3, content: '', tags: Array.from({ length: 20_001 }, () => ['p']) })).toBe(Infinity);
   });
 
-  it('a shop’s name that is forgotten isn’t brought back by an answer to an older question', async () => {
+  it('names and pictures cleared aren’t brought back, or asked for again, by an older question', async () => {
     let answer!: () => void;
-    const saved: unknown[] = [];
+    const saved: unknown[] = [], asked: string[][] = [];
     const faces = new Faces({
-      ask: async (pubkeys, found) => { await new Promise<void>((r) => { answer = r; }); for (const p of pubkeys) found({ pubkey: p, name: `Name ${p.slice(0, 4)}`, picture: '' } as never, 1); },
-      store: { load: () => ({ [key(1)]: { name: 'One', picture: '', at: 1, seen: 1 }, [key(2)]: { name: 'Two', picture: '', at: 1, seen: 1 } }), save: (f) => saved.push(f) },
+      ask: async (pubkeys, found) => {
+        asked.push([...pubkeys]);
+        await new Promise<void>((r) => { answer = r; });
+        // Only one is found: the other would be tried again later, if it still counted.
+        found({ pubkey: pubkeys[0], name: 'Found', picture: '' } as never, 1);
+      },
+      store: { load: () => ({ [key(1)]: { name: 'One', picture: '', at: 1, seen: 1 } }), save: (f) => saved.push(f) },
     });
     vi.useFakeTimers();
     try {
       faces.want([key(3), key(4)]);
       await vi.advanceTimersByTimeAsync(50);
-      faces.forget([key(1), key(3)]);
+      expect(asked).toHaveLength(1);
+      faces.clear();
       expect(faces.get(key(1)).status).toBe('loading');
-      expect(Object.keys(saved.at(-1) as object)).toEqual([key(2)]);
+      expect(saved.at(-1)).toEqual({});
       answer();
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(saved.at(-1)).toEqual({});
+      expect(asked).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a lookup from before the follows epoch changed, in another window, doesn’t count either', async () => {
+    let answer!: () => void, epoch = 1;
+    const saved: unknown[] = [], asked: string[][] = [];
+    const faces = new Faces({
+      ask: async (pubkeys, found) => { asked.push([...pubkeys]); await new Promise<void>((r) => { answer = r; }); found({ pubkey: pubkeys[0], name: 'Found', picture: '' } as never, 1); },
+      store: { load: () => ({}), save: (f) => saved.push(f) },
+      epoch: () => epoch,
+    });
+    vi.useFakeTimers();
+    try {
+      faces.want([key(3), key(4)]);
+      await vi.advanceTimersByTimeAsync(50);
+      epoch = 2;
+      answer();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(faces.get(key(3)).status).toBe('loading');
-      expect(faces.get(key(4)).status).toBe('known');
-      expect(Object.keys(saved.at(-1) as object).sort()).toEqual([key(2), key(4)]);
+      expect(saved.some((f) => Object.keys(f as object).length)).toBe(false);
+      expect(asked).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
 });
@@ -561,3 +588,72 @@ describe('after the third review', () => {
   });
 });
 
+
+describe('forgotten on sign-out: nothing under way asks any more (option B)', () => {
+  const sk = generateSecretKey(), shop = getPublicKey(sk);
+  const CURATOR_SK = generateSecretKey(), CURATOR = getPublicKey(CURATOR_SK);
+
+  it('signed out while the curator’s mute list is read: no deletion or listing question about the shops followed', async () => {
+    for (const how of ['epoch', 'alive'] as const) {
+      let epoch = 1, alive = true, release!: () => void;
+      const log: Filter[] = [];
+      const query: Query = async (_relays, f, options) => {
+        log.push(f);
+        if (f.kinds?.includes(10000)) await new Promise<void>((r) => { release = r; });
+        options?.onDone?.([], [], true, true);
+        return [];
+      };
+      const c = new Catalog({ relays: ['wss://r.invalid'], query, curatorPubkey: CURATOR, epoch: () => epoch });
+      const asking = c.sellers([key(1), key(2)], 300, () => alive);
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      if (how === 'epoch') epoch = 2; else alive = false;
+      release();
+      expect(await asking).toEqual({ found: [], complete: false });
+      expect(log.filter((f) => f.kinds?.includes(5) || f.kinds?.includes(30402))).toEqual([]);
+    }
+  });
+
+  it('a variation’s main listing isn’t looked up once what was read is forgotten', async () => {
+    let epoch = 1;
+    const log: Filter[] = [];
+    const child = signed(sk, 30402, [['d', 'small'], ['title', 'Pot, small'], ['price', '1000', 'SATS'], ['type', 'variation'], ['a', `30402:${shop}:pot`]], '', NOW_S - 10);
+    const answer = fakeQuery([child], log);
+    // Signed out as the answer comes in.
+    const query: Query = async (relays, f, options) => { const got = await answer(relays, f, options); if (f.kinds?.includes(30402) && f.authors) epoch = 2; return got; };
+    const c = new Catalog({ relays: ['wss://r.invalid'], query, epoch: () => epoch });
+    const list = await c.byShops([shop]);
+    await list.later?.catch(() => {});
+    expect(log.some((f) => f['#d']?.includes('pot'))).toBe(false);
+    expect([...list]).toEqual([]);
+  });
+
+  it('the shipping survey that ends after a sign-out asks for no shop’s delivery options', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const how of ['forget', 'epoch'] as const) {
+        let epoch = 1, survey!: (all: never[]) => void;
+        const shippingOptions = vi.fn(async () => []);
+        const place = new Place({ allShipping: () => new Promise((r) => { survey = r; }), shippingOptions, byShops: async () => listed([]) } as never, { load: () => null, save: () => {} }, 'GB', () => epoch);
+        place.all([product(1, { shipping: [{ coord: `30406:${key(1)}:post`, extraCost: 0 }] })]);
+        if (how === 'forget') place.forget(); else epoch = 2;
+        survey([]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(shippingOptions).not.toHaveBeenCalled();
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a delivery lookup answered after a sign-out asks for no more', async () => {
+    vi.useFakeTimers();
+    try {
+      let epoch = 1;
+      const coords = Array.from({ length: 100 }, (_, i) => ({ coord: `30406:${key(1)}:p${i}`, extraCost: 0 }));
+      const shippingOptions = vi.fn(async () => { epoch = 2; return []; });
+      const place = new Place({ allShipping: async () => [], shippingOptions, byShops: async () => listed([]) } as never, { load: () => null, save: () => {} }, 'GB', () => epoch);
+      place.want([product(1, { shipping: coords })]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      // The first batch of 80 was asked for; the 20 after it never are.
+      expect(shippingOptions).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+});

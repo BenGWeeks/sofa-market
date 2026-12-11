@@ -11,6 +11,8 @@ import type { Place } from './place.svelte';
 
 /** Come back later than this and the page starts afresh. */
 export const KEEP_MS = 30 * 60_000;
+/** Bumped by `forgetLists`: a list read before then is read again when its page shows. */
+let generation = 0;
 
 export class LiveList {
   products = $state.raw<Product[]>([]);
@@ -31,6 +33,8 @@ export class LiveList {
   #run = 0;
   #at = 0;
   #about = '';
+  #generation = generation;
+  #ask: (() => Promise<Listings>) | null = null;
   /**
    * Those that go first, whenever they come (Search: the shops you follow). A late one joins the end of
    * that group, so the cards after it move along one; the card that has the focus keeps it.
@@ -55,7 +59,7 @@ export class LiveList {
 
   /** For a screen as it opens: the list it had, if it had one about the same thing, or a new read. */
   async open(ask: () => Promise<Listings>, still: (shown: Product[]) => Product[], about = '', now = Date.now()): Promise<void> {
-    if (!this.#run || this.down || this.#about !== about || now - this.#at > KEEP_MS) return this.read(ask, about, now);
+    if (!this.#run || this.down || this.#about !== about || now - this.#at > KEEP_MS || this.#generation !== generation) return this.read(ask, about, now);
     this.first = still(this.products.slice(0, this.first)).length;
     this.products = still(this.products);
   }
@@ -63,6 +67,8 @@ export class LiveList {
   /** Start over with this read. A newer one makes an older one stop counting. */
   async read(ask: () => Promise<Listings>, about = this.#about, now = Date.now()): Promise<void> {
     const mine = ++this.#run;
+    this.#ask = ask;
+    this.#generation = generation;
     this.#about = about;
     this.#at = now;
     this.placed = new Map();
@@ -74,6 +80,8 @@ export class LiveList {
       this.partial = list.partial;
       this.products = [];
       this.first = 0;
+      // What was fitted meanwhile was the last read's: this one is laid out afresh.
+      this.#fitted = '';
       for (;;) {
         if (this.products.length) this.products = this.#first(extend(this.products, list));
         else { this.products = this.#first([...list]); this.first = list.length; }
@@ -88,9 +96,26 @@ export class LiveList {
       if (mine === this.#run) { this.loading = false; this.ended = true; }
     }
   }
+
+  /** Read again, the same way, now. */
+  again(): void { if (this.#ask) void this.read(this.#ask); }
 }
 
 const kept = new WeakMap<object, LiveList>();
+
+/**
+ * What every list held may have been read for the shops someone followed, who has signed out: the
+ * one on screen (`current`, a page) is read again now, and the rest when they show again.
+ */
+export function forgetLists(current?: object): void {
+  generation++;
+  const live = current && kept.get(current);
+  live?.again();
+}
+
+/** Read this page's list again now, if it has one. */
+export function readAgain(page: object): void { kept.get(page)?.again(); }
+
 /** The list of this page in the history. Goes when the page does. */
 export function listOf(page: object): LiveList {
   let live = kept.get(page);

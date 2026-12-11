@@ -260,14 +260,33 @@ since it was read, and then one dated more than ten minutes ahead goes, even if 
 this TV's storage won't keep it (you are signed in for this session only), it is used for the session
 all the same, read again only as a kept one would be, and not written to storage later either; such a
 window still follows a sign-in or sign-out made in another window once storage works again. A relay that only has an older list never replaces a newer one
-kept. **Signing out forgets it**, from storage too, and another account never sees it. Home then
-starts again from what is read for everybody, last time's listings that were still being checked are
-no longer asked about, and the listings it kept for next time are forgotten too, as some were read
-only for the shops you follow. The names and pictures of the shops you followed are forgotten from
-this TV as well (they are kept with every other shop's, `sofa-market:shop-faces`), except a saved
-shop's; one you come across again afterwards is looked up again, like any shop. Every open window of
-the app follows a sign-out, or the setting, at once, and none of them asks about the list, or writes
-it back, for an account that is no longer signed in there.
+kept. Before anything is asked on its strength, whose list it is is noted in this TV's storage
+(`sofa-market:follow-owner`).
+
+**What signing out clears.** Signing out (in any window), switching "Use who I follow on Nostr" off,
+another account signing in, or your list going (no list on any relay any more), clears all of this,
+whether or not the window you do it in ever read the list:
+
+- the list itself (`sofa-market:follows`) and the note of whose it was (`sofa-market:follow-owner`);
+- the listings Home kept for next time (`sofa-market:last-visit`), as some were read only for the
+  shops you follow;
+- every shop's name and picture kept on this TV (`sofa-market:shop-faces`), not only those of the shops
+  you followed: they are looked up again as shops show (a saved shop keeps its own, with its heart, in
+  `sofa-market:favourite-shops`);
+- in every open window: every listing, deletion and delivery option held in memory, and the lists on
+  screen, which are read again (Search, a "See all", and so on; a "See all" of the followed row closes
+  and Home opens), and Home, which starts again from what is read for everybody;
+- what the suggestions server worked out from the listings (`/api/vectors/forget`, the same as
+  "Clear viewing history" asks for), and the "Suggested for you" row.
+
+Anything still under way when it happens asks nothing more: not the rest of the shops on the list, not
+their deletions after the curator's mute list comes in, not a variation's main listing, not their
+delivery options (nor any asked for after the delivery survey ends), and not a name or picture tried
+again later. Every window hears of it at once, through a change to `sofa-market:follows-epoch`. A
+window that was closed, or crashed, before it could clear them is cleared at the next start, before
+anything is shown or asked: the note says whose they were, and they go unless that account is still
+signed in with "Use who I follow on Nostr" on. Your viewing history, saved shops, cart and orders are
+not touched.
 
 **Settings → "Use who I follow on Nostr"** is on by default once you sign in. Off forgets the list at once
 and asks nothing; the choice is remembered on this TV (`sofa-market:use-follows`).

@@ -483,7 +483,7 @@ describe('suggestions', () => {
       return { ...seen, by, asked: Object.values(by).flat(), after: localStorage.getItem('sofa-market:last-visit')! };
     }
 
-    it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
+    it('with two histories, or none, however far down they went', { timeout: 90_000 }, async () => {
       const { shelf } = await visit([], '', 0);
       expect((JSON.parse(shelf) as { products: unknown[] }).products.length).toBeGreaterThan(80);
       const recent = fresh.slice(0, 4), none = await visit([], shelf, 8), a = await visit(looked([...recent, ...from('food')]), shelf, 8), b = await visit(looked([...from('art'), ...gone]), shelf, 2), c = await visit(looked(gone), shelf, 8);

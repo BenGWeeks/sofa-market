@@ -30,7 +30,12 @@ export class Place {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #reaching: { at: number; country: string; list: Promise<Listings> } | null = null;
 
-  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached' | 'arrived' | 'held'>>, private readonly store: PlaceStore, fallback: string) {
+  /** Bumped by `forget`. */
+  #era = 0;
+  /** What was known, and asked, as of now: work begun before `forget` (or the follows epoch changing, in any window) asks nothing more. */
+  #still(): () => boolean { const era = this.#era, epoch = this.epoch?.(); return () => era === this.#era && epoch === this.epoch?.(); }
+
+  constructor(private readonly catalog: Pick<Catalog, 'allShipping' | 'shippingOptions' | 'byShops'> & Partial<Pick<Catalog, 'cached' | 'arrived' | 'held'>>, private readonly store: PlaceStore, fallback: string, private readonly epoch?: () => unknown) {
     const saved = readPlace(store.load(), fallback);
     this.country = saved.country;
     this.filters = saved.filters;
@@ -38,6 +43,22 @@ export class Place {
     // Where shops are is learnt from every listing a relay sends, not from what is drawn.
     catalog.arrived?.((products) => this.see(products));
   }
+  /**
+   * Forget all that is known about delivery, and all still to be asked: some of it may have come from
+   * listings read only for the shops someone followed. What is needed is asked for again.
+   */
+  forget(): void {
+    this.#era++;
+    this.#delivery = new Delivery(this.country);
+    this.#asked = new Bounded(4000);
+    this.#queue.clear();
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#reaching = null;
+    this.#survey = null;
+    this.#changed();
+  }
+
   /** Listings a relay has sent. */
   see(products: readonly Product[]): void { if (this.#delivery.see(products)) this.#changed(); }
 
@@ -75,7 +96,7 @@ export class Place {
     if (this.#queue.size) this.#timer ??= setTimeout(() => { this.#timer = undefined; void this.#ask(); }, GATHER_MS);
   }
   async #ask(): Promise<void> {
-    const coords = [...this.#queue].sort().slice(0, BATCH);
+    const coords = [...this.#queue].sort().slice(0, BATCH), still = this.#still();
     if (!coords.length) return;
     for (const c of coords) { this.#queue.delete(c); this.#asked.set(c, Date.now()); }
     this.asking++;
@@ -84,23 +105,29 @@ export class Place {
     const forget = () => { partial = true; for (const c of coords) if (!this.#delivery.fresh(c)) this.#asked.delete(c); };
     try {
       const got = await this.catalog.shippingOptions(coords, forget), have = new Set(got.map((o) => o.coord));
+      if (!still()) return;
       this.learn(got);
       // Everybody answered and some weren't there: a shop has retired them.
       if (!partial && this.#delivery.drop(coords.filter((c) => !have.has(c)))) this.#changed();
     } catch { forget(); } finally { this.asking--; }
-    await this.#ask();
+    if (still()) await this.#ask();
   }
 
   #survey: { at: number; done: Promise<void> } | null = null;
   /** Who delivers where, as far as the relays have it: one question for everybody, good for a while. */
   #everyone(now = Date.now()): Promise<void> {
     if (this.#survey && now - this.#survey.at < KEEP_MS) return this.#survey.done;
-    const mine = this.#survey = { at: now, done: this.catalog.allShipping().then((all) => this.learn(all)) };
+    const still = this.#still();
+    const mine = this.#survey = { at: now, done: this.catalog.allShipping().then((all) => { if (still()) this.learn(all); }) };
     mine.done.catch(() => { if (this.#survey === mine) this.#survey = null; });
     return mine.done;
   }
   /** The same as `want` for a great many: what everybody's options don't have is looked up after that. */
-  all(products: readonly Product[]): void { void this.#everyone().catch(() => {}).then(() => this.want(products)); }
+  all(products: readonly Product[]): void {
+    const still = this.#still();
+    // Forgotten meanwhile (signed out, say): these listings, which may have been read for the shops followed, are asked about no more.
+    void this.#everyone().catch(() => {}).then(() => { if (still()) this.want(products); });
+  }
 
   reach(p: Product): Reach { void this.tick; return this.#delivery.of(p); }
   label(p: Product): string { return label(this.reach(p), this.filters, this.country); }
@@ -124,7 +151,9 @@ export class Place {
     const now = Date.now(), had = this.#reaching;
     if (had && had.country === this.country && now - had.at < KEEP_MS) return had.list;
     const list = (async () => {
+      const still = this.#still();
       await this.#everyone();
+      if (!still()) return listed([]);
       const shops = this.#delivery.shopsReaching();
       return shops.length ? this.catalog.byShops(shops, 500) : listed([]);
     })();

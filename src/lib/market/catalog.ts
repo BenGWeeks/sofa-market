@@ -22,6 +22,12 @@ export interface CatalogOptions {
   curatorPubkey?: string;
   /** Hide listings flagged content-warning (default true). */
   hideSensitive?: boolean;
+  /**
+   * The follows epoch, as this TV's storage says now (see the app's purgeFollowData): bumped whenever
+   * what was read for the shops someone followed is to be forgotten, in any window. An answer to a
+   * question asked before it changed is dropped, and nothing more is asked on the strength of one.
+   */
+  epoch?: () => unknown;
 }
 
 /** How long listings wait for news of deletions. */
@@ -102,6 +108,26 @@ export class Catalog {
   private recents = new Map<number, { at: number; gaps: boolean; list: Promise<Listings> }>();
 
   constructor(private readonly opts: CatalogOptions) {}
+
+  /** True for as long as the follows epoch is what it was when this was called. */
+  private live(): () => boolean { const at = this.opts.epoch?.() ?? 0; return () => (this.opts.epoch?.() ?? 0) === at; }
+
+  /**
+   * Forget every listing, version, deletion and shop profile held, and every list kept for the next
+   * screen: some may have been read only for the shops someone followed. All is read again as needed.
+   */
+  clear(): void {
+    this.products = new Bounded(4000);
+    this.versions = new Bounded(10_000);
+    this.remembered = new Bounded(1000);
+    this.behind = new Bounded(1000);
+    this.deletions = new Deletions();
+    this.profiles = new Bounded(500);
+    this.checks = new Bounded(200);
+    this.recents.clear();
+    this.#lately = null;
+    this.watchers.forEach((look) => look());
+  }
 
   private async q(filter: Parameters<Query>[1], options?: QueryOptions): Promise<NostrEvent[]> {
     return this.opts.query(this.opts.relays, filter, { key: this.opts.marketRelays ?? [], ...options });
@@ -188,16 +214,18 @@ export class Catalog {
    * deletions are read alongside; without an answer the listings still show.
    */
   private async listings(filter: Parameters<Query>[1], keep: (p: Product) => boolean = () => true): Promise<Listings> {
+    const live = this.live();
     await this.loadMuted().catch(() => {});
+    if (!live()) return listed([]);
     const deletions = filter.authors ? this.learnDeletions([{ authors: filter.authors, '#k': [String(KIND.PRODUCT)], limit: 300 }]) : this.recentDeletions();
-    const shown = (events: NostrEvent[]) => this.accept(events).filter(keep);
+    const shown = (events: NostrEvent[]) => (live() ? this.accept(events).filter(keep) : []);
     let end!: (done: { all: NostrEvent[]; missing: string[] }) => void;
     const ended = new Promise<{ all: NostrEvent[]; missing: string[] }>((r) => { end = r; });
     const events = await this.q({ kinds: [KIND.PRODUCT], ...filter }, { first: (found) => shown(found).length > 0, onDone: (all, missing) => end({ all, missing }) });
     await deletions.soon;
     const partial = ended.then((e) => e.missing.length > 0);
-    const later = ended.then(async ({ all }) => { await deletions.all; return this.collapse(listed(shown(all), partial)); });
-    return this.collapse(listed(shown(events), partial, later), true);
+    const later = ended.then(async ({ all }) => { await deletions.all; return this.collapse(listed(shown(all), partial), false, live); });
+    return this.collapse(listed(shown(events), partial, later), true, live);
   }
 
   #lately: { at: number; read: { soon: Promise<void>; all: Promise<boolean> } } | null = null;
@@ -225,9 +253,10 @@ export class Catalog {
    * replaced by the main listing they belong to (or, if that can't be found, by one of them).
    * `quick`: a first screen is waiting, so don't look for long.
    */
-  private async collapse(products: Listings, quick = false): Promise<Listings> {
+  private async collapse(products: Listings, quick = false, live = this.live()): Promise<Listings> {
     const have = new Set(products.map((p) => p.address));
-    const missing = [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].sort().slice(0, 100);
+    // (Not for listings from before the follows epoch changed: they may have been read only for those shops.)
+    const missing = live() ? [...new Set(products.filter((p) => p.parent && !have.has(p.parent)).map((p) => p.parent))].sort().slice(0, 100) : [];
     const parents = new Map((missing.length ? await this.byAddresses(missing, undefined, { key: [], ...(quick ? { maxWaitMs: QUICK_LOOKUP_MS } : {}) }).catch(() => []) : []).map((p) => [p.address, p]));
     const shown = new Set<string>(), out: Product[] = [];
     for (const p of products) {
@@ -282,9 +311,9 @@ export class Catalog {
     if (!wanted.size) return [];
     const parts = [...wanted].map((a) => parseAddress(a)!);
     // Count the listings asked for: old versions, and other shops' ids that happen to match, don't help.
-    const waiting = new Set(wanted);
+    const waiting = new Set(wanted), live = this.live();
     const events = await this.q({ kinds: [KIND.PRODUCT], authors: [...new Set(parts.map((p) => p.pubkey))], '#d': [...new Set(parts.map((p) => p.d))] }, { ...options, onEvent: (ev) => { waiting.delete(addressOf(ev)); }, enough: (open) => !waiting.size && (enough?.(open) ?? true), onDone: (_all, missing) => { if (missing.length) onMissing?.(); } });
-    return this.accept(events.filter((ev) => wanted.has(addressOf(ev))));
+    return live() ? this.accept(events.filter((ev) => wanted.has(addressOf(ev)))) : [];
   }
 
   /** One listing, from memory if we have it, else as `check` finds it. */
@@ -412,10 +441,12 @@ export class Catalog {
    * same shops are read alongside, as for any list. `complete`: every relay answered in full, for the
    * listings and the deletions; if `limit` came back, a shop may have been crowded out.
    */
-  async sellers(pubkeys: readonly string[], limit = 300): Promise<{ found: Product[]; complete: boolean }> {
-    const authors = [...new Set(pubkeys)].sort().slice(0, SHOPS_PER_QUESTION);
+  async sellers(pubkeys: readonly string[], limit = 300, alive: () => boolean = () => true): Promise<{ found: Product[]; complete: boolean }> {
+    const authors = [...new Set(pubkeys)].sort().slice(0, SHOPS_PER_QUESTION), live = this.live();
     if (!authors.length) return { found: [], complete: true };
     await this.loadMuted().catch(() => {});
+    // Signed out, or switched off, while the curator's list was read: nothing is asked about them.
+    if (!live() || !alive()) return { found: [], complete: false };
     let complete = false, deleted = false;
     // `first` that never says yes: no early answer, and no leaving a slow relay behind.
     const everyone: QueryOptions = { first: () => false };

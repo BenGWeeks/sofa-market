@@ -47,11 +47,10 @@ export class Faces {
   #gather: ReturnType<typeof setTimeout> | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
-  /** Bumped by `forget`; with when each shop was last forgotten, so an answer to an older lookup doesn't bring it back. */
-  #forgets = 0;
-  #forgotten = new Bounded<string, number>(MAX_LIVE);
+  /** Bumped by `clear`: an answer to a lookup from before then is dropped, and nothing from then is asked again. */
+  #era = 0;
 
-  constructor(private readonly opts: { ask: AskProfiles; store?: FaceStore; onChange?: () => void; now?: () => number }) {
+  constructor(private readonly opts: { ask: AskProfiles; store?: FaceStore; onChange?: () => void; now?: () => number; /** As Catalog's: changed in any window by a sign-out, it stops a lookup from counting too. */ epoch?: () => unknown }) {
     const loaded = opts.store?.load();
     if (!loaded || typeof loaded !== 'object') return;
     for (const [pubkey, v] of Object.entries(loaded as Record<string, Partial<Saved> | null>)) {
@@ -89,27 +88,25 @@ export class Faces {
     if (this.opts.store) this.#saving ??= setTimeout(() => this.#save(), SAVE_MS);
   }
 
-  /** Forget these shops' names and pictures, here and on this TV (they were looked up for someone who has signed out). */
-  forget(pubkeys: readonly string[]): void {
-    if (!pubkeys.length) return;
-    this.#forgets++;
-    let had = false;
-    for (const p of pubkeys) {
-      had ||= !!this.#known.get(p);
-      this.#known.delete(p);
-      this.#asked.delete(p);
-      this.#queue.delete(p);
-      this.#forgotten.set(p, this.#forgets);
-    }
-    if (!had) return;
-    this.opts.onChange?.();
-    clearTimeout(this.#saving);
-    if (this.opts.store) this.#save();
+  /**
+   * Forget every name and picture, here and on this TV, and every lookup still to come (some were of the
+   * shops someone followed, who has signed out). Shops are looked up again as they show.
+   */
+  clear(): void {
+    this.#era++;
+    const had = this.#known.size > 0;
+    this.#known = new Bounded(MAX_LIVE);
+    this.#asked = new Bounded(MAX_LIVE);
+    this.#queue.clear();
+    for (const t of [this.#gather, this.#retry, this.#saving]) clearTimeout(t);
+    this.#gather = this.#retry = this.#saving = undefined;
+    this.opts.store?.save({});
+    if (had) this.opts.onChange?.();
   }
 
   async #flush(): Promise<void> {
     this.#gather = undefined;
-    const asked = this.#forgets, gone = (p: string) => (this.#forgotten.get(p) ?? 0) > asked;
+    const era = this.#era, epoch = this.opts.epoch?.(), gone = () => era !== this.#era || epoch !== this.opts.epoch?.();
     const all = [...this.#queue].sort();
     this.#queue.clear();
     const batches: string[][] = [];
@@ -117,16 +114,16 @@ export class Faces {
     await Promise.all(batches.map(async (batch) => {
       const missed = new Set(batch);
       try {
-        await this.opts.ask(batch, (p, at) => { missed.delete(p.pubkey); if (!gone(p.pubkey)) this.learn(p, at); });
+        await this.opts.ask(batch, (p, at) => { missed.delete(p.pubkey); if (!gone()) this.learn(p, at); });
       } catch { /* nobody answered: the same as not found, for now */ }
+      if (gone()) return;
       for (const p of batch) {
-        if (gone(p)) continue;
         const tries = this.#asked.get(p)?.tries ?? 1;
         this.#asked.set(p, { tries, ended: true, next: missed.has(p) ? this.#now() + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]! : Infinity });
       }
       this.opts.onChange?.();
     }));
-    this.#planRetry();
+    if (!gone()) this.#planRetry();
   }
 
   #now(): number { return (this.opts.now ?? Date.now)(); }

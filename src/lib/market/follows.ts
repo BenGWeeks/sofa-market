@@ -125,6 +125,11 @@ export interface FollowDeps {
    * asked or written for anybody else: a window that hasn't heard yet never puts a list back.
    */
   stored?: () => string;
+  /**
+   * Whose follows may be used from now on ('' nobody's), said before anything is loaded or asked on
+   * their strength: what was read for anybody else's can go first (see the app's purgeFollowData).
+   */
+  claim?: (owner: string) => void;
   now?: () => number;
   verify?: (ev: NostrEvent) => boolean;
 }
@@ -194,6 +199,7 @@ export class Follows {
   start(owner: string): void {
     if (!KEY.test(owner)) { this.forget(); return; }
     if (owner !== this.#owner) { this.#owner = owner; this.#triedAt = -Infinity; this.#clear(false); }
+    this.#d.claim?.(this.#on ? owner : '');
     if (!this.#on) { this.#d.store.clear(); return; }
     if (!this.#record) {
       const kept = cleanRecord(this.#d.store.load(), this.#now());
@@ -203,7 +209,7 @@ export class Follows {
   }
 
   /** Signed out: the list is forgotten, here and in storage. */
-  forget(): void { this.#owner = ''; this.#triedAt = -Infinity; this.#clear(true); }
+  forget(): void { this.#owner = ''; this.#triedAt = -Infinity; this.#clear(true); this.#d.claim?.(''); }
 
   /** The setting changed in another window: follow it here too. */
   sync(): void { const on = this.#d.setting.load(); if (on !== this.#on) this.setOn(on, false); }
@@ -215,6 +221,7 @@ export class Follows {
     if (save) this.#d.setting.save(on);
     this.#triedAt = -Infinity;
     this.#clear(!on);
+    this.#d.claim?.(on ? this.#owner : '');
     if (on && this.#owner) void this.refresh(true);
   }
 
