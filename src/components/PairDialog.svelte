@@ -13,6 +13,7 @@
   let view: View | null = null;
 
   const SCAN = 'Scan this with your signer app (for example Amber), then approve on your phone.';
+  const FULL = 'This TV already has 4 accounts. Sign out of one on the Account page, then add this one.';
 
   /** Make `a` the attempt that counts (cancelling any other), and act on its answer. */
   function track(a: PairingAttempt): void {
@@ -30,7 +31,11 @@
     if (a !== current || a.cancelled || !view?.onTop()) { void a.release(); return; }
     current = null;
     if (ORDERING) app.adopt(a.keep(), got.saved);
-    else if (!app.adoptIdentity(got.pubkey)) { void a.release(); fail('That signer sent an invalid key.', true); return; }
+    else {
+      // Another account, added: refused if this TV already has as many as it keeps.
+      const full = app.accountsFull(got.pubkey);
+      if (full || !app.adoptIdentity(got.pubkey)) { void a.release(); fail(full ? FULL : 'That signer sent an invalid key.', true); return; }
+    }
     app.toast('Signed in with your phone', 'ok');
     void app.router.closeDialog();
   }
@@ -116,7 +121,7 @@
 
 <svelte:window onkeydowncapture={onKey} />
 
-<Frame title="Sign in with your phone" wide>
+<Frame title={app.userPubkey && !ORDERING ? 'Add an account' : 'Sign in with your phone'} wide>
   <div class="pair">
     {#if uri}<QrCode text={uri} size="30rem" />{/if}
     <div class="stack">

@@ -1658,7 +1658,7 @@ describe('reading the buyer’s inbox', () => {
     await w.shopSays(request(w));
     const { nip44Decrypt } = w.phone;
     w.phone.nip44Decrypt = async () => { throw new Error('timeout'); };
-    expect(await w.orders.check()).toMatch(/did not answer/);
+    expect(await w.orders.check()).toMatch(/didn’t answer\. If you removed Sofa from your signer, pair again\./);
     w.phone.nip44Decrypt = nip44Decrypt;
     expect(await w.orders.check()).toBe('');
     expect(w.due).not.toBeNull();

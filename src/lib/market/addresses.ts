@@ -13,7 +13,7 @@
  * (the checkout or settings screen) and wipes them when it closes.
  */
 import { looksLikeNip44 } from '../nostr/giftwrap';
-import type { RemoteSigner } from '../nostr/signer';
+import { PHONE_SILENT, type RemoteSigner } from '../nostr/signer';
 import { emptyDelivery, tidyDelivery, type Delivery } from './order';
 
 export interface SavedAddress {
@@ -54,7 +54,7 @@ export { looksLikeNip44 };
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new AddressBookError('Your phone did not answer.')), ms); });
+  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new AddressBookError(PHONE_SILENT)), ms); });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 

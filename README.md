@@ -405,13 +405,38 @@ signer on your phone. OK on your name opens the Account page, which shows:
 
 - your name, npub, nip05 and about;
 - a QR code of `nostr:npub…` to open your profile on your phone;
-- "Sign out", which asks first.
+- "Sign out of <name>", which asks first;
+- with ordering off, **Accounts on this TV**: every account signed in here, with its picture and name,
+  the active one tagged "Signed in", then **Add account**.
+
+**Several accounts (ordering off).** Up to 4 accounts can be signed in on one TV, one of them active.
+OK on another account switches to it at once, with no phone needed. Add account runs the same phone
+pairing and makes the new account the active one; with 4 already, it says so and offers to sign out of
+one first (nothing is dropped silently). "Sign out" beside an account asks first, then forgets only that
+account. Signing out of the active one switches to the most recently used of the rest, or signs out
+if none is left. Pairing again with an account already listed switches to it.
+
+A switch is a sign-out and a sign-in without forgetting the account left: who is active
+(`sofa-market:identity`, still the one truth for every window) and the list are written first, then,
+exactly as for a sign-out, everything read for anybody's follows is cleared (see "What signing out
+clears", the suggestions server's forget and its new epoch included), every dialog closes, and the page
+reloads, in this window and every other (they hear of the new `sofa-market:identity`). The page after
+says "Now signed in as <name>". "Use who I follow on Nostr" is each account's own: it is kept for each
+in the list as it was left, and a newly added account starts with it on. Another window that adds an
+account, or signs out of one that isn't active, only changes the list shown here.
+
+With ordering off nothing is ever signed, so an account can't stop answering: each is only a public
+key. With ordering on (a developer's build) there is one phone session, as before, and no list. When
+the phone doesn't answer a request there, the message is "Your phone didn’t answer. If you removed Sofa
+from your signer, pair again."
 
 Settings links to the same page. Only your own profile (kind 0) is asked for here (your follow list is
 asked for separately, unless switched off: see "Shops you follow on Nostr"), from the relays the
 app already reads, at most once a session per account (the last 16 profile lookups are remembered), whatever
 the answer (a profile, none, or no relay answering; then whatever was shown stays shown). It is kept on this TV (`sofa-market:accounts`, up to 4 keys, with "no profile" kept as
-just that), so it shows at once next time. The picture follows the same rules as every other picture:
+just that), so it shows at once next time. The accounts signed in on this TV are listed in
+`sofa-market:paired`: each account's public key, when it was last the active one, and its follows switch,
+nothing more (no secret, nothing of the phone's); it is emptied when the last one signs out. The picture follows the same rules as every other picture:
 public https addresses only. Your phone's signer is never asked to sign anything here. With ordering
 switched off, signing in asks only for your public key, the connection to the phone is closed once
 it arrives, and the TV keeps nothing from the phone but that key.
@@ -825,6 +850,7 @@ marked as locked,** also after you sign out.
 | Checkouts you started: shop, cart version and order number, up to 50 | **Yes** | Until ordered, or 50 newer ones |
 | Numbers of inbox messages that weren't about orders, so they aren't opened again | Yes, but only the numbers | The newest 8,000 for each account |
 | The phone link: its own key, the signer's address and your public key | **Yes** | Until you sign out |
+| With ordering off: the accounts signed in on this TV (public keys, when each was last used, and each one's follows switch), up to 4 | **Yes** | Until you sign out of each |
 | Saved addresses | Locked to your key | Until you delete them |
 
 Never stored: the delivery name, address, email, phone and note in readable form, or what the shop wrote. What

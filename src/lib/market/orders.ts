@@ -25,7 +25,7 @@ import type { EventTemplate, NostrEvent } from 'nostr-tools/core';
 import { createRumor } from '../nostr/giftwrap';
 import { buyerInboxProblem, findInbox, inboxFrom, inboxOf, isKnownList, DM_RELAYS_KIND, relayNames, SHOP_INBOX_PROBLEM, type Inbox, type KnownList, type ListStore } from '../nostr/inbox';
 import type { Ear, Mailbox } from '../nostr/mailbox';
-import { isSignerTimeout, type RemoteSigner } from '../nostr/signer';
+import { isSignerTimeout, PHONE_SILENT, type RemoteSigner } from '../nostr/signer';
 import { checkInvoice, InvoiceError, looksLikeInvoice, preimageMatches, tidyInvoice } from '../pay/bolt11';
 import { checkSettled, payParams, requestInvoice, type FetchDeps } from '../pay/lnurl';
 import { invoiceCode, qrOf } from '../qr';
@@ -103,7 +103,7 @@ const without = <T extends object, K extends keyof T>(o: T, ...keys: K[]): Omit<
 /** What only the buyer fills in: sent exactly as they confirmed it, or not at all. */
 const personal = (d: OrderDraft): string => JSON.stringify([d.delivery, d.note, d.shipping?.coord ?? '']);
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? 'Your phone did not answer.' : 'Your phone said no, or couldn’t do it.');
+const phoneProblem = (e: unknown): string => (isSignerTimeout(e) ? PHONE_SILENT : 'Your phone said no, or couldn’t do it.');
 /** The order itself may be with the shop: a relay took it, the shop answered, or it was tried without a clear no. */
 const mayHaveArrived = (r: OrderRecord): boolean => r.stage === 'sent' || !!r.answered || r.outbox.some((o) => o.what === 'order' && o.to === 'shop' && o.tried);
 /**
@@ -667,7 +667,7 @@ export class Orders {
     this.rest();
     // Somebody else's turn by now? Then this is none of their business.
     if (this.d.account()?.pubkey !== account.pubkey) return '';
-    let problem = result.phoneSilent ? 'Your phone did not answer, so there may be more to read.'
+    let problem = result.phoneSilent ? `${PHONE_SILENT} There may be more to read.`
       : result.phoneRefused ? 'Your phone wouldn’t open some messages, so there may be more to read.'
       : result.missing.length ? `Couldn’t read all of your inbox: no full answer from ${relayNames(result.missing)}. Try again in a moment. If it stays that way, remove it from your message relays in your Nostr app.`
       : result.left ? `There are ${result.left} more messages in your inbox to look through. Check again to go on.`
