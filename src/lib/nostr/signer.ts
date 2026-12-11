@@ -96,7 +96,9 @@ export async function preferredRelays(send: (method: string, params: string[]) =
 export const SIGNER_TIMEOUT_MS = 180_000;
 
 /** The phone didn't answer, as opposed to saying no. */
-export const isSignerTimeout = (e: unknown): boolean => /timeout|timed out|did not answer|to any relay/i.test(e instanceof Error ? e.message : String(e));
+export const isSignerTimeout = (e: unknown): boolean => /timeout|timed out|did not answer|didn[’']t answer|to any relay/i.test(e instanceof Error ? e.message : String(e));
+/** What is said when the phone doesn't answer: one cause is that Sofa was taken off the signer app. */
+export const PHONE_SILENT = 'Your phone didn’t answer. If you removed Sofa from your signer, pair again.';
 
 export class SignerInputError extends Error {}
 

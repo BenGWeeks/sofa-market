@@ -397,9 +397,10 @@ describe('the menu’s account item and the Account page', () => {
     await start({ [PLEB]: mine(events) });
     app.adoptIdentity(ME); await pass(3000);
     expect(asked).toHaveLength(1); // nothing newer: kept as it was (and still the oldest)
-    app.adoptIdentity(keys[3]!); await pass(3000); // a fifth, saved: mine drops out
+    // Signed out, and in as a fifth, saved: mine drops out.
+    await app.signOut(); app.adoptIdentity(keys[3]!); await pass(3000);
     expect(localAccountStore().load(ME)).toBeNull();
-    app.adoptIdentity(ME); await pass(3000);
+    await app.signOut(); app.adoptIdentity(ME); await pass(3000);
     expect(asked).toHaveLength(1);
     expect(item().querySelector('.who')!.textContent).toBe('Ben W');
   });
@@ -431,8 +432,8 @@ describe('the menu’s account item and the Account page', () => {
     localStorage.setItem('sofa-market:identity', ME);
     await start({ [PLEB]: mine(all) });
     expect(asked).toHaveLength(1);
-    for (const k of others) { app.adoptIdentity(getPublicKey(k)); await pass(3000); }
-    app.adoptIdentity(ME); await pass(3000);
+    for (const k of others) { await app.signOut(); app.adoptIdentity(getPublicKey(k)); await pass(3000); }
+    await app.signOut(); app.adoptIdentity(ME); await pass(3000);
     expect(asked).toHaveLength(1);
     expect(item().querySelector('.who')!.textContent).toBe('me');
     await start({ [PLEB]: mine(all) }); // the next session: not kept, so asked for
@@ -473,9 +474,9 @@ describe('the menu’s account item and the Account page', () => {
     const once = asked.length;
     expect(item().querySelector('.who')!.textContent).toBe('me');
     down = false;
-    for (const k of others) { app.adoptIdentity(getPublicKey(k)); await pass(3000); }
+    for (const k of others) { await app.signOut(); app.adoptIdentity(getPublicKey(k)); await pass(3000); }
     expect(localAccountStore().load(ME)).toBeNull(); // pushed out by the others
-    app.adoptIdentity(ME); await pass(3000);
+    await app.signOut(); app.adoptIdentity(ME); await pass(3000);
     expect(item().querySelector('.who')!.textContent).toBe('me');
     expect(asked).toHaveLength(once);
   });
@@ -576,7 +577,7 @@ describe('the menu’s account item and the Account page', () => {
     const signOut = () => { document.querySelector<HTMLElement>('[data-key="account-sign-out"]')!.click(); flush(); };
     const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, .dialog button')].find((b) => b.textContent === label)!;
     signOut(); await pass(100);
-    expect(document.body.textContent).toContain('Sign out?');
+    expect(document.body.textContent).toMatch(/Sign out of .+\?/);
     expect(document.activeElement).toBe(dialogButton('Cancel')); // a stray OK doesn't sign out
     dialogButton('Cancel').click();
     for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));

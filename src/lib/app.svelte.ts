@@ -9,7 +9,8 @@ import { AddressBook, localAddressStore } from './market/addresses';
 import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, SHOPS_PER_QUESTION, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
-import { isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
+import { accountName, isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
+import { loadPaired, MAX_PAIRED, nextPaired, PAIRED_KEY, savePaired, withoutPaired, withPaired, type Paired } from './market/accounts';
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
@@ -86,7 +87,7 @@ function handedOn(): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 /** `forget`: a forget storage wouldn't keep didn't reach the suggestions server before the reload (see FORGET_HANDOFF). */
-type After = { signedOut?: boolean; settings?: boolean; forget?: boolean };
+type After = { signedOut?: boolean; settings?: boolean; forget?: boolean; switchedTo?: string };
 /** How long a reload waits for a forget that storage wouldn't keep. */
 const FORGET_BEFORE_RELOAD_MS = 3000;
 const NOT_FORGOTTEN = 'What was worked out from the shops you follow couldn’t be deleted yet. The TV keeps trying while Sofa Market is open.';
@@ -195,11 +196,14 @@ function cleanAtStart(): number | null {
  * never undone by this.
  */
 function seenFollows(): void {
-  if (has(FOLLOWS_SEEN)) return;
   const who = storedIdentity();
-  if (!isPublicKey(who)) return;
-  try { localStorage.setItem(FOLLOWS_SEEN, '1'); } catch { return; }
-  step(() => { if (localStorage.getItem(FOLLOWS_OFF) !== 'off') localStorage.setItem(FOLLOWS_ON, who); });
+  if (!has(FOLLOWS_SEEN) && isPublicKey(who)) {
+    try { localStorage.setItem(FOLLOWS_SEEN, '1'); } catch { return; }
+    step(() => { if (localStorage.getItem(FOLLOWS_OFF) !== 'off') localStorage.setItem(FOLLOWS_ON, who); });
+  }
+  // The TV-wide "off" an older build remembered is carried over to whoever was signed in, just above, and
+  // then goes: the setting is each account's own, and a newly signed-in one starts on.
+  if (has(FOLLOWS_SEEN) || !isPublicKey(who)) step(() => localStorage.removeItem(FOLLOWS_OFF));
 }
 const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
@@ -347,6 +351,13 @@ export class AppState {
       const who = localStorage.getItem(IDENTITY_KEY);
       if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
     } catch { /* not signed in */ }
+    // The accounts on this TV. One signed in before there could be several is the first, and the active
+    // one, with nothing else changing. Signed out, none is left listed.
+    const listed = loadPaired();
+    if (!this.userPubkey) { if (listed.length) savePaired([]); return; }
+    const mine = listed.find((p) => p.pubkey === this.userPubkey);
+    this.paired = mine ? listed : withPaired(listed, this.userPubkey, Date.now(), this.follows.on).slice(0, MAX_PAIRED);
+    if (!mine) savePaired(this.paired);
   }
 
   /** Started: a key signed in from now on is a sign-in, not one still signed in from before. */
@@ -358,7 +369,8 @@ export class AppState {
     // Reloaded after signing out, or switching follows off: said, and back where it was done.
     let after = null as After | null;
     try { after = JSON.parse(sessionStorage.getItem(AFTER_RELOAD) ?? 'null') as After | null; sessionStorage.removeItem(AFTER_RELOAD); } catch { /* nothing to say */ }
-    if (after?.signedOut !== undefined) this.signedOutToast(after.signedOut);
+    if (after?.switchedTo && after.switchedTo === this.userPubkey) this.toast(`${after.signedOut ? 'Signed out. ' : ''}Now signed in as ${accountName(this.userPubkey, this.account)}`, 'ok');
+    else if (after?.signedOut !== undefined) this.signedOutToast(after.signedOut);
     if (after?.settings) this.router.tabTo({ name: 'settings' });
     // A forget that storage wouldn't keep, and the server didn't have before the reload: said (it is asked for again, see FORGET_HANDOFF).
     if (after?.forget) this.toast(NOT_FORGOTTEN, 'error');
@@ -370,6 +382,8 @@ export class AppState {
       // Another window cleared what was read for somebody's follows, signed in or out, or switched
       // follows on or off: this one starts afresh from what storage says now, holding nothing from before.
       if (e.key === FOLLOW_EPOCH || e.key === FOLLOWS_ON || e.key === FOLLOWS_OFF || (!ORDERING && (e.key === IDENTITY_KEY || e.key === null))) { this.reloadPage(); return; }
+      // Another window added or signed out of an account that isn't the active one: listed as it says.
+      if (!ORDERING && e.key === PAIRED_KEY) { this.#rereadPaired(); return; }
       if (!ORDERING || (e.key !== null && e.key !== SESSION_KEY)) return;
       // Another window wrote who is signed in: this TV's storage works, and says who it is from now on.
       this.#sessionOnly = false;
@@ -526,8 +540,13 @@ export class AppState {
     write(this.#markedHere);
   }
 
-  /** Start afresh (a page reload): every socket, timer, question and thing held in memory goes. Tests replace it. */
-  reloadPage: () => void = () => { try { location.reload(); } catch { /* nothing to reload: what is kept is clean all the same */ } };
+  /**
+   * Start afresh (a page reload): every socket, timer, question and thing held in memory goes. Done a
+   * moment later (the next task), so a step back in history taken in this same task (closing dialogs, or
+   * a tab change, go back) can't cancel it. Tests replace it, or `reloadNow`.
+   */
+  reloadPage: () => void = () => { setTimeout(() => this.reloadNow(), 0); };
+  reloadNow: () => void = () => { try { location.reload(); } catch { /* nothing to reload: what is kept is clean all the same */ } };
 
   /**
    * Clear everything that may have been read, or kept, for somebody's follows, unless they are `keep`
@@ -840,14 +859,105 @@ export class AppState {
 
   /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
   /** False (and nothing changes) for a key that isn't one. */
+  /** Signed in as somebody else already: another account, added (see #switchTo). False too with MAX_PAIRED already, if it is a new one. */
   adoptIdentity(pubkey: string): boolean {
     if (!isKey(pubkey)) return false;
+    if (!ORDERING && this.userPubkey && pubkey !== this.userPubkey) {
+      if (this.accountsFull(pubkey)) return false;
+      return this.#switchTo(pubkey);
+    }
     this.signer = null;
     this.userPubkey = pubkey;
     try { localStorage.setItem(IDENTITY_KEY, pubkey); this.#sessionOnly = false; } catch { this.#sessionOnly = true; /* for this session only */ }
     this.#knowAccount(pubkey);
     this.follows.start(pubkey);
+    if (!ORDERING) { this.paired = withPaired(this.paired, pubkey, Date.now(), this.follows.on); savePaired(this.paired); }
     return true;
+  }
+
+  // --- accounts (ordering off: see market/accounts.ts) -----------------------------------------
+  /** The accounts signed in on this TV, the most recently used first, the active one among them. With ordering on, none: one session, as ever. */
+  paired = $state.raw<readonly Paired[]>([]);
+  /** Bumped as profiles of listed accounts arrive. */
+  #profilesTick = $state(0);
+  /** There is room for `pubkey` (one already listed always has). */
+  accountsFull(pubkey = ''): boolean { return !this.paired.some((p) => p.pubkey === pubkey) && this.paired.length >= MAX_PAIRED; }
+  /** For the Account page: each listed account, with its name and picture as known, the active one marked. */
+  pairedAccounts(): { pubkey: string; name: string; picture: string; active: boolean }[] {
+    void this.#profilesTick;
+    return this.paired.map(({ pubkey }) => {
+      const p = pubkey === this.userPubkey ? this.account : this.#profileOf(pubkey);
+      return { pubkey, name: accountName(pubkey, p), picture: p?.picture ?? '', active: pubkey === this.userPubkey };
+    });
+  }
+  /** Look up the profiles of listed accounts not known yet this session (as the active one's is). */
+  knowPaired(): void {
+    for (const { pubkey } of this.paired) {
+      if (pubkey === this.userPubkey || this.#accountAsking.has(pubkey) || this.#accountOutcomes.has(pubkey)) continue;
+      this.#accountAsking.add(pubkey);
+      void this.#askAccount(pubkey).finally(() => this.#accountAsking.delete(pubkey));
+    }
+  }
+  #profileOf(pubkey: string): Account | null {
+    const outcome = this.#accountOutcomes.get(pubkey), kept = this.#accounts.load(pubkey);
+    const known = outcome && 'failed' in outcome ? outcome.profile : outcome;
+    return isProfile(known) ? known : isProfile(kept) ? kept : null;
+  }
+  #rereadPaired(): void {
+    const listed = loadPaired();
+    this.paired = !this.userPubkey || listed.some((p) => p.pubkey === this.userPubkey) ? listed : withPaired(listed, this.userPubkey, Date.now(), this.follows.on).slice(0, MAX_PAIRED);
+  }
+
+  /** Switch to another account on this TV, with no phone needed. False if it can't be (not listed, or storage refused). */
+  switchAccount(pubkey: string): boolean {
+    if (ORDERING || !this.userPubkey || pubkey === this.userPubkey || !this.paired.some((p) => p.pubkey === pubkey)) return false;
+    return this.#switchTo(pubkey);
+  }
+
+  /**
+   * Be `to` from now on, as signing out and in again would be, without forgetting who was signed in
+   * (unless `dropping` them: signing out of the active one, with others left). The list, then who is
+   * active, then the follows switch as it was left for `to`, are written first; then, as for a sign-out,
+   * off the screen, and everything read for anybody's follows is cleared (the suggestions server is asked
+   * to forget, with a new epoch), and the page reloads, in every window.
+   */
+  #switchTo(to: string, after: After = {}, dropping = ''): boolean {
+    const from = this.userPubkey;
+    let list = withoutPaired(this.paired, dropping);
+    // Leaving: its follows switch is kept for it, as it was.
+    const left = list.find((p) => p.pubkey === from);
+    if (left) list = withPaired(list, from, left.usedAt, this.follows.on);
+    // Each account has its own: a new one here starts on, whatever another chose.
+    const follows = list.find((p) => p.pubkey === to)?.follows ?? true;
+    // The most recently used from now on, even within the same millisecond.
+    list = withPaired(list, to, Math.max(Date.now(), ...list.map((p) => p.usedAt + 1)), follows);
+    savePaired(list);
+    try { localStorage.setItem(IDENTITY_KEY, to); } catch {
+      this.toast('Couldn’t switch: this TV’s storage is full.', 'error');
+      return false;
+    }
+    this.paired = list;
+    step(() => { if (follows) localStorage.setItem(FOLLOWS_ON, to); else localStorage.removeItem(FOLLOWS_ON); });
+    this.#reloadingTo({ ...after, switchedTo: to }, () => {
+      void this.leave();
+      if (!this.#purged) this.purgeFollowData('', true);
+    });
+    return true;
+  }
+
+  /**
+   * Sign out of one account: only it is forgotten. The active one: if others are left, the most recently
+   * used of them takes over (see #switchTo); if not, signed out, as ever. False if storage refused.
+   */
+  async signOutOf(pubkey: string): Promise<boolean> {
+    if (!ORDERING && pubkey && pubkey !== this.userPubkey) {
+      if (!this.paired.some((p) => p.pubkey === pubkey)) return true;
+      this.paired = withoutPaired(this.paired, pubkey);
+      return savePaired(this.paired);
+    }
+    const next = ORDERING || !this.userPubkey ? null : nextPaired(this.paired, this.userPubkey);
+    if (next) return this.#switchTo(next.pubkey, { signedOut: true }, this.userPubkey);
+    return this.#signOutLast();
   }
 
   /** The signed-in key's own profile (kind 0): name and picture for the menu and the Account screen. */
@@ -873,6 +983,7 @@ export class AppState {
   #accountOutcome(pubkey: string, outcome: Kept | { failed: true; profile: Account | null }): void {
     this.#accountOutcomes.delete(pubkey);
     this.#accountOutcomes.set(pubkey, outcome);
+    this.#profilesTick++;
     for (const k of this.#accountOutcomes.keys()) { if (this.#accountOutcomes.size <= MAX_ACCOUNT_OUTCOMES) break; this.#accountOutcomes.delete(k); }
   }
   async #askAccount(pubkey: string): Promise<void> {
@@ -907,8 +1018,10 @@ export class AppState {
     try { if (next) this.adopt(resumeSession(next), next, false); } catch { /* not a session we can use */ }
   }
 
-  /** False if the TV couldn't forget the saved login (storage refused): it may sign in again after a restart. */
-  async signOut(): Promise<boolean> {
+  /** Sign out of the active account (see signOutOf). False if the TV couldn't forget the saved login (storage refused): it may sign in again after a restart. */
+  signOut(): Promise<boolean> { return this.signOutOf(this.userPubkey); }
+
+  async #signOutLast(): Promise<boolean> {
     const mine = this.#client;
     let forgot = true;
     // What is kept goes first: what was read for their follows is cleared after (see purgeFollowData), so
@@ -921,6 +1034,10 @@ export class AppState {
     try { localStorage.removeItem(IDENTITY_KEY); } catch { forgot = false; }
     // Whether their follows are used goes with them (a remembered "off" stays, for whoever signs in next).
     step(() => localStorage.removeItem(FOLLOWS_ON));
+    // Signed out of the last account on this TV: none is left listed, and nothing of theirs carries over
+    // to the next to sign in (whose follows switch starts on). (With others left, see signOutOf.)
+    if (!ORDERING) { this.paired = []; savePaired([]); }
+    step(() => localStorage.removeItem(FOLLOWS_OFF));
     // Then off the screen (and, if their follows were used, the page reloads, saying so).
     let left: Promise<void> = Promise.resolve();
     this.#reloadingTo({ signedOut: forgot }, () => { left = this.leave(); });

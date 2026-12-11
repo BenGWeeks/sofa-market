@@ -151,7 +151,8 @@ describe('shops you follow, signed in', () => {
     expect(button().getAttribute('aria-pressed')).toBe('true');
     click('use-follows');
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
-    expect(localStorage.getItem('sofa-market:use-follows')).toBe('off');
+    // Off is the account's own, and only a removal: nothing TV-wide is remembered.
+    expect(localStorage.getItem('sofa-market:use-follows')).toBeNull();
     expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
     // The page reloads, with nothing from before.
     await reloaded({ [PLEB]: relay() });
@@ -803,7 +804,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
         set.call(this, k, v);
       });
       try { app.setUseFollows(false); await pass(3000); } finally { tight.mockRestore(); }
-      expect([localStorage.getItem('sofa-market:use-follows'), localStorage.getItem('sofa-market:follows-seen')]).toEqual(['off', '1']);
+      expect([localStorage.getItem('sofa-market:follows-on'), localStorage.getItem('sofa-market:follows-seen')]).toEqual([null, '1']);
       localStorage.removeItem('sofa-market:favourite-shops'); // room again
       asked = [];
       await reloaded(relays());
@@ -1020,11 +1021,15 @@ describe('signed in already when this build first runs', () => {
     expect(app.follows.on).toBe(false);
   });
 
-  it('but not when switched off on this TV before, nor when nobody is signed in; and every sign-in says it has been seen', async () => {
+  it('but not when switched off on this TV before (carried over, then retired), nor when nobody is signed in; and every sign-in says it has been seen', async () => {
     localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:use-follows', 'off');
     await start({ [PLEB]: relay() });
     expect(app.follows.on).toBe(false);
     expect([localStorage.getItem('sofa-market:follows-on'), seen()]).toEqual([null, '1']);
+    // Carried over to who was signed in, then gone: it is theirs now, and holds.
+    expect(localStorage.getItem('sofa-market:use-follows')).toBeNull();
+    await start({ [PLEB]: relay() });
+    expect(app.follows.on).toBe(false);
     localStorage.clear();
     await start({ [PLEB]: relay() });
     expect(seen()).toBeNull();
@@ -1046,7 +1051,7 @@ describe('signed in already when this build first runs', () => {
 
 describe('the switch on this TV', () => {
   const A = pk(1), B = pk(2);
-  it('is on for a key that signs in, unless switched off before; off is only a removal, so storage can’t refuse it', () => {
+  it('is on for a key that signs in, whatever anybody chose before; off is only a removal, so storage can’t refuse it', () => {
     localStorage.clear();
     const s = localFollowSwitch();
     expect(s.load(A)).toBe(false);
@@ -1058,13 +1063,15 @@ describe('the switch on this TV', () => {
     expect(s.load(A)).toBe(false);
     expect(localFollowSwitch().load(A)).toBe(false);
     expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
-    // Remembered (storage allowing): signing in again, as anybody, leaves it off.
+    // Each account's own: whoever signs in next starts on, and nothing TV-wide is remembered.
     s.save(false, A);
+    expect(localStorage.getItem('sofa-market:use-follows')).toBeNull();
     const next = localFollowSwitch();
     next.signedIn!(B);
-    expect([next.load(B), localFollowSwitch().load(B)]).toEqual([false, false]);
-    next.save(true, B);
     expect([next.load(B), localFollowSwitch().load(B), localFollowSwitch().load(A)]).toEqual([true, true, false]);
+    next.save(false, B);
+    next.save(true, B);
+    expect([next.load(B), localFollowSwitch().load(B)]).toEqual([true, true]);
     // Signed in while storage refuses everything: on for this page only.
     localStorage.clear();
     const refused = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
