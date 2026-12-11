@@ -71,6 +71,8 @@ interface Spec extends Shape {
   personal?: boolean;
   /** Only if nothing else is left to show. */
   last?: boolean;
+  /** The followed row: whose listings it holds. */
+  shops?: string[];
 }
 
 export interface VisitDeps {
@@ -204,20 +206,58 @@ export class Visit {
   }
 
   /**
-   * The shops followed on Nostr became known after this visit began (signing in, or the list's first
-   * read): their row comes next, below the rows on screen. Nothing there moves.
+   * The shops followed on Nostr changed after this visit began. Known for the first time (signing in,
+   * or the list's first read): their row comes next, below the rows on screen, and nothing there moves.
+   * A newer list: the row (and its "See all") holds who is followed now, and goes if that is nobody.
    */
   follow(): void {
-    if (this.#over || this.#reads.some((s) => s.id === 'followed') || this.#laid.has('followed')) return;
-    const spec = this.#followedSpec();
-    if (!spec) return;
-    this.#queue = [spec, ...this.#queue];
-    this.#reads.push(spec);
-    // Room for it now, below the rows there: not only once the end of the page comes near.
-    this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
+    if (this.#over) return;
+    const spec = this.#laid.get('followed') ?? this.#reads.find((s) => s.id === 'followed'), shops = this.#followedShops();
+    if (!spec) {
+      const fresh = this.#followedSpec();
+      if (!fresh) return;
+      // Next to be laid, and next to be read: not after every category's read.
+      this.#queue = [fresh, ...this.#queue];
+      this.#reads = [fresh, ...this.#reads];
+      // Room for it now, below the rows there: not only once the end of the page comes near.
+      this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
+      this.complete = false;
+      this.#feed();
+      this.#lay();
+      return;
+    }
+    const before = new Set(spec.shops ?? []);
+    if (shops.length === before.size && shops.every((k) => before.has(k))) return;
+    if (!shops.length) {
+      this.#queue = this.#queue.filter((s) => s !== spec);
+      this.#reads = this.#reads.filter((s) => s !== spec);
+      this.#laid.delete('followed');
+      this.rows = this.rows.filter((r) => r.id !== 'followed');
+      this.#lay();
+      return;
+    }
+    this.#member(spec, shops);
+    // Those no longer followed leave the row (unless one has the focus); those followed now fill it.
+    this.rows = this.rows.map((r) => (r.id === 'followed' ? { ...r, cards: r.cards.filter((p) => spec.fits(p) || this.#holds(r, p)), done: false } : r));
+    if (spec.fed === 'yes') spec.fed = 'no';
     this.complete = false;
     this.#feed();
     this.#lay();
+  }
+
+  /**
+   * Start again from nothing but what is read for everybody (signed out, or follows switched off): the
+   * same seed, but none of the listings this visit or the last one held, which may have been read only
+   * for the shops followed.
+   */
+  reset(): void {
+    this.#pool = new Bounded(3500);
+    this.#saved = new Bounded(MAX_SAVED);
+    this.#d.store.clear();
+    this.gone = new Set();
+    this.#unasked = [];
+    this.#shelfAsked = false;
+    this.refilter();
   }
 
   /** When every row's listings have been read for, so there is enough to suggest from. */
@@ -336,11 +376,24 @@ export class Visit {
   }
 
   /** The shops followed on Nostr that aren't saved too (those have the row above). */
+  #followedShops(): string[] {
+    const saved = new Set(this.#d.favourites());
+    return [...(this.#d.followed?.() ?? [])].filter((k) => !saved.has(k)).slice(0, 60);
+  }
   #followedSpec(): Spec | null {
-    const d = this.#d, saved = new Set(d.favourites()), shops = [...(d.followed?.() ?? [])].filter((k) => !saved.has(k)).slice(0, 60);
+    const shops = this.#followedShops();
     if (!shops.length) return null;
-    const own = new Set(shops);
-    return { id: 'followed', label: 'From shops you follow', perShop: Math.max(3, Math.ceil(ROW_LENGTH / shops.length)), fits: (p) => own.has(p.pubkey), read: () => d.catalog.byShops(shops), fed: 'no' };
+    const spec: Spec = { id: 'followed', label: 'From shops you follow', fits: () => false, fed: 'no' };
+    this.#member(spec, shops);
+    return spec;
+  }
+  /** Who the followed row is about: what it fits, and what it (and its "See all") asks for. */
+  #member(spec: Spec, shops: string[]): void {
+    const own = new Set(shops), catalog = this.#d.catalog;
+    spec.shops = shops;
+    spec.perShop = Math.max(3, Math.ceil(ROW_LENGTH / shops.length));
+    spec.fits = (p) => own.has(p.pubkey);
+    spec.read = () => catalog.byShops(shops);
   }
 
   /** The rows that depend on what there is: worked out as late as possible, then kept. */

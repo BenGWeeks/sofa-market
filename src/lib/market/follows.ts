@@ -12,7 +12,6 @@
  */
 import type { NostrEvent } from 'nostr-tools/core';
 import { verifyEvent } from 'nostr-tools/pure';
-import type { Listings } from './catalog';
 import { KIND, type Market, type Product } from './model';
 import { supersedes } from './parse';
 
@@ -30,7 +29,12 @@ const KEY = /^[0-9a-f]{64}$/;
 const MARKETS: readonly Market[] = ['gamma', 'conduit'];
 
 export interface ContactList { id: string; at: number; follows: string[] }
-export interface FollowedShop { pubkey: string; market: Market }
+/**
+ * `seen`: not found by asking about the whole list, but because one of its listings came to this TV
+ * some other way (a shop page opened, a search). Shown in Shops, but never asked about for Home, so
+ * Home's questions don't depend on what was opened.
+ */
+export interface FollowedShop { pubkey: string; market: Market; seen?: true }
 export interface FollowRecord { owner: string; list: ContactList; readAt: number; shops: FollowedShop[] }
 
 /** Checked from scratch, never trusting a note (on the object) that it was checked before. */
@@ -60,17 +64,20 @@ export function followsOf(ev: Pick<NostrEvent, 'tags'>, owner: string, max = MAX
   return max > 0 ? [...out].slice(-max) : [];
 }
 
-/** What is kept, read back through the same rules: never trusted more than what came from a relay. */
-export function cleanRecord(v: unknown): FollowRecord | null {
+/**
+ * What is kept, read back through the same rules: never trusted more than what came from a relay. A list
+ * dated more than AHEAD_S ahead of now (kept while the TV's clock was wrong, say) isn't believed either.
+ */
+export function cleanRecord(v: unknown, now = Date.now()): FollowRecord | null {
   const r = v as Partial<FollowRecord> | null;
   if (!r || typeof r !== 'object' || typeof r.owner !== 'string' || !KEY.test(r.owner) || !r.list || typeof r.list !== 'object') return null;
   const { id, at, follows } = r.list;
-  if (typeof id !== 'string' || !KEY.test(id) || !Number.isSafeInteger(at) || !Array.isArray(follows)) return null;
+  if (typeof id !== 'string' || !KEY.test(id) || !Number.isSafeInteger(at) || at > now / 1000 + AHEAD_S || !Array.isArray(follows)) return null;
   const list = followsOf({ tags: follows.map((k) => ['p', k]) }, r.owner);
   const following = new Set(list), shops = new Map<string, FollowedShop>();
   for (const s of Array.isArray(r.shops) ? r.shops as unknown[] : []) {
     const f = s as Partial<FollowedShop> | null;
-    if (f && typeof f.pubkey === 'string' && following.has(f.pubkey) && MARKETS.includes(f.market!) && !shops.has(f.pubkey)) shops.set(f.pubkey, { pubkey: f.pubkey, market: f.market! });
+    if (f && typeof f.pubkey === 'string' && following.has(f.pubkey) && MARKETS.includes(f.market!) && !shops.has(f.pubkey)) shops.set(f.pubkey, { pubkey: f.pubkey, market: f.market!, ...(f.seen === true ? { seen: true as const } : {}) });
   }
   return { owner: r.owner, list: { id, at, follows: list }, readAt: Number.isFinite(r.readAt) ? Number(r.readAt) : 0, shops: [...shops.values()].slice(0, MAX_FOLLOWED_SHOPS) };
 }
@@ -96,11 +103,17 @@ export interface FollowDeps {
   read: (owner: string) => Promise<NostrEvent[]>;
   /**
    * Listings by any of these keys, as the catalogue shows them. `complete`: every question was
-   * answered, so a shop that isn't among them really has nothing listed.
+   * answered, so a shop that isn't among them really has nothing listed. `alive`: false once the list
+   * is no longer wanted (signed out, another account, switched off): ask nothing more from then on.
    */
-  sellers: (pubkeys: string[]) => Promise<{ found: readonly Pick<Product, 'pubkey' | 'market' | 'createdAt' | 'test'>[]; complete: boolean }>;
+  sellers: (pubkeys: string[], alive: () => boolean) => Promise<{ found: readonly Pick<Product, 'pubkey' | 'market' | 'createdAt' | 'test'>[]; complete: boolean }>;
   /** Something changed. `reset`: shops were taken away (signed out, or switched off), not just added. */
   onChange: (reset: boolean) => void;
+  /**
+   * Who is signed in as this TV's storage says now, which another window may have changed. Nothing is
+   * written for anybody else: a window that hasn't heard yet never puts a list back.
+   */
+  stored?: () => string;
   now?: () => number;
   verify?: (ev: NostrEvent) => boolean;
 }
@@ -134,6 +147,8 @@ export class Follows {
   get following(): ReadonlySet<string> { return this.#following; }
   /** The followed who sell here, the most recently followed first. */
   get shops(): readonly FollowedShop[] { return this.#record?.shops ?? []; }
+  /** Of those, the ones found by asking about the whole list: all Home asks about. */
+  get discovered(): readonly FollowedShop[] { return this.shops.filter((s) => !s.seen); }
   /** When the list was written (Unix seconds), 0 for none. */
   get at(): number { return this.#record?.list.at ?? 0; }
 
@@ -149,7 +164,7 @@ export class Follows {
     }
     if (!this.#on) { this.#d.store.clear(); return; }
     if (!this.#record) {
-      const kept = cleanRecord(this.#d.store.load());
+      const kept = cleanRecord(this.#d.store.load(), this.#now());
       if (kept?.owner === owner) { this.#set(kept); this.#d.onChange(false); } else if (kept) this.#d.store.clear();
     }
     void this.refresh();
@@ -168,11 +183,14 @@ export class Follows {
     if (had) this.#d.onChange(true);
   }
 
+  /** The setting changed in another window: follow it here too. */
+  sync(): void { const on = this.#d.setting.load(); if (on !== this.#on) this.setOn(on, false); }
+
   /** The setting. Off forgets the list too; on reads it now. */
-  setOn(on: boolean): void {
+  setOn(on: boolean, save = true): void {
     if (on === this.#on) return;
     this.#on = on;
-    this.#d.setting.save(on);
+    if (save) this.#d.setting.save(on);
     this.#era++;
     this.#reading = null;
     this.#triedAt = -Infinity;
@@ -205,14 +223,15 @@ export class Follows {
     let events: NostrEvent[];
     try { events = await this.#d.read(owner); } catch { return; /* kept as it was; asked again later */ }
     if (era !== this.#era) return;
-    const ev = newestList(events, owner, this.#now(), this.#d.verify), had = this.#record;
+    // A kept list dated ahead (the clock has since been put right) is no reason to keep a real one out.
+    const ev = newestList(events, owner, this.#now(), this.#d.verify), had = this.#record && this.#record.list.at <= this.#now() / 1000 + AHEAD_S ? this.#record : null;
     // Only a newer list replaces the one kept: a relay that hasn't heard of it can't bring an older one back.
     const list: ContactList | null = ev && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.list.at, id: had.list.id }))
       ? { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner) } : had?.list ?? null;
     this.#none = !list;
     if (!list) return;
     let found: Awaited<ReturnType<FollowDeps['sellers']>> = { found: [], complete: false };
-    try { if (list.follows.length) found = await this.#d.sellers([...list.follows]); else found = { found: [], complete: true }; } catch { /* as if nobody answered */ }
+    try { if (list.follows.length) found = await this.#d.sellers([...list.follows], () => era === this.#era); else found = { found: [], complete: true }; } catch { /* as if nobody answered */ }
     if (era !== this.#era) return;
     const following = new Set(list.follows), newest = new Map<string, Pick<Product, 'market' | 'createdAt'>>();
     for (const p of found.found) {
@@ -221,7 +240,7 @@ export class Follows {
       if (!before || p.createdAt > before.createdAt) newest.set(p.pubkey, p);
     }
     // Not everyone answered: those already known to sell stay, unless they are no longer followed.
-    const shops = new Map<string, FollowedShop>((found.complete ? [] : this.#record?.shops ?? []).filter((s) => following.has(s.pubkey)).map((s) => [s.pubkey, s]));
+    const shops = new Map<string, FollowedShop>((found.complete ? [] : had?.shops ?? []).filter((s) => following.has(s.pubkey)).map((s) => [s.pubkey, s]));
     for (const [pubkey, p] of newest) shops.set(pubkey, { pubkey, market: p.market });
     this.#save({ owner, list, readAt: this.#now(), shops: this.#ordered([...shops.values()], list.follows) });
   }
@@ -234,7 +253,7 @@ export class Follows {
     for (const p of products) {
       if (p.test || known.has(p.pubkey) || !this.#following.has(p.pubkey)) continue;
       known.add(p.pubkey);
-      more.push({ pubkey: p.pubkey, market: p.market });
+      more.push({ pubkey: p.pubkey, market: p.market, seen: true });
     }
     if (more.length) this.#save({ ...r, shops: this.#ordered([...r.shops, ...more], r.list.follows) });
   }
@@ -252,20 +271,17 @@ export class Follows {
 
   #save(r: FollowRecord): void {
     const before = this.#record;
+    // Signed out or switched off in another window, before this one heard: nothing is put back.
+    if (!this.#d.setting.load() || (this.#d.stored && this.#d.stored() !== r.owner)) {
+      this.#era++;
+      this.#reading = null;
+      this.#set(null);
+      if (before) this.#d.onChange(true);
+      return;
+    }
     this.#set(r);
     this.#d.store.save(r);
-    const same = before && before.list.id === r.list.id && before.shops.length === r.shops.length && before.shops.every((s, i) => s.pubkey === r.shops[i]!.pubkey);
+    const same = before && before.list.id === r.list.id && before.shops.length === r.shops.length && before.shops.every((s, i) => s.pubkey === r.shops[i]!.pubkey && !!s.seen === !!r.shops[i]!.seen);
     if (!same) this.#d.onChange(false);
   }
-}
-
-/**
- * A list with what the followed shops list first, otherwise in the order it came, and the same for
- * what comes later. Only the order changes: nothing is added, and nothing is let through.
- */
-export function followedFirst(list: Listings, following: () => ReadonlySet<string>): Listings {
-  const set = following();
-  if (!set.size) return list;
-  const out = [...list.filter((p) => set.has(p.pubkey)), ...list.filter((p) => !set.has(p.pubkey))];
-  return Object.assign(out, list.partial ? { partial: list.partial } : {}, list.later ? { later: list.later.then((l) => followedFirst(l, following)) } : {});
 }

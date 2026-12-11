@@ -14,9 +14,12 @@ const ME_SK = generateSecretKey(), ME = getPublicKey(ME_SK);
 const item = (title: string, shop = 0, at = NOW, extra: string[][] = []) => signed(shops[shop]!, 30402, [['d', title], ['title', title], ['price', '15000', 'SATS'], ['image', 'https://img.example/a.jpg'], ...extra], '', at);
 const set = (kind: string, n: number, from = 0) => Array.from({ length: n }, (_, i) => item(`${kind} ${from + i}`, (from + i) % 12, NOW - i, [['t', kind]]));
 const own = (shop: number, n: number, name: string) => Array.from({ length: n }, (_, i) => item(`${name} ${i}`, shop, NOW - 5000 - i));
-/** I follow 2, 3 and 4 (4 is saved too), and 6, who sells nothing. */
-const myList = () => signed(ME_SK, 3, [pk(2), pk(3), pk(4), getPublicKey(generateSecretKey())].map((k) => ['p', k]), '', NOW - 50);
-const PLEB = 'relay.plebeian.market';
+/** A followed seller who is quiet: nothing of theirs is in the default fixture. */
+const QUIET_SK = generateSecretKey(), QUIET = getPublicKey(QUIET_SK);
+/** I follow 2, 3 and 4 (4 is saved too), and the quiet one. */
+const myList = (keys = [pk(2), pk(3), pk(4), QUIET], at = NOW - 50) => signed(ME_SK, 3, keys.map((k) => ['p', k]), '', at);
+const PLEB = 'relay.plebeian.market', CONDUIT = 'relay.conduit.market', DITTO = 'relay.ditto.pub', DAMUS = 'relay.damus.io';
+const listingAsks = (who: string) => asked.filter((f) => f.kinds?.includes(30402) && f.authors?.includes(who));
 
 let stop: (() => void) | undefined, app: AppState, flush: () => void, asked: Filter[], sent: string[];
 async function start(relays: Record<string, FakeRelay>, at = '/') {
@@ -178,5 +181,129 @@ describe('signed out', () => {
     await start({ [PLEB]: relay() });
     await pass(9000);
     expect(contactReads()).toHaveLength(reads);
+  });
+});
+
+describe('after the review', () => {
+  it('stops asking which follows sell as soon as it is switched off (or signed out): not one more batch', async () => {
+    const many = Array.from({ length: 700 }, () => getPublicKey(generateSecretKey()));
+    localStorage.setItem('sofa-market:identity', ME);
+    await start({ [PLEB]: { events: [...set('home', 24), myList([...many, pk(2)])], after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40 ? 3000 : 10; }) as never } });
+    const batches = () => asked.filter((f) => f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40).length;
+    await pass(2000);
+    expect(batches()).toBe(2); // the first two of five, waiting for their answer
+    app.setUseFollows(false);
+    await pass(30_000);
+    expect(batches()).toBe(2);
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+  });
+
+  it('a window that hasn’t heard of a sign-out elsewhere puts nothing back, and then signs out too', async () => {
+    signedIn();
+    await start({ [PLEB]: relay() });
+    await pass(9000);
+    expect(app.follows.shops).toHaveLength(3);
+    // Another window signs out: it clears these, and this one hears of it a moment later.
+    localStorage.removeItem('sofa-market:identity'); localStorage.removeItem('sofa-market:follows');
+    app.follows.seen([{ pubkey: QUIET, market: 'gamma', test: false }]);
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' }));
+    await pass(100);
+    expect(app.userPubkey).toBe('');
+    expect(app.follows.shops).toEqual([]);
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+  });
+
+  it('“Use who I follow on Nostr” switched off in another window is off in this one too', async () => {
+    signedIn();
+    await start({ [PLEB]: relay() });
+    await pass(9000);
+    localStorage.setItem('sofa-market:use-follows', 'off'); localStorage.removeItem('sofa-market:follows');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' }));
+    await pass(9000);
+    expect(app.follows.on).toBe(false);
+    expect(app.follows.shops).toEqual([]);
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    expect(row('From shops you follow')).toBeUndefined();
+  });
+
+  it('signing out leaves nothing on Home, or kept for next time, that was read only for the shops followed', async () => {
+    signedIn();
+    // This relay only answers questions about given shops: its listings come to Home only through the followed row.
+    const followOnly: FakeRelay = { events: own(2, 6, 'Two').map((e, i) => signed(shops[2]!, 30402, e.tags, '', NOW + 10 - i)), after: ((f: Filter) => (f.authors ? 10 : 'silent')) as never };
+    await start({ [PLEB]: relay([...set('home', 3), myList()]), [DITTO]: followOnly }); // little for everybody, so there is room
+    await pass(12_000);
+    expect(row('Just listed')!.cards.some((t) => t.startsWith('Two'))).toBe(true); // the fixture does what it says
+    expect(localStorage.getItem('sofa-market:last-visit')).toContain('Two ');
+    expect(await app.signOut()).toBe(true);
+    // At once, not only once Home has saved again.
+    expect(localStorage.getItem('sofa-market:last-visit') ?? '').not.toContain('Two ');
+    app.router.tabTo({ name: 'home' });
+    await pass(12_000);
+    expect(row('Just listed')!.cards.length).toBeGreaterThan(0);
+    expect(rows().flatMap((r) => r.cards).some((t) => t.startsWith('Two'))).toBe(false);
+    expect(localStorage.getItem('sofa-market:last-visit') ?? '').not.toContain('Two ');
+  });
+
+  it('a newer list changes who is in the followed row and its “See all”, and an empty one takes the row away', async () => {
+    signedIn();
+    const r = relay();
+    await start({ [PLEB]: r });
+    await pass(9000);
+    expect(row('From shops you follow')!.cards.some((t) => t.startsWith('Two'))).toBe(true);
+    r.events.push(myList([pk(3), pk(4)], NOW - 20));
+    const read = app.follows.refresh(true); await pass(9000); await read;
+    expect(row('From shops you follow')!.cards.length).toBeGreaterThan(0);
+    // Only shop 3's now (its "home" listings too): none of shop 2's.
+    expect(row('From shops you follow')!.cards.every((t) => t.startsWith('Three') || Number(t.split(' ')[1]) % 12 === 3)).toBe(true);
+    asked = [];
+    void app.visit().all('followed'); await pass(3000);
+    expect(asked.some((f) => f.kinds?.includes(30402) && f.authors?.length === 1 && f.authors[0] === pk(3))).toBe(true);
+    expect(listingAsks(pk(2))).toEqual([]);
+    r.events.push(myList([], NOW - 10));
+    const again = app.follows.refresh(true); await pass(9000); await again;
+    expect(row('From shops you follow')).toBeUndefined();
+  });
+
+  it('Search: the shops you follow come first across every answer, and the focused card keeps the focus', async () => {
+    localStorage.setItem('sofa-market:identity', ME);
+    const plain = Array.from({ length: 6 }, (_, i) => item(`home plain ${i}`, 5 + i, NOW - i, [['t', 'home']]));
+    const theirs = Array.from({ length: 4 }, (_, i) => item(`home Two ${i}`, 2, NOW - 100 - i, [['t', 'home']]));
+    const relays = () => ({ [PLEB]: relay([...plain, myList()]), [CONDUIT]: { events: theirs, after: ((f: Filter) => (f.authors ? 10 : 4000)) as never } });
+    await start(relays());
+    await pass(12_000);
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
+    await start(relays(), '/?q=home');
+    await pass(1500);
+    const titles = () => [...document.querySelectorAll('.content .card .title')].map((t) => t.textContent!);
+    expect(titles().every((t) => t.startsWith('home plain'))).toBe(true); // the slow relay hasn't answered yet
+    // The viewer has moved (a key press): from then on the focus is theirs, on the second card.
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); flush();
+    const card = document.querySelectorAll<HTMLElement>('.content .card')[1]!;
+    card.focus();
+    await pass(12_000);
+    expect(titles()).toHaveLength(10);
+    expect(titles().slice(0, 4).every((t) => t.startsWith('home Two'))).toBe(true);
+    expect(document.activeElement).toBe(card);
+    expect(card.isConnected).toBe(true);
+  });
+
+  it('a followed seller found only by opening its shop is never asked about for Home', async () => {
+    signedIn();
+    // Only a question about that one shop finds the quiet seller's listing.
+    const quiet: FakeRelay = { events: [signed(QUIET_SK, 30402, [['d', 'q'], ['title', 'Quiet pot'], ['price', '15000', 'SATS'], ['image', 'https://img.example/a.jpg']], '', NOW - 7000)], after: ((f: Filter) => (f.authors?.length === 1 ? 10 : 'silent')) as never };
+    await start({ [PLEB]: relay(), [DAMUS]: quiet });
+    await pass(12_000);
+    expect(app.follows.shops.map((s) => s.pubkey)).not.toContain(QUIET);
+    app.router.push({ name: 'shop', pubkey: QUIET }); await pass(9000);
+    expect(app.follows.shops.map((s) => s.pubkey)).toContain(QUIET); // shown in Shops from now on
+    // The next start: Home asks only about the shops found by asking about the whole list.
+    asked = [];
+    await start({ [PLEB]: relay(), [DAMUS]: quiet });
+    await pass(12_000);
+    expect(row('From shops you follow')).toBeDefined();
+    expect(listingAsks(QUIET)).toEqual([]);
+    app.router.tabTo({ name: 'shops' }); await pass(9000);
+    expect(shopsPage()[0]!.shops.map((s) => s.pubkey)).toContain(QUIET);
   });
 });

@@ -13,7 +13,7 @@ import { isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
-import { followedFirst, Follows, localFollowStore, localFollowSwitch } from './market/follows';
+import { Follows, localFollowStore, localFollowSwitch } from './market/follows';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
 import { inStock, KIND, type Market, type MerchantProfile, type Product } from './market/model';
@@ -47,6 +47,7 @@ const RESUME_EVERY_MS = 60_000;
 /** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
 const MAX_ACCOUNT_OUTCOMES = 16;
 const IDENTITY_KEY = 'sofa-market:identity';
+const FOLLOW_SWITCH = 'sofa-market:use-follows';
 const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
@@ -86,10 +87,11 @@ export class AppState {
    * Only read: nothing is published or signed. Forgotten on sign-out.
    */
   follows = new Follows({
-    store: localFollowStore(), setting: localFollowSwitch(),
+    store: localFollowStore(), setting: localFollowSwitch(FOLLOW_SWITCH),
     read: (owner) => queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }),
-    sellers: (pubkeys) => this.#sellers(pubkeys),
+    sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
     onChange: (reset) => this.#followsChanged(reset),
+    stored: () => this.#storedIdentity(),
   });
   /** Bumped when the shops followed, or the setting, change. */
   followTick = $state(0);
@@ -177,9 +179,13 @@ export class AppState {
     warmUp([...this.config.profileRelays, ...this.config.readRelays]);
     void this.refreshRates();
     void this.refreshDictation();
+    // Another window signed out, or in with another key, or changed the follows setting (null: its storage was cleared).
+    window.addEventListener('storage', (e) => {
+      if (e.key !== null && e.key !== FOLLOW_SWITCH && e.key !== (ORDERING ? SESSION_KEY : IDENTITY_KEY)) return;
+      if (ORDERING) { if (e.key !== FOLLOW_SWITCH) this.followSession(); this.follows.sync(); }
+      else this.#followOtherWindows();
+    });
     if (!ORDERING) return;
-    // Another window signed out, or in with another key (null: its storage was cleared).
-    window.addEventListener('storage', (e) => { if (e.key === SESSION_KEY || e.key === null) this.followSession(); });
     void this.openOrders();
   }
 
@@ -267,11 +273,13 @@ export class AppState {
   #accountRelays(): string[] { return [...new Set([...this.config.readRelays, ...this.config.profileRelays])]; }
 
   /** Which of these keys sell here: their listings, asked for 150 keys at a time (two questions at once). */
-  async #sellers(pubkeys: string[]): Promise<{ found: Product[]; complete: boolean }> {
+  async #sellers(pubkeys: string[], alive: () => boolean): Promise<{ found: Product[]; complete: boolean }> {
     const all = [...new Set(pubkeys)].sort(), batches: string[][] = [], found: Product[] = [];
     let complete = true;
     for (let i = 0; i < all.length; i += FOLLOW_BATCH) batches.push(all.slice(i, i + FOLLOW_BATCH));
     for (let i = 0; i < batches.length; i += 2) {
+      // Signed out, another account, or switched off meanwhile: not one more key is asked about.
+      if (!alive()) return { found: [], complete: false };
       await Promise.all(batches.slice(i, i + 2).map(async (batch) => {
         try {
           let list = await this.catalog.byShops(batch, 300);
@@ -286,9 +294,30 @@ export class AppState {
 
   #followsChanged(reset: boolean): void {
     this.followTick++;
-    // Taken away (signed out, or switched off): Home is laid out again without them, at once.
-    if (reset) this.#startOver();
-    else this.#visit?.follow();
+    if (!reset) { this.#visit?.follow(); return; }
+    // Taken away (signed out, another account, switched off): Home starts again from what is read for
+    // everybody. Nothing read only for those shops stays, on screen or kept for next time.
+    localShelfStore().clear();
+    this.#stopSuggesting();
+    this.#visit?.withdraw('suggested');
+    this.#visit?.reset();
+  }
+
+  /** Who this TV's storage says is signed in now: another window may have changed it. */
+  #storedIdentity(): string {
+    try {
+      if (!ORDERING) return localStorage.getItem(IDENTITY_KEY) ?? '';
+      const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
+      return isSavedSession(saved) ? saved.userPubkey : '';
+    } catch { return ''; }
+  }
+
+  /** Another window signed in, out, or changed "Use who I follow on Nostr" (ordering off: ordering on has followSession). */
+  #followOtherWindows(): void {
+    const who = this.#storedIdentity();
+    if (!isKey(who)) { if (this.userPubkey) void this.leave(); }
+    else if (who !== this.userPubkey) { this.#session++; this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
+    this.follows.sync();
   }
 
   /** "Use who I follow on Nostr". */
@@ -296,9 +325,6 @@ export class AppState {
 
   /** Shops followed on Nostr that sell here, most recently followed first (none signed out, or switched off). */
   followedShops(): readonly { pubkey: string; market: Market }[] { void this.followTick; return this.follows.shops; }
-
-  /** Search's results with the shops you follow first. Only the order changes. */
-  followedFirst(list: Promise<Listings>): Promise<Listings> { return list.then((l) => followedFirst(l, () => this.follows.following)); }
 
   /** For suggestions: a weaker sign than a saved shop. */
   #followedLiked(): Liked[] {
@@ -332,7 +358,9 @@ export class AppState {
     return (this.#visit = new Visit({
       catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
       favourites: () => this.favourites.shops.map((f) => f.pubkey),
-      followed: () => this.follows.shops.map((s) => s.pubkey), following: () => this.follows.following,
+      // Only those found by asking about the whole list: never one that was merely opened, so what Home
+      // asks for doesn't depend on what was looked at.
+      followed: () => this.follows.discovered.map((s) => s.pubkey), following: () => this.follows.following,
       viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
       names: (pubkeys) => this.faces.want(pubkeys), focused: focusedKey,
       ...(this.config.curatorPubkey ? { featured: () => this.catalog.featured() } : {}),

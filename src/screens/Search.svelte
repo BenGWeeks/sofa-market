@@ -27,8 +27,10 @@
     typing = false;
     // Let go of the button that started this, so the first result can take focus.
     (document.activeElement as HTMLElement | null)?.blur();
-    // Shops you follow first (signed in): only the order changes, the same listings show.
-    const ask = () => app.followedFirst(app.fitting(app.catalog.search(query), (p) => matchesQuery(p, query))), about = `${query}\n${app.place.about}`;
+    // Shops you follow first (signed in), across every answer: only the order changes, the same listings show.
+    const following = app.follows.following;
+    live.lead = following.size ? (p) => following.has(p.pubkey) : null;
+    const ask = () => app.fitting(app.catalog.search(query), (p) => matchesQuery(p, query)), about = `${query}\n${app.place.about}`;
     await (again ? live.open(ask, (l) => app.catalog.standing(l), about) : live.read(ask, about));
   }
 

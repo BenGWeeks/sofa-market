@@ -31,13 +31,22 @@ export class LiveList {
   #run = 0;
   #at = 0;
   #about = '';
+  /**
+   * Those that go first, whenever they come (Search: the shops you follow). A late one joins the end of
+   * that group, so the cards after it move along one; the card that has the focus keeps it.
+   */
+  lead: ((p: Product) => boolean) | null = null;
+  #first<T extends Product>(list: T[]): T[] {
+    const lead = this.lead;
+    return lead ? [...list.filter(lead), ...list.filter((p) => !lead(p))] : list;
+  }
 
   /** Call from an effect: it looks again whenever there are more listings, or more is known about them. */
   fit(place: Place, focused = ''): void {
     const { shown, unsaid } = place.pick(this.products), about = `${this.#run}\n${place.about}`, products = this.products;
     untrack(() => {
       const here = new Set(products.map((p) => p.address)), fits = new Set(shown.map((p) => p.address));
-      const next = about === this.#fitted ? extend(this.shown.filter((p) => here.has(p.address) && (fits.has(p.address) || focused.endsWith(p.address))), shown) : shown;
+      const next = this.#first(about === this.#fitted ? extend(this.shown.filter((p) => here.has(p.address) && (fits.has(p.address) || focused.endsWith(p.address))), shown) : shown);
       this.#fitted = about;
       if (next.length !== this.shown.length || next.some((p, i) => p !== this.shown[i])) this.shown = next;
       this.unsaid = Math.max(0, unsaid);
@@ -66,8 +75,8 @@ export class LiveList {
       this.products = [];
       this.first = 0;
       for (;;) {
-        if (this.products.length) this.products = extend(this.products, list);
-        else { this.products = [...list]; this.first = list.length; }
+        if (this.products.length) this.products = this.#first(extend(this.products, list));
+        else { this.products = this.#first([...list]); this.first = list.length; }
         if (this.products.length) this.loading = false;
         if (!list.later) break;
         list = await list.later;

@@ -2,9 +2,8 @@
 import type { NostrEvent } from 'nostr-tools/core';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { describe, expect, it, vi } from 'vitest';
-import { listed } from '../src/lib/market/catalog';
 import {
-  AHEAD_S, cleanRecord, followedFirst, Follows, followsOf, MAX_FOLLOWS, newestList, REFRESH_MS, RETRY_MS,
+  AHEAD_S, cleanRecord, Follows, followsOf, MAX_FOLLOWS, newestList, REFRESH_MS, RETRY_MS,
   type FollowDeps, type FollowRecord, type FollowStore, type SwitchStore,
 } from '../src/lib/market/follows';
 import type { Product } from '../src/lib/market/model';
@@ -35,7 +34,7 @@ function make(over: Partial<FollowDeps> & { events?: NostrEvent[]; sells?: Produ
   const read = vi.fn(over.read ?? (async () => over.events ?? []));
   // Like a relay, it may send more than was asked about.
   const sellers = vi.fn(over.sellers ?? (async () => ({ found: over.sells ?? [], complete: over.complete ?? true })));
-  const f = new Follows({ store, setting: flag, read, sellers, onChange: (reset) => changes.push(reset), now: () => now });
+  const f = new Follows({ store, setting: flag, read, sellers, onChange: (reset) => changes.push(reset), now: () => now, ...(over.stored ? { stored: over.stored } : {}) });
   return { f, store: store as ReturnType<typeof memory>, flag, read, sellers, changes, later: (ms: number) => { now += ms; } };
 }
 
@@ -168,6 +167,88 @@ describe('shops you follow', () => {
   });
 });
 
+describe('what can’t happen behind the viewer’s back', () => {
+  it('stops asking about the follows the moment the list is no longer wanted', async () => {
+    const asked: boolean[] = [];
+    let alive: (() => boolean) | undefined, go!: () => void;
+    const t = make({ events: [list([key(1)])], sellers: async (_k, still) => { alive = still; asked.push(still()); await new Promise<void>((r) => { go = r; }); return { found: [], complete: true }; } });
+    t.f.start(ME);
+    await vi.waitFor(() => expect(alive).toBeDefined());
+    expect(alive!()).toBe(true);
+    t.f.setOn(false);
+    expect(alive!()).toBe(false);
+    go();
+    // The same for signing out and for another account.
+    for (const leave of [(f: Follows) => f.forget(), (f: Follows) => f.start(getPublicKey(generateSecretKey()))]) {
+      let still: (() => boolean) | undefined;
+      const u = make({ events: [list([key(1)])], sellers: async (_k, a) => { still = a; return new Promise(() => {}); } });
+      u.f.start(ME);
+      await vi.waitFor(() => expect(still).toBeDefined());
+      leave(u.f);
+      expect(still!()).toBe(false);
+    }
+  });
+
+  it('puts nothing back for an account another window has signed out, or with the setting switched off there', async () => {
+    let stored = ME;
+    const t = make({ events: [list([key(1), key(2)])], sells: [product(1)], stored: () => stored });
+    t.f.start(ME); await t.f.refresh();
+    expect(t.store.kept()).not.toBeNull();
+    // The other window signed out: it cleared storage, and this one hasn't heard yet.
+    stored = ''; t.store.clear();
+    t.f.seen([product(2)]);
+    expect(t.store.kept()).toBeNull();
+    expect(t.f.shops).toEqual([]);
+    expect(t.changes.at(-1)).toBe(true);
+    // Switched off there.
+    const flag = setting(), u = make({ setting: flag, events: [list([key(1), key(2)])], sells: [product(1)] });
+    u.f.start(ME); await u.f.refresh();
+    flag.on = false; u.store.clear();
+    u.later(REFRESH_MS); await u.f.refresh(true);
+    expect(u.store.kept()).toBeNull();
+    u.f.sync();
+    expect(u.f.on).toBe(false);
+    expect(u.f.shops).toEqual([]);
+  });
+
+  it('a seller found only because one of its listings was opened is shown, but not asked about for Home', async () => {
+    const t = make({ events: [list([key(1), key(2)])], sells: [product(1)] });
+    t.f.start(ME); await t.f.refresh();
+    t.f.seen([product(2)]);
+    expect(t.f.shops.map((s) => s.pubkey)).toEqual([key(2), key(1)]);
+    expect(t.f.discovered.map((s) => s.pubkey)).toEqual([key(1)]);
+    // Kept as such, and read back as such.
+    const again = make({ store: t.store });
+    again.f.start(ME);
+    expect(again.f.discovered.map((s) => s.pubkey)).toEqual([key(1)]);
+    // Once asking about the whole list finds it, it is one Home asks about too.
+    t.sellers.mockImplementation(async () => ({ found: [product(1), product(2)], complete: true }));
+    t.later(REFRESH_MS); await t.f.refresh();
+    expect(t.f.discovered.map((s) => s.pubkey)).toEqual([key(2), key(1)]);
+  });
+
+  it('a kept list dated ahead isn’t believed either, whatever the clock said when it was kept', async () => {
+    const record = (at: number): FollowRecord => ({ owner: ME, list: { id: key(7), at, follows: [key(1)] }, readAt: NOW, shops: [{ pubkey: key(1), market: 'gamma' }] });
+    expect(cleanRecord(record(NOW_S + AHEAD_S + 1), NOW)).toBeNull();
+    expect(cleanRecord(record(NOW_S + AHEAD_S), NOW)).not.toBeNull();
+    // Kept while the clock was a day ahead; the clock is put right; the real list is read.
+    const store = memory(record(NOW_S + 86_400));
+    const t = make({ store, events: [list([key(2)], NOW_S - 100)], sells: [product(2)] });
+    t.f.start(ME);
+    await t.f.refresh();
+    expect(t.f.follows).toEqual([key(2)]);
+    // And one already in memory when the clock is put right is replaced by a forced read.
+    const ahead = list([key(3)], NOW_S + 86_400 - 10);
+    const u = make({ now: () => NOW + 86_400_000, events: [ahead], sells: [product(3)] });
+    u.f.start(ME); await u.f.refresh();
+    expect(u.f.follows).toEqual([key(3)]);
+    u.later(-86_400_000);
+    u.read.mockImplementation(async () => [ahead, list([key(4)], NOW_S - 5)]);
+    await u.f.refresh(true);
+    expect(u.f.follows).toEqual([key(4)]);
+  });
+});
+
 describe('signing out, another account, and the setting', () => {
   it('signing out forgets the list here and in storage, and an answer that comes later is ignored', async () => {
     let answer!: (evs: NostrEvent[]) => void;
@@ -257,17 +338,6 @@ describe('what following changes', () => {
     const one = Array.from({ length: 10 }, (_, i) => product(500, { address: `30402:${key(500)}:${i}`, title: `Pot ${i}` }));
     const row = new Arranger('seed', NOW_S, new Set([key(500)])).add([], [...one, ...pool], { id: 'art' });
     expect(row.filter((p) => p.pubkey === key(500))).toHaveLength(2);
-  });
-
-  it('Search: the followed shops’ results first, otherwise as they came, the later ones too; nothing added', async () => {
-    const a = product(1), b = product(2), c = product(3), d = product(4);
-    const later = listed([a, b, c, d]);
-    const got = followedFirst(listed([a, b, c], Promise.resolve(true), Promise.resolve(later)), () => new Set([key(3), key(9)]));
-    expect(got.map((p) => p.pubkey)).toEqual([key(3), key(1), key(2)]);
-    expect(await got.partial).toBe(true);
-    expect((await got.later!).map((p) => p.pubkey)).toEqual([key(3), key(1), key(2), key(4)]);
-    const none = listed([a, b]);
-    expect(followedFirst(none, () => new Set())).toBe(none);
   });
 
   it('suggestions: a followed shop is a weaker sign than a saved one, and says so', () => {
