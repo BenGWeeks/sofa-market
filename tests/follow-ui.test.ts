@@ -63,9 +63,13 @@ class Net implements RelayReader {
   }
 }
 
-type PhoneMode = 'sign' | 'silent' | 'hang' | 'refuse';
+type PhoneMode = 'sign' | 'silent' | 'hang' | 'refuse' | 'switched';
 let stop: (() => void) | undefined, app: AppState, flush: () => void, net: Net, locks: FakeLocks, reloads = 0;
 let phoneMode: PhoneMode = 'sign';
+/** 'unconfirmed': sent, but no relay says OK. */
+let publishMode: 'ok' | 'unconfirmed' = 'ok';
+/** Follow-list reads when the phone answered ("switched"). */
+let readsWhenSigned = -1;
 /** The app's own (each start loads the app afresh). */
 let PhoneSilent: typeof Silent;
 const asked: { account: Account; template: EventTemplate; signal?: AbortSignal }[] = [];
@@ -97,11 +101,13 @@ async function start(relays: Record<string, FakeRelay>, at = '/', mocks: { phone
       asked.push({ account, template: structuredClone(template), signal: options.signal });
       if (phoneMode === 'silent') throw new PhoneSilent();
       if (phoneMode === 'refuse') throw new Error('rejected on the phone');
+      if (phoneMode === 'switched') { localStorage.setItem('sofa-market:identity', B); readsWhenSigned = net.reads; } // another window switched meanwhile
       if (phoneMode === 'hang') await new Promise((_r, no) => options.signal?.addEventListener('abort', () => no(options.signal!.reason), { once: true }));
       return finalizeEvent(structuredClone(template), account.pubkey === B ? B_SK : ME_SK);
     },
     publish: async (event: VerifiedEvent, to: string[], options?: PublishOptions): Promise<PublishResult> => {
       if (options?.mayPublish && !options.mayPublish()) return { ok: [], failed: to, sent: [] };
+      if (publishMode === 'unconfirmed') return { ok: [], failed: to, sent: to, rejected: [] };
       published.push({ event, relays: to });
       net.list = event;
       return { ok: to, failed: [], sent: to, rejected: [] };
@@ -138,7 +144,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'requestAnimationFrame', 'performance'] });
   vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
   localStorage.clear(); sessionStorage.clear();
-  net = new Net(); locks = new FakeLocks(); reloads = 0; phoneMode = 'sign';
+  net = new Net(); locks = new FakeLocks(); reloads = 0; phoneMode = 'sign'; publishMode = 'ok'; readsWhenSigned = -1;
   asked.length = 0; published.length = 0;
   Element.prototype.scrollTo ??= () => {};
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} } as unknown as typeof IntersectionObserver;
@@ -273,6 +279,21 @@ describe('Follow and Unfollow, on the shop’s page', () => {
     expect(reloads).toBeGreaterThan(0);
   });
 
+  it('another window switches accounts while the phone signs: once it answers, nothing more is read or sent for the old account', async () => {
+    signIn(ME, { others: [B] });
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    await openShop(5);
+    phoneMode = 'switched';
+    followButton()!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    expect(asked).toHaveLength(1);
+    expect(net.reads).toBe(readsWhenSigned); // not even the read before sending
+    expect(published).toHaveLength(0);
+    expect(toasts()).not.toContain(`Following ${NAME}`);
+  });
+
   it('Follow is in this build, and only kind 3 is ever asked of the phone', async () => {
     const { FOLLOWING } = await import('../src/lib/features');
     expect(FOLLOWING).toBe(true);
@@ -389,6 +410,20 @@ describe('Favourite shops, from Nostr follows (and what was saved on this TV)', 
     expect(localStorage.getItem('sofa-market:favourite-shops')).toBeNull();
   });
 
+  it('a Follow no relay has confirmed yet: the shop stays under "Saved on this TV" (and on this TV) until one does', async () => {
+    signIn();
+    saved([5]);
+    net.list = listOf([pk(2)], NOW - 50);
+    await start(relay(net.list));
+    await pass(12_000);
+    publishMode = 'unconfirmed';
+    followButton(document.querySelector<HTMLElement>(`[data-key="saved-${pk(5)}"]`)!)!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    expect(asked).toHaveLength(1);
+    expect(document.querySelector(`[data-key="saved-${pk(5)}"]`)).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem('sofa-market:favourite-shops')!).map((f: { pubkey: string }) => f.pubkey)).toEqual([pk(5)]);
+  });
+
   it('"Forget these" clears what was saved on this TV', async () => {
     signIn();
     saved([5, 4]);
@@ -409,6 +444,7 @@ describe('Favourite shops, from Nostr follows (and what was saved on this TV)', 
     await start(relay(net.list));
     await pass(12_000);
     expect(document.querySelector('[data-key^="fav-"], [data-key^="saved-"]')).toBeNull();
+    expect(app.savedOnTv()).toEqual([]); // not only hidden: none offered
     expect(row('New from shops you follow')).toBeUndefined();
     await openShop(5);
     followButton()!.click(); await settle();
