@@ -345,7 +345,7 @@ can reach a relay, a wallet server or a price API.
 
 1. Copy the repo to the TV PC (for example `~/GitHub/sofa-market`), then build it:
    ```sh
-   npm install && npm run build
+   npm install && npm run build && node scripts/check-build.ts
    npm run model   # optional, once (127 MB): for "Suggested for you"
    ```
 2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
@@ -360,7 +360,7 @@ can reach a relay, a wallet server or a price API.
    ```
    If `node` comes from fnm or nvm, systemd won't find it: put the full path from
    `command -v node` in `ExecStart`. `npm run serve` runs the same server by hand.
-   (`npm run preview` also works for a quick try, but Vite says not to use it in production.)
+   (`npm run preview` is Vite's own server: it skips the ordering guard, so never use it on the TV.)
 3. Add a tile to Sofa's `config.toml`:
    ```toml
    [[apps]]
@@ -376,7 +376,7 @@ can reach a relay, a wallet server or a price API.
    The remote's Back goes back one screen, or closes a dialog. On the home screen it returns
    to Sofa.
 
-After a rebuild, the service picks up the new `dist/` with no restart needed. If `scripts/`
+After a rebuild (`npm run build && node scripts/check-build.ts`), the service picks up the new `dist/` with no restart needed; it checks the ordering marker on every page, and answers 503 for a build that may order. If `scripts/`
 changed, restart it: `systemctl --user restart sofa-market.service`.
 
 ## Safety
@@ -408,7 +408,8 @@ already holds a live order, such a build goes on sending what that order still o
 Every build says which it is in a `<meta name="sofa-market-ordering">` tag in `index.html`. `npm run check`
 ends with `scripts/check-build.ts`, which fails if that tag isn't `off`, if any ordering-only screen or
 button text is in `dist/`, or if the real app isn't there; and `npm run serve` refuses to serve a `dist/` that
-isn't marked `off` (a developer testing ordering can pass `--allow-ordering-build`).
+isn't marked `off`, on every page and not only at startup (a developer testing ordering can pass
+`--allow-ordering-build`). A refused start exits with status 78, which the systemd unit won't retry.
 
 The rest of this section describes that code. It does little and refuses a lot, on purpose.
 

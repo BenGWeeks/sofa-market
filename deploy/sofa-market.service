@@ -13,6 +13,8 @@ After=default.target
 [Service]
 ExecStart=/usr/bin/env node %h/GitHub/sofa-market/scripts/serve.mjs --port 8742
 Restart=on-failure
+# 78: serve.mjs refused a build that may order (see README). Retrying can't fix it, so don't.
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=default.target

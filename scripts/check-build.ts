@@ -3,8 +3,10 @@
 // repo's own dist/ (nothing in the environment can point it elsewhere); the tests call scanBuild
 // on made-up builds. (Modelled on Sofa Live's and Sofa Podcasts' scripts/check-build.ts.)
 //
-// - index.html must carry <meta name="sofa-market-ordering" content="off">, which vite.config.ts
-//   writes into every build: a build made with SOFA_MARKET_ORDERING set says "on" instead.
+// - index.html must carry exactly one <meta name="sofa-market-ordering" content="off"> (the same check
+//   scripts/serve.mjs makes), which vite.config.ts writes into every build: a build made with
+//   SOFA_MARKET_ORDERING set says "on" instead. The strings are ASCII, so no escaping can hide them.
+// - There must be no sourcemaps: they keep the source of code the build dropped.
 // - The app is what index.html loads (comments taken out): its module script, then every script
 //   and stylesheet reachable from it. That app must be there ("Buy on your phone" is its own
 //   marker), or the scan has looked at the wrong thing.
@@ -12,6 +14,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { markerRefusal } from './serve.mjs';
 
 export const DIST = join(fileURLToPath(new URL('..', import.meta.url)), 'dist');
 
@@ -21,16 +24,14 @@ export const ORDERING_ONLY = [
   'Add to cart',
   'Your cart is empty',
   'No orders yet',
-  'Checkout · ',
   'Place order',
-  'Approve it on your phone…',
-  'Leave for ',
+  'Approve it on your phone',
+  'This TV is still placing your last order',
+  'Orders you place from this TV appear here',
   'order-payment',
 ];
-/** Strings the app itself must hold: it is really there. */
-export const APP_MARKERS = ['Buy on your phone'];
-/** What vite.config.ts writes into index.html (see there). */
-export const LOCKED_MARKER = /<meta\s+name=["']sofa-market-ordering["']\s+content=["']off["']\s*\/?>/i;
+/** Strings the app itself must hold, in the locked build: it is really there. */
+export const APP_MARKERS = ['Buy on your phone', 'See it on your phone', 'Private keys (nsec) are never accepted'];
 
 export interface ScanResult {
   problems: string[];
@@ -52,7 +53,8 @@ export function scanBuild(dir: string): ScanResult {
   const index = join(dir, 'index.html');
   // Comments taken out first: a commented-out <script> or <meta> loads or says nothing.
   const html = (existsSync(index) ? readFileSync(index, 'utf8') : '').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-  if (!LOCKED_MARKER.test(html)) problems.push('index.html lacks <meta name="sofa-market-ordering" content="off">: this build was made with SOFA_MARKET_ORDERING set (or is not from this repo\'s vite.config.ts)');
+  const marker = markerRefusal(html);
+  if (marker) problems.push(marker);
   const entries = [...html.matchAll(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)].map((m) => inBuild(m[1]!, index)).filter((f): f is string => !!f);
   if (!entries.length) problems.push('index.html loads no app (no module script found in the build)');
   const styles = [...html.matchAll(/<link\b[^>]*\brel=["'](?:stylesheet|modulepreload)["'][^>]*\bhref=["']([^"']+)["'][^>]*>/gi)].map((m) => inBuild(m[1]!, index)).filter((f): f is string => !!f);
@@ -74,11 +76,14 @@ export function scanBuild(dir: string): ScanResult {
   for (const s of APP_MARKERS) if (!app.includes(s)) problems.push(`the app index.html loads lacks "${s}"`);
 
   const files = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
+  const sourcemaps: string[] = [];
   for (const file of existsSync(dir) ? files(dir) : []) {
-    if (!/\.(js|mjs|html|css|json|webmanifest|svg|map|txt)$/.test(file)) continue;
+    if (file.endsWith('.map')) { sourcemaps.push(file.slice(dir.length + 1)); continue; } // they keep the source of code the build dropped
+    if (!/\.(js|mjs|html|css|json|webmanifest|svg|txt)$/.test(file)) continue;
     const text = readFileSync(file, 'utf8');
     for (const s of ORDERING_ONLY) if (text.includes(s)) problems.push(`${file.slice(dir.length + 1)} holds "${s}" (ordering is locked off)`);
   }
+  if (sourcemaps.length) problems.push(`sourcemaps are on (${sourcemaps.join(', ')}): they hold source text the build dropped, so the scan can't tell; build without them`);
   return { problems, loaded: reachable.size };
 }
 

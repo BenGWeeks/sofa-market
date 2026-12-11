@@ -95,12 +95,26 @@ export function refusal(req, port, acts) {
   return null;
 }
 
-/** Why `root` must not be served (ordering is on, or can't be told to be off), or null if its index.html says it is locked. */
+/** Exit status when the server refuses to start (EX_CONFIG): deploy/sofa-market.service lists it in RestartPreventExitStatus, so systemd doesn't retry in a loop. */
+export const REFUSED_EXIT = 78;
+
+/**
+ * Why this index.html (its text) must not be served, or null if it says, exactly once, that
+ * ordering is off. A missing, "on", repeated or commented-out marker all refuse. scripts/check-build.ts
+ * uses this too, so the scan and the server can't disagree.
+ */
+export function markerRefusal(html) {
+  const tags = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').match(/<meta\b[^>]*\bname=["']sofa-market-ordering["'][^>]*>/gi) ?? [];
+  const says = tags.map((t) => /\bcontent=["']([^"']*)["']/i.exec(t)?.[1]);
+  if (says.length === 1 && says[0] === 'off') return null;
+  if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
+  if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
+  return `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
+}
+
+/** Why `root` must not be served, or null if its index.html, as it is now, says ordering is off. */
 export function orderingRefusal(root) {
-  let html;
-  try { html = readFileSync(join(root, 'index.html'), 'utf8').replace(/<!--[\s\S]*?(?:-->|$)/g, ''); } catch { return `${join(root, 'index.html')} can't be read`; }
-  if (/<meta\s+name=["']sofa-market-ordering["']\s+content=["']off["']\s*\/?>/i.test(html)) return null;
-  return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build was made with SOFA_MARKET_ORDERING set, or is old, so it may be able to order';
+  try { return markerRefusal(readFileSync(join(root, 'index.html'), 'utf8')); } catch { return `${join(root, 'index.html')} can't be read`; }
 }
 
 /** The file at `name` under `root`, unless it is reached through a symlink, which could lead anywhere. */
@@ -114,7 +128,8 @@ async function file(root, path) {
   }
 }
 
-export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs, vectors = new Vectors() }) {
+/** `allowOrdering`: serve builds that may order too (a developer testing it; --allow-ordering-build). */
+export function createMarketServer({ root, port, socketPath = controlSocketPath(), dictateTimeoutMs, vectors = new Vectors(), allowOrdering = false }) {
   const json = (res, status, body) => {
     if (res.headersSent || res.destroyed) return;
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
@@ -162,6 +177,14 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     const pathname = name.endsWith('/') ? `${name}index.html` : name;
     const path = resolve(join(root, pathname));
     if (!path.startsWith(root + sep)) return res.writeHead(403).end();
+    // Checked on every page, not once at startup: a rebuild under a running server can change what it holds.
+    if (!allowOrdering && extname(path).toLowerCase() === '.html') {
+      const why = orderingRefusal(root);
+      if (why) {
+        console.error(`Sofa Market: refusing to serve ${pathname}: ${why}`);
+        return res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end(`Sofa Market is not serving this build: ${why}.\nRebuild without SOFA_MARKET_ORDERING.`);
+      }
+    }
     const s = await file(root, path);
     if (!s) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
     res.writeHead(200, {
@@ -207,10 +230,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const why = orderingRefusal(root);
   if (why && !allowed) {
     console.error(`Sofa Market: refusing to serve ${root}: ${why}.\nRebuild without SOFA_MARKET_ORDERING (npm run build); a developer testing ordering can pass --allow-ordering-build.`);
-    process.exit(1);
+    process.exit(REFUSED_EXIT);
   }
   if (why) console.warn(`Sofa Market: WARNING serving a build that may order (--allow-ordering-build): ${why}`);
-  const server = createMarketServer({ root, port });
+  const server = createMarketServer({ root, port, allowOrdering: allowed });
   server.listen(port, HOST, () => console.log(`Sofa Market: serving ${root} on http://${HOST}:${port}/`));
   const stop = () => { server.close(() => process.exit(0)); server.closeAllConnections(); };
   process.on('SIGTERM', stop);
