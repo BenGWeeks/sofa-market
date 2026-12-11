@@ -15,8 +15,12 @@ const BATCH = 32, DIMENSIONS = 384;
 /** Compared at most, each time: the newest of what Home read. */
 export const MAX_COMPARED = 500;
 const MAX_SHOPS = 10, MAX_SIGNALS = 60;
-/** How much a short look, a long one, a phone code and a saved shop's listing count. */
+/**
+ * How much a short look, a long one, a phone code and a saved shop's listing count. A shop followed on
+ * Nostr counts for less than a saved one, and only one of its listings: following someone says less.
+ */
 const WORTH = { 1: 1, 2: 1.6, 3: 3 } as const, SAVED = 0.6;
+export const FOLLOWED = 0.25;
 /** Not the sort of thing to show someone out of the blue. */
 const NOT_WILD = new Set(['other', 'services', 'digital', 'property', 'vehicles']);
 
@@ -67,14 +71,15 @@ export class Suggester {
   }
 
   /** Is there enough to go on? Only then is it worth reading and comparing more. */
-  static enough(looks: Looks, shops: readonly Shop[]): boolean { return looks.on && looks.looks.length + shops.length >= MIN_SIGNALS; }
+  static enough(looks: Looks, shops: readonly Shop[], followed: readonly Shop[] = []): boolean { return looks.on && looks.looks.length + shops.length + followed.length >= MIN_SIGNALS; }
 
   /**
    * The row, best first; [] if there is too little to go on or nothing is really alike. Never throws.
    * Only the newest of what Home read for everybody is worked out, the same whatever was looked at,
    * and only what was looked at among those counts: nothing else about the viewer reaches the server.
+   * `followed`: shops followed on Nostr (signed in), the most recently followed first.
    */
-  async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; signal?: AbortSignal } = {}): Promise<Pick[]> {
+  async pick(looks: Looks, pool: readonly Product[], shops: readonly Shop[], seed: string, opts: { now?: number; signal?: AbortSignal; followed?: readonly Shop[] } = {}): Promise<Pick[]> {
     const now = opts.now ?? Date.now();
     if (!looks.on) return [];
     const batch = pool.filter(learnable).sort((a, b) => b.createdAt - a.createdAt || (a.address < b.address ? -1 : 1)).slice(0, MAX_COMPARED);
@@ -85,6 +90,15 @@ export class Suggester {
     });
     for (const s of [...shops].sort((a, b) => b.addedAt - a.addedAt).slice(0, MAX_SHOPS)) {
       for (const p of batch.filter((x) => x.pubkey === s.pubkey).slice(0, 2)) signals.push({ address: p.address, title: s.name, shop: p.pubkey, kind: categoryOf(p), weight: SAVED, at: s.addedAt, saved: true });
+    }
+    // Only from what is learnable, like everything else: a followed shop's sensitive listings say nothing.
+    const saved = new Set(shops.map((s) => s.pubkey));
+    let follows = 0;
+    for (const s of opts.followed ?? []) {
+      const p = follows < MAX_SHOPS && !saved.has(s.pubkey) ? batch.find((x) => x.pubkey === s.pubkey) : undefined;
+      if (!p) continue;
+      follows++;
+      signals.push({ address: p.address, title: s.name, shop: p.pubkey, kind: categoryOf(p), weight: FOLLOWED, at: s.addedAt, saved: true, follow: true });
     }
     if (new Set(signals.map((s) => (s.saved ? s.shop : s.address))).size < MIN_SIGNALS) return [];
     try {

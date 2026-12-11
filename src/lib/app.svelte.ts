@@ -9,10 +9,11 @@ import { AddressBook, localAddressStore } from './market/addresses';
 import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
-import { isProfile, localAccountStore, NO_PROFILE, parseAccount, type Account, type Kept } from './market/account';
+import { isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
+import { followedFirst, Follows, localFollowStore, localFollowSwitch } from './market/follows';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
 import { inStock, KIND, type Market, type MerchantProfile, type Product } from './market/model';
@@ -21,7 +22,7 @@ import { localPlaceStore, type Filters } from './market/filters';
 import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
 import { Looks, memoryHistory, openHistory } from './suggest/history';
-import { canSuggest, PLENTY, Suggester } from './suggest/suggestions';
+import { canSuggest, PLENTY, Suggester, type Shop as Liked } from './suggest/suggestions';
 import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
@@ -50,6 +51,8 @@ const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
+/** Followed keys asked about in one question, when looking for which of them sell. */
+const FOLLOW_BATCH = 150;
 /** Reviewers asked about in one question. */
 const REVIEWER_BATCH = 150;
 
@@ -77,6 +80,19 @@ export class AppState {
   /** Favourite shops: on this TV only, signed in or not. */
   favourites = new Favourites(localFavouriteStore());
   favouriteTick = $state(0);
+
+  /**
+   * Shops followed on Nostr, while signed in and "Use who I follow on Nostr" is on (see market/follows).
+   * Only read: nothing is published or signed. Forgotten on sign-out.
+   */
+  follows = new Follows({
+    store: localFollowStore(), setting: localFollowSwitch(),
+    read: (owner) => queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }),
+    sellers: (pubkeys) => this.#sellers(pubkeys),
+    onChange: (reset) => this.#followsChanged(reset),
+  });
+  /** Bumped when the shops followed, or the setting, change. */
+  followTick = $state(0);
 
   /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
   faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
@@ -131,6 +147,8 @@ export class AppState {
 
   constructor() {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
+    // A followed seller found anywhere (Home, a search, a shop's page) is a shop you follow from then on.
+    this.catalog.arrived((products) => this.follows.seen(products));
     // A note store from a test build that was never given out: one open order at a time made it unneeded.
     try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
     if (ORDERING) {
@@ -149,7 +167,7 @@ export class AppState {
     } catch { /* full: signed out, but nothing secret is left */ }
     try {
       const who = localStorage.getItem(IDENTITY_KEY);
-      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); }
+      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
     } catch { /* not signed in */ }
   }
 
@@ -244,6 +262,50 @@ export class AppState {
   placingWith(merchant: string): string { void this.historyTick; return this.orders?.underWay(merchant, this.userPubkey || PREVIEW_BUYER) ?? ''; }
   addressesChanged(): void { this.addressTick++; }
 
+  // --- shops followed on Nostr -----------------------------------------------------------------
+  /** The relays asked about the signed-in account itself: its profile, and whom it follows. */
+  #accountRelays(): string[] { return [...new Set([...this.config.readRelays, ...this.config.profileRelays])]; }
+
+  /** Which of these keys sell here: their listings, asked for 150 keys at a time (two questions at once). */
+  async #sellers(pubkeys: string[]): Promise<{ found: Product[]; complete: boolean }> {
+    const all = [...new Set(pubkeys)].sort(), batches: string[][] = [], found: Product[] = [];
+    let complete = true;
+    for (let i = 0; i < all.length; i += FOLLOW_BATCH) batches.push(all.slice(i, i + FOLLOW_BATCH));
+    for (let i = 0; i < batches.length; i += 2) {
+      await Promise.all(batches.slice(i, i + 2).map(async (batch) => {
+        try {
+          let list = await this.catalog.byShops(batch, 300);
+          while (list.later) list = await list.later;
+          if (await list.partial) complete = false;
+          found.push(...list);
+        } catch { complete = false; }
+      }));
+    }
+    return { found, complete };
+  }
+
+  #followsChanged(reset: boolean): void {
+    this.followTick++;
+    // Taken away (signed out, or switched off): Home is laid out again without them, at once.
+    if (reset) this.#startOver();
+    else this.#visit?.follow();
+  }
+
+  /** "Use who I follow on Nostr". */
+  setUseFollows(on: boolean): void { this.follows.setOn(on); this.followTick++; }
+
+  /** Shops followed on Nostr that sell here, most recently followed first (none signed out, or switched off). */
+  followedShops(): readonly { pubkey: string; market: Market }[] { void this.followTick; return this.follows.shops; }
+
+  /** Search's results with the shops you follow first. Only the order changes. */
+  followedFirst(list: Promise<Listings>): Promise<Listings> { return list.then((l) => followedFirst(l, () => this.follows.following)); }
+
+  /** For suggestions: a weaker sign than a saved shop. */
+  #followedLiked(): Liked[] {
+    const at = this.follows.at * 1000;
+    return this.follows.shops.map((s) => ({ pubkey: s.pubkey, name: this.shopName(s.pubkey) || shortNpub(s.pubkey), addedAt: at }));
+  }
+
   // --- favourite shops ----------------------------------------------------------------------
   toggleFavourite(shop: { pubkey: string; market: Market; name: string; picture: string }): void {
     try {
@@ -269,7 +331,9 @@ export class AppState {
     this.#visit?.end();
     return (this.#visit = new Visit({
       catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
-      favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
+      favourites: () => this.favourites.shops.map((f) => f.pubkey),
+      followed: () => this.follows.shops.map((s) => s.pubkey), following: () => this.follows.following,
+      viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
       names: (pubkeys) => this.faces.want(pubkeys), focused: focusedKey,
       ...(this.config.curatorPubkey ? { featured: () => this.catalog.featured() } : {}),
     }, newSeed(), now));
@@ -277,6 +341,8 @@ export class AppState {
   /** On Home: the half hour only counts from leaving it. */
   enterHome(): Visit {
     const v = this.visit(); v.leftAt = 0; this.#onHome = true;
+    // A long-running TV: the list kept is read again now and then (only if it is old).
+    void this.follows.refresh();
     // What was looked at came while Home wasn't showing: "Recently viewed" fills now.
     if (this.#recallFor === v) v.recall();
     this.#recallFor = null;
@@ -328,10 +394,11 @@ export class AppState {
   async suggest(visit: Visit): Promise<void> {
     // Only on Home, and only once whether suggestions are wanted is known.
     if (this.looksStore === 'loading' || !this.#onHome || visit !== this.#visit) return;
-    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops)) return;
+    const followed = this.#followedLiked();
+    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops, followed)) return;
     this.#stopSuggesting();
     const mine = this.#suggesting = { visit, stop: new AbortController() }, { signal } = mine.stop;
-    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { signal });
+    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { signal, followed });
     try {
       this.canSuggest = await canSuggest((input, init) => fetch(input, init));
       if (!this.canSuggest || signal.aborted) return;
@@ -447,6 +514,7 @@ export class AppState {
     // Only what resuming needs: never a pairing secret.
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(cleanSession(saved)));
     this.#knowAccount(saved.userPubkey);
+    this.follows.start(saved.userPubkey);
   }
 
   /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
@@ -457,6 +525,7 @@ export class AppState {
     this.userPubkey = pubkey;
     try { localStorage.setItem(IDENTITY_KEY, pubkey); } catch { /* for this session only */ }
     this.#knowAccount(pubkey);
+    this.follows.start(pubkey);
     return true;
   }
 
@@ -541,6 +610,8 @@ export class AppState {
     this.#session++;
     this.orders?.forget();
     this.account = null;
+    // Whom they follow goes with them, from this TV's storage too.
+    this.follows.forget();
     this.setMode('dry-run');
     // What is on screen, or typed in at checkout, was theirs.
     this.toasts = [];

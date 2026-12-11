@@ -50,6 +50,9 @@ design. It is not affiliated with any marketplace.
   answered or run out of time.
 - **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
   a row at the top of Home and come first in Shops. No sign-in needed (see below).
+- **Shops you follow.** Signed in, the shops you follow on Nostr come first in Shops with your saved
+  ones, get a row on Home, come up more often in Home's rows and first in Search, and help
+  suggestions. It only reads your follow list, and can be switched off (see "Shops you follow on Nostr").
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
   runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
 
@@ -65,8 +68,8 @@ Nostr relays.
 
 ## Home: something new each time
 
-Home is rows: your favourite shops, "Just listed", one shop in the spotlight, "Under £10", and one row
-for each kind of thing that has at least five to show. "See all" at a row's end opens the rest.
+Home is rows: your favourite shops, "Just listed", the shops you follow on Nostr (signed in), one shop
+in the spotlight, "Under £10", and one row for each kind of thing that has at least five to show. "See all" at a row's end opens the rest.
 
 - **The order changes each visit**: a new shuffle when the app opens, and after Home has been left for
   half an hour. Until then it stays put, so Back finds the same card in the same place. The shuffle leans
@@ -86,11 +89,12 @@ for each kind of thing that has at least five to show. "See all" at a row's end 
   doubtful one. A card whose newer version fails this says only "No longer shown here", in its place.
   Nobody looks at the pictures, though: one whose words are innocent still gets through.
   All of these are only left off Home. Search and the shop's own page still have them.
-- **What Home asks for says nothing about you**, except which shops you saved. It reads the same
+- **What Home asks for says nothing about you**, except which shops you saved and, signed in, which
+  shops you follow on Nostr (see "Shops you follow on Nostr"). It reads the same
   listings, in an order drawn anew each visit, with the delivery options and shop names of all of them,
   and checks everything it kept from last time, shown or not. What you looked at, what is on screen and
-  how far down you went change none of it. The other rows are laid out as for somebody with no history,
-  and take nothing from the rows about you. Those two, "Recently viewed" and "Suggested for you", are
+  how far down you went change none of it. The other rows are laid out as for somebody with no history
+  (signed in, except that the shops you follow come up more often), and take nothing from the rows about you. Those two, "Recently viewed" and "Suggested for you", are
   always there, after the first four others, at the same height, empty or not ("Things you look at will
   appear here."). So every other row, its pictures, and the point where more rows are read sit in the same
   place whatever you looked at. Drawing a row about you writes nothing and asks nothing of anyone.
@@ -102,7 +106,8 @@ Once you have shown interest in three things, Home gets a row of others like the
 alike, the row stays empty, in its place.
 
 - **What counts:** looking at something for three seconds or more (longer counts for more), opening its
-  phone code, and saved shops. Recent things count for more. Going straight back out counts for nothing.
+  phone code, and saved shops. Signed in, shops you follow on Nostr count too, for less than a saved shop
+  (one listing each, at most ten shops). Recent things count for more. Going straight back out counts for nothing.
 - **It stays on this TV**, in the browser's IndexedDB (database `sofa-market`, key `looked-at`), with
   "Not interested": at most 200 of each, for 90 days. Not in localStorage, so however much was looked at,
   it never takes the room last time's shelf, the filters, saved shops or shop names need. (Only
@@ -196,6 +201,45 @@ name and picture link, so the row shows at once, and a shop that can't be reache
 can be removed. To keep names fresh the app asks the relays for those shops' profiles, the same kind
 of read as opening a shop, so a relay's operator can see that this TV asked.
 
+## Shops you follow on Nostr
+
+Signed in, Sofa Market reads whom you follow on Nostr, your contact list (kind 3, NIP-02), and uses the
+shops among them. It only reads: nothing is published or signed, and your phone isn't asked for
+anything more than signing in already asks (your public key). Signed out, none of this happens.
+
+- **Which list.** Your newest list that is really yours: its signature is checked here, whatever the
+  relay says, and one that doesn't check out counts for nothing, even if it is newer. Of two from the
+  same second, the one with the lower id counts (NIP-01). One dated more than ten minutes ahead isn't
+  believed. Only lower-case hex keys count, each once, and at most 2,000 of them (the newest on the list).
+  A list too big to read (over 5,000 entries or 256 KB) isn't read at all.
+- **Which of them are shops.** Those with a listing (kind 30402) that the app would show: test
+  listings don't count. They are found by asking for the listings of everybody you follow, 150 at a
+  time, and from then on whenever one of their listings arrives anywhere in the app.
+- **Shops** has a "Shops you follow" group first: your saved shops and the shops you follow together,
+  each once, the saved ones with their heart. "More shops" follows.
+- **Home** has a row "From shops you follow", after the one for your saved shops (a shop you saved and
+  follow is in that one). In the shuffled rows, their listings come up about twice as often, though still
+  at most two from one shop in a row. The same rules leave things off Home as for any other shop:
+  adult, drugs, weapons, tests, no picture, and so on.
+- **Search** shows the same results, with those from shops you follow first.
+- **Suggestions** count a shop you follow for less than a saved one (see "Suggested for you"). Health,
+  adult, drug and weapon listings are never used or suggested, whoever sells them.
+
+**What it tells others.** Reading the list sends your public key to the relays listings are read from
+and `purplepag.es` (the same ones already asked for your own profile), and then asks the listings
+relays for the listings of the people you follow, which names every one of them. A follow list is
+public on Nostr anyway, but these questions tie it to this TV's internet address. Home's other rows
+then lean towards the shops you follow, so which pictures it loads depends on that too.
+
+**What is kept.** The list is kept in this TV's storage (`sofa-market:follows`): whose it is, its id and
+date, who is on it, and which of them sell here. It shows at once next time and is read again once it is
+six hours old (at start, or when Home opens), not sooner than five minutes after a read nobody answered.
+A relay that only has an older list never replaces a newer one kept. **Signing out forgets it**, from
+storage too, and another account never sees it.
+
+**Settings → "Use who I follow on Nostr"** is on by default once you sign in. Off forgets the list at once
+and asks nothing; the choice is remembered on this TV (`sofa-market:use-follows`).
+
 ## Test listings are left out
 
 Developers try out their marketplaces on the same relays that real shops use: in December 2026 about
@@ -283,13 +327,14 @@ signer on your phone. OK on your name opens the Account page, which shows:
 - a QR code of `nostr:npub…` to open your profile on your phone;
 - "Sign out", which asks first.
 
-Settings links to the same page. Only your own profile (kind 0) is asked for, from the relays the
+Settings links to the same page. Only your own profile (kind 0) is asked for here (your follow list is
+asked for separately, unless switched off: see "Shops you follow on Nostr"), from the relays the
 app already reads, at most once a session per account (the last 16 profile lookups are remembered), whatever
 the answer (a profile, none, or no relay answering; then whatever was shown stays shown). It is kept on this TV (`sofa-market:accounts`, up to 4 keys, with "no profile" kept as
 just that), so it shows at once next time. The picture follows the same rules as every other picture:
 public https addresses only. Your phone's signer is never asked to sign anything here. With ordering
 switched off, signing in asks only for your public key, the connection to the phone is closed once
-it arrives, and the TV keeps nothing but that key.
+it arrives, and the TV keeps nothing from the phone but that key.
 
 ## Voice search: Sofa listens, not this page
 
@@ -384,7 +429,8 @@ changed, restart it: `systemctl --user restart sofa-market.service`.
 - **Ordering is switched off.** The code that sends events refuses to run (`Dispatcher` and
   `publishToRelays` both check), and the cart, checkout and orders screens aren't in the built app.
   `tests/ordering.test.ts` covers this. You can sign in with your phone, but only so the menu can show
-  your name and picture. The phone is asked for your public key and nothing else: no signing, no
+  your name and picture, and so the shops you follow can be read from the relays. The phone is asked
+  for your public key and nothing else: no signing, no
   encryption. The connection is closed as soon as the key arrives, and only the key is kept (no
   client secret). A sign-in that answers after you cancel is ignored.
 - **No keys and no wallet on the TV.**
@@ -477,7 +523,7 @@ and the payment provider still see some facts:
 | The shop | The order, your delivery details and your public key |
 | The shop's inbox relays | That the shop received a message, when it arrived, roughly how big it was, and this TV's internet address |
 | Your own inbox relays | The same about you, and that you read your inbox |
-| The relays listings and profiles are read from | Which listings and shop this TV looked up and, asked separately, your public key (to find your inbox list) |
+| The relays listings and profiles are read from | Which listings and shop this TV looked up and, asked separately, your public key (to find your inbox list, and your follow list) |
 | The shop's payment provider | The amount, when it's paid and this TV's internet address, if the shop is paid through a Lightning address. With `lud16` the TV asks it for its limits **before the order is sent**, and later for the invoice and whether it's paid. A shop's own payment request can name such an address too |
 | Whoever hosts a listing's pictures | That this TV loaded them |
 | Your signer's relay | That the TV and your phone are talking |
@@ -822,6 +868,10 @@ Small, and not fixed yet:
 - Where shops are is learnt from every listing relays send, Search and shop pages included. So, with
   "Shop in the UK" on, what you searched for or opened earlier in the same session can change which shops'
   listings Home reads afterwards. Relays already saw those searches and pages (LOW).
+- The first time your follow list is read (just after signing in), its row comes below the rows already on
+  Home, and the other rows lean towards the shops you follow only from the next visit (LOW).
+- Shops you follow are found 150 at a time, from the newest 300 listings each relay has for them. A few very
+  busy sellers among them can leave a quieter one out, until one of its listings arrives elsewhere in the app (LOW).
 - The size limits on what relays send apply only after the relay library has read the whole message.
   In a deletion that names more than 1,000 things, the rest are ignored.
 
