@@ -4,9 +4,11 @@
  * hands over to the marketplace's own website.
  *
  * Off, the dispatcher and the relay publisher both refuse to send anything, and the cart,
- * checkout and orders screens aren't reachable. You can still sign in with your phone, but only so
- * the menu can say who you are: nothing is ever signed, and after a restart the phone's signer
- * isn't even contacted. There is no setting for it: only a developer's build can turn it on (see
+ * checkout and orders screens aren't reachable. You can still sign in with your phone, so the menu
+ * can say who you are and so you can follow shops (../features: FOLLOWING): the one thing ever
+ * signed is a change to your own follow list, on its own path (../follow), after Follow is confirmed
+ * on the TV and approved on the phone; nothing else is signed, and the phone isn't contacted for
+ * anything else. There is no setting for it: only a developer's build can turn it on (see
  * vite.config.ts).
  */
 export const ORDERING: boolean = __ORDERING__;

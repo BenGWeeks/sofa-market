@@ -1,10 +1,12 @@
 /**
- * Favourite shops, kept only on this TV. Works without signing in, and nothing is published: a
- * Nostr follow list is public, so it would tell everyone where you shop.
+ * Shops saved on this TV by an older build ("Save shop"), before shops were followed on Nostr.
+ * Nothing new is ever saved here: a shop is followed now (signed in, see ../follow/change.ts). What
+ * was saved is never published by itself either: signed in, it shows as "Saved on this TV" in the
+ * Favourite shops row, each with Follow, until it is followed (then it goes from here) or "Forget
+ * these" clears them all. Signed out, it isn't shown.
  *
- * A favourite is a seller's public key. Their shop page shows what they sell on every marketplace,
- * so one seller is one favourite, wherever it was saved. Its name and picture are remembered too,
- * so the row shows at once and a shop that can't be reached right now still has its name.
+ * A favourite is a seller's public key, with the name and picture it was saved with, so it shows at
+ * once and a shop that can't be reached right now still has its name.
  */
 import type { Market, MerchantProfile } from './model';
 import { safeUrl } from './parse';
@@ -18,11 +20,13 @@ export interface Favourite {
   addedAt: number;
 }
 
-export interface FavouriteStore { load(): unknown; save(shops: Favourite[]): void }
+export interface FavouriteStore { load(): unknown; save(shops: Favourite[]): void; clear?(): void }
 
-export const localFavouriteStore = (key = 'sofa-market:favourite-shops'): FavouriteStore => ({
+export const FAVOURITES_KEY = 'sofa-market:favourite-shops';
+export const localFavouriteStore = (key = FAVOURITES_KEY): FavouriteStore => ({
   load: () => { try { return JSON.parse(localStorage.getItem(key) ?? '[]'); } catch { return []; } },
   save: (shops) => localStorage.setItem(key, JSON.stringify(shops)),
+  clear: () => localStorage.removeItem(key),
 });
 
 export const MAX_FAVOURITES = 200;
@@ -46,7 +50,7 @@ export class Favourites {
   constructor(private readonly store?: FavouriteStore) {
     const loaded = store?.load();
     for (const f of (Array.isArray(loaded) ? loaded : []).map(clean)) {
-      if (f && !this.has(f.pubkey)) this.shops.push(f);
+      if (f && !this.has(f.pubkey) && this.shops.length < MAX_FAVOURITES) this.shops.push(f);
     }
   }
 
@@ -58,14 +62,18 @@ export class Favourites {
     return this.shops.find((f) => f.pubkey === pubkey);
   }
 
-  /** Add or remove. Returns whether the shop is a favourite now. Throws if it can't be stored. */
-  toggle(shop: { pubkey: string; market: Market; name?: string; picture?: string }, now = Date.now()): boolean {
-    const had = this.has(shop.pubkey);
-    const entry = had ? null : clean({ ...shop, addedAt: now });
-    if (!had && !entry) throw new Error('Not a shop');
-    if (!had && this.shops.length >= MAX_FAVOURITES) throw new Error(`Up to ${MAX_FAVOURITES} favourite shops fit. Remove one first.`);
-    this.replace(had ? this.shops.filter((f) => f.pubkey !== shop.pubkey) : [...this.shops, entry!]);
-    return !had;
+  /** Followed now: it goes from here. False if there was none, or storage wouldn't take it (then it stays). */
+  remove(pubkeys: Iterable<string>): boolean {
+    const gone = new Set(pubkeys), next = this.shops.filter((f) => !gone.has(f.pubkey));
+    if (next.length === this.shops.length) return false;
+    try { if (next.length) this.replace(next); else this.clear(); } catch { return false; }
+    return true;
+  }
+
+  /** "Forget these": none is kept from now on. Throws if storage won't forget them. */
+  clear(): void {
+    if (this.store?.clear) this.store.clear(); else this.store?.save([]);
+    this.shops = [];
   }
 
   /**

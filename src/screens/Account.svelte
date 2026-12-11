@@ -2,7 +2,8 @@
   /**
    * Who is signed in on this TV: their own Nostr profile, a QR to open it on the phone, and signing out.
    * With ordering off, the other accounts on this TV too (up to four): one is switched to with OK, no
-   * phone needed; Add account signs in another with the phone.
+   * phone needed; Add account signs in another with the phone. One whose phone stopped answering a
+   * Follow says "Phone not answering", with Pair again.
    */
   import { onMount } from 'svelte';
   import { npubEncode } from 'nostr-tools/nip19';
@@ -90,6 +91,11 @@
           <div class="account" class:active={a.active}>
             {#if a.active}
               <div class="who-row"><ShopAvatar picture={a.picture} name={a.name} size="5rem" /><span class="name">{a.name}</span><span class="tag">Signed in</span></div>
+              <!-- Its phone didn't answer a Follow: Sofa may have been taken off the signer app. Pairing again sets it right. -->
+              {#if app.phoneOf(a.pubkey).silent}
+                <span class="tag silent" data-key="account-silent">Phone not answering</span>
+                <button class="btn" data-focusable data-key="account-pair-again" onclick={() => app.router.openDialog({ kind: 'pair' })}>Pair again</button>
+              {/if}
             {:else}
               <button class="btn who-row" data-focusable data-key="account-switch-{tag(a.pubkey)}" onclick={() => app.switchAccount(a.pubkey)}>
                 <ShopAvatar picture={a.picture} name={a.name} size="5rem" /><span class="name">{a.name}</span><span class="muted small">Switch</span>
@@ -130,5 +136,6 @@
   /* The active one: a quiet panel with its tag (lime is only ever the focus). */
   .account.active .who-row { background: var(--surface-2); border-radius: var(--radius); }
   .who-row .name { flex: 1; font-weight: 700; overflow-wrap: anywhere; }
+  .silent { background: var(--surface-2); }
   .tag { font-size: 1.6rem; font-weight: 700; padding: 0.3rem 1rem; border-radius: 999rem; background: var(--raised); color: var(--fg); }
 </style>

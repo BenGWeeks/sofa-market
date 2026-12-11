@@ -110,12 +110,15 @@ describe('rows', () => {
     expect(app.visit().seed).not.toBe(seed);
   });
 
-  it('a favourite shop gets a row of its own', async () => {
+  it('a shop saved on this TV by an older build gets no row, and isn\'t shown signed out: rows of your shops come from Nostr follows only', async () => {
     localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([{ pubkey: pk(2), market: 'gamma', name: 'Two', picture: '', addedAt: 1 }]));
     await start({ [PLEB]: { after: 50, events: [...set('home', 24), ...Array.from({ length: 6 }, (_, i) => item(`Own ${i}`, 2, NOW - 5000))] } });
     await pass(9000);
-    expect(rows()[1]!.label).toBe('From your favourite shops');
-    expect(rows()[1]!.cards).toHaveLength(8); // all from the one favourite
+    expect(rows().map((r) => r.label)).not.toContain('From your favourite shops');
+    expect(rows().map((r) => r.label)).not.toContain('New from shops you follow');
+    expect(document.querySelector('[data-key^="fav-"], [data-key^="saved-"]')).toBeNull();
+    // Kept as it was: never published, nor forgotten, by itself.
+    expect(JSON.parse(localStorage.getItem('sofa-market:favourite-shops')!)).toHaveLength(1);
   });
 
   it('Left and Right stay in the row: the menu from its first card, nothing past its end', async () => {

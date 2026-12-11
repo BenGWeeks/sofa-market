@@ -48,11 +48,14 @@ design. It is not affiliated with any marketplace.
   own relay is missing, the list says it may be incomplete. Listings from slower relays are added
   after the ones on screen, which never move. A list says it is empty only once every relay has
   answered or run out of time.
-- **Favourite shops.** "Save shop" (the heart) is on every shop and product page. Saved shops get
-  a row at the top of Home and come first in Shops. No sign-in needed (see below).
-- **Shops you follow.** Signed in, the shops you follow on Nostr come first in Shops with your saved
-  ones, get a row on Home, come up more often in Home's rows and first in Search, and help
-  suggestions. It only reads your follow list, and can be switched off (see "Shops you follow on Nostr").
+- **Follow a shop.** "Follow" is on every shop and product page. It adds the shop to your public
+  Nostr follow list, signed on your phone, after asking first; "Following" asks "Unfollow …?". You
+  must be signed in: signed out, pressing it says "Sign in to follow shops", opens the sign-in, and
+  carries on once paired (see "Follow and Favourite shops").
+- **Shops you follow.** Signed in, the shops you follow on Nostr are your Favourite shops at the top
+  of Home, with "New from shops you follow" (their newest listings) above "Just listed"; they come
+  first in Shops and Search, come up more often in Home's rows, and help suggestions. Reading your
+  list can be switched off (see "Shops you follow on Nostr"); Follow still works.
 - **Search by voice.** On Sofa, Search opens on a Speak button: press OK, say it, and the search
   runs (see "Voice search"). Sofa's own keyboard works too: its Enter starts the search.
 
@@ -68,7 +71,7 @@ Nostr relays.
 
 ## Home: something new each time
 
-Home is rows: your favourite shops, "Just listed", the shops you follow on Nostr (signed in), one shop
+Home is rows: signed in, your favourite shops and "New from shops you follow" (both from Nostr follows); then "Just listed", one shop
 in the spotlight, "Under £10", and one row for each kind of thing that has at least five to show. "See all" at a row's end opens the rest.
 
 - **The order changes each visit**: a new shuffle when the app opens, and after Home has been left for
@@ -106,8 +109,8 @@ Once you have shown interest in three things, Home gets a row of others like the
 alike, the row stays empty, in its place.
 
 - **What counts:** looking at something for three seconds or more (longer counts for more), opening its
-  phone code, and saved shops. Signed in, shops you follow on Nostr count too, for less than a saved shop
-  (one listing each, at most ten shops). Recent things count for more. Going straight back out counts for nothing.
+  phone code. Signed in, with "Use who I follow on Nostr" on, shops you follow on Nostr count too
+  (one listing each, at most ten shops). Shops saved on this TV by an older build count for nothing. Recent things count for more. Going straight back out counts for nothing.
 - **It stays on this TV**, in the browser's IndexedDB (database `sofa-market`, key `looked-at`), with
   "Not interested": at most 200 of each, for 90 days. Not in localStorage, so however much was looked at,
   it never takes the room last time's shelf, the filters, saved shops or shop names need. (Only
@@ -190,22 +193,49 @@ or option kept from an earlier day says nothing, for either filter, until it is 
 every relay now answers without has been retired. When an option changes, the listings that have it
 are judged again, and the shop's place with them, whether they are on screen or not.
 
-## Favourite shops: only on this TV
+## Follow and Favourite shops
 
-Favourites are kept in this TV's browser storage (`sofa-market:favourite-shops`) and nowhere
-else. **Nothing is published to Nostr, on purpose:** a follow list there is public, so it would
-show everyone where you shop. That also means they don't follow you to another device.
+**Follow** puts a shop in your public Nostr follow list (kind 3, NIP-02); **Unfollow** takes it out. It
+is the one thing this app ever has your phone sign, and only when you press it and say yes. Ordering
+stays locked: no order, address or payment path uses it (see "Ordering is switched off").
 
-Each one is a seller's public key, whichever marketplace you saved it from, with its last known
-name and picture link, so the row shows at once, and a shop that can't be reached still shows and
-can be removed. To keep names fresh the app asks the relays for those shops' profiles, the same kind
-of read as opening a shop, so a relay's operator can see that this TV asked.
+- **Signed in only.** Signed out, the button reads "Follow"; pressing it says "Sign in to follow shops"
+  and opens the sign-in. Once the phone is paired, that Follow carries on (the question, then the phone,
+  as ever). Given up, it goes too. An account signed in by an older build has no way to reach the phone:
+  Follow says "Pair your phone again to follow shops from this TV" and opens the pairing.
+- **Asked first.** Your list is read in full from your relays (every write relay you name must answer,
+  and of the others all but one when there are three or more), then: "Follow <name>?" / "Unfollow
+  <name>?", "This updates your public Nostr follow list. Your list: N people, last changed …". The
+  first time it also says follow lists are public. Nothing is signed before you confirm. Only that
+  one entry changes: everyone else, petnames, relay hints and the content stay as they were.
+- **On the phone.** The change goes to your phone over NIP-46, with the session kept for that pairing
+  (its own client key, the phone's key and relays: never a secret of yours). It is sent to your relays
+  only if, right before each send, the same pairing is still signed in and nothing newer has turned
+  up. A phone that doesn't answer marks the account "Phone not answering" on the Account page, with
+  **Pair again**; the next signature clears it.
+- **Safe across windows and accounts.** One change at a time per account (Web Locks: without them,
+  there is no Follow). Switching account, adding one, or signing out stops a Follow under way, in
+  every window, and waits for it. The newest list this TV knows, and its own changes not yet confirmed
+  by a relay, are kept per account (`sofa-market:follow-known:<pubkey>`, and the relay list in
+  `sofa-market:relays-known:<pubkey>`), and stay after signing out, so an unconfirmed change is never
+  lost or undone by an older list. A change made while this TV's clock was more than ten minutes fast
+  is never sent; the clock is checked against your relays before each change; at most eight changes
+  wait for a relay at once; a list too big for the phone to sign is refused.
+
+**Favourite shops** (signed in, with "Use who I follow on Nostr" on) are the shops you follow that
+sell here, the most recently followed first. "Use who I follow on Nostr" off hides it and "New from
+shops you follow", and Follow still works.
+
+**Saved on this TV.** Older builds saved shops on this TV only (`sofa-market:favourite-shops`). Nothing
+new is saved there, and nothing in it is ever published by itself. Signed in, any not yet followed
+show in a small "Saved on this TV" part of Favourite shops, each with Follow; one followed (and
+confirmed by a relay) goes from there. **Forget these** clears them all. Signed out, they aren't shown.
 
 ## Shops you follow on Nostr
 
 Signed in, Sofa Market reads whom you follow on Nostr, your contact list (kind 3, NIP-02), and uses the
-shops among them. It only reads: nothing is published or signed, and your phone isn't asked for
-anything more than signing in already asks (your public key). Signed out, none of this happens.
+shops among them. Reading it publishes and signs nothing; only Follow changes it (see "Follow and
+Favourite shops"). Signed out, none of this happens.
 
 - **Which list.** Your newest list that is really yours: its signature is checked here, whatever the
   relay says, and one that doesn't check out counts for nothing, even if it is newer. Of two from the
@@ -228,11 +258,12 @@ anything more than signing in already asks (your public key). Signed out, none o
   are kept apart, so however many you come across, none of those found is pushed out. A list kept by an
   earlier version of the app, which didn't keep them apart, counts all its shops as only come across,
   and is read again at once.
-- **Shops** has a "Your shops" group first: your saved shops and the shops you follow together, each
-  once, the saved ones with their heart. "More shops" follows. A shop that moves into the first group
+- **Shops** has a "Shops you follow" group first, each once, marked "Followed on Nostr". "More shops"
+  follows. A shop that moves into the first group
   while you are on it keeps the focus.
-- **Home** has a row "From shops you follow", after the one for your saved shops (a shop you saved and
-  follow is in that one). A newer list changes who is in it, and its "See all", at once, and asks for
+- **Home** has a row "New from shops you follow": their listings, newest first, each once, above
+  "Just listed" (the first time the list is read it arrives after Home began, so it joins lower down
+  until the next visit). A newer list changes who is in it, and its "See all", at once, and asks for
   the listings of those you follow now, even if the row was still being read for the ones before; if
   nothing on it is from a shop you still follow, it comes back with theirs as they arrive. If you follow
   no shop any more, the row goes. Signing out or switching it off reloads the page (see "What signing out
@@ -242,7 +273,7 @@ anything more than signing in already asks (your public key). Signed out, none o
 - **Search** shows the same results, with those from shops you follow first, also those that come from
   a slower relay: such a one joins the end of that first group and the cards after it move along one.
   The card you are on keeps the focus. Signed out (in any window), the page reloads.
-- **Suggestions** count a shop you follow for less than a saved one (see "Suggested for you"). Health,
+- **Suggestions** count the shops you follow (see "Suggested for you"). Health,
   adult, drug and weapon listings are never used or suggested, whoever sells them.
 
 **What it tells others.** Reading the list sends your public key to the relays listings are read from
@@ -274,8 +305,7 @@ this TV's storage, whether or not the window you do it in ever read the list:
 - the listings Home kept for next time (`sofa-market:last-visit`), as some were read only for the
   shops you follow;
 - every shop's name and picture kept on this TV (`sofa-market:shop-faces`), not only those of the shops
-  you followed: they are looked up again as shops show (a saved shop keeps its own, with its heart, in
-  `sofa-market:favourite-shops`);
+  you followed: they are looked up again as shops show;
 - what the suggestions server worked out from the listings: it is asked to forget all of it
   (`/api/vectors/forget`, the same as "Clear viewing history" asks for). The follows epoch
   (`sofa-market:follows-epoch`, a number that only grows) goes with that, and with every listing sent
@@ -350,7 +380,7 @@ shows as "Shop npub1…", from its public key.
 
 A seller chooses their own name and picture, so one shop can look like another. The product page and
 the phone code therefore also show a piece of the seller's public key, which can't be copied, and
-"Saved shop" if that exact key is one of your favourites.
+"Followed on Nostr" if the signed-in account follows that exact key.
 
 ## Reviews
 
@@ -430,8 +460,11 @@ says "Now signed in as <name>". "Use who I follow on Nostr" is each account's ow
 in the list as it was left, and a newly added account starts with it on. Another window that adds an
 account, or signs out of one that isn't active, only changes the list shown here.
 
-With ordering off nothing is ever signed, so an account can't stop answering: each is only a public
-key. With ordering on (a developer's build) there is one phone session, as before, and no list. When
+With ordering off, the only thing ever signed is a Follow or Unfollow: each account keeps the session
+of the pairing that signed it in, for that. If its phone doesn't answer, the account is tagged "Phone
+not answering", with **Pair again**; pairing again as the same account replaces the session ("Paired
+again"). An account signed in by an older build has no session, and pairs again when Follow is first
+pressed. With ordering on (a developer's build) there is one phone session, as before, and no list. When
 the phone doesn't answer a request there, the message is "Your phone didn’t answer. If you removed Sofa
 from your signer, pair again."
 
@@ -568,7 +601,7 @@ already holds a live order, such a build goes on sending what that order still o
 
 Every build says which it is in a `<meta name="sofa-market-ordering">` tag in `index.html`. `npm run check`
 ends with `scripts/check-build.ts`, which fails if that tag isn't `off`, if any of the nine ordering-only strings it lists
-(`ORDERING_ONLY`, such as "Place order" and "Add to cart") is in `dist/`, or if the real app isn't there; and `npm run serve` refuses to serve a `dist/` that
+(`ORDERING_ONLY`, such as "Place order" and "Add to cart") is in `dist/`, or if the real app isn't there; it also fails unless `FOLLOWING` (`src/lib/features.ts`) is true and Follow's own strings (`FOLLOW_MARKERS`) are in the app; and `npm run serve` refuses to serve a `dist/` that
 isn't marked `off`, on every page and not only at startup (a developer testing ordering can pass
 `--allow-ordering-build`). A refused start exits with status 78, which the systemd unit won't retry.
 

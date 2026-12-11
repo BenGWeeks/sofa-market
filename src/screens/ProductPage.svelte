@@ -6,7 +6,7 @@
   import { formatListed } from '../lib/market/price';
   import { ORDERING } from '../lib/ordering';
   import Seller from '../components/Seller.svelte';
-  import FavouriteButton from '../components/FavouriteButton.svelte';
+  import FollowButton from '../components/FollowButton.svelte';
   import Loading from '../components/Loading.svelte';
   import ShopName from '../components/ShopName.svelte';
   import Unreachable from '../components/Unreachable.svelte';
@@ -185,7 +185,7 @@
           <button class="btn primary" data-focusable data-autofocus data-key="phone" onclick={phone}>{checking || unsure === 'checking' ? 'Checking it’s still there…' : available ? 'Buy on your phone' : 'See it on your phone'}</button>
         {/if}
         <button class="btn" data-focusable data-key="shop" onclick={() => app.router.push({ name: 'shop', pubkey: product!.pubkey, market: product!.market })}><ShopName pubkey={product.pubkey} known={profile?.name} /> →</button>
-        <FavouriteButton pubkey={product.pubkey} market={product.market} name={profile?.name || app.shopName(product.pubkey)} picture={profile?.picture || app.face(product.pubkey).picture} />
+        <FollowButton pubkey={product.pubkey} name={profile?.name || app.shopName(product.pubkey)} />
       </div>
       <div class="row">
         {#if !available}<span class="chip">Sold out</span>

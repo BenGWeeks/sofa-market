@@ -1,7 +1,7 @@
 /**
  * Shops you follow: the sellers among the people the signed-in account follows on Nostr, as its
- * contact list (kind 3, NIP-02) says. Strictly read-only: nothing is published or signed, and the
- * phone is asked for nothing more than signing in already asks (the public key).
+ * contact list (kind 3, NIP-02) says. Read-only here: Follow and Unfollow change the list (see
+ * ../follow/change.ts), and the list they leave, the newest this TV knows, is taken in (`take`).
  *
  * Signed out, or with "Use who I follow on Nostr" off, there is none of it, and nothing is kept.
  * Signing out forgets the list, here and in this TV's storage (and the app forgets the followed
@@ -159,6 +159,11 @@ export interface FollowDeps {
   verify?: (ev: NostrEvent) => boolean;
   /** Signing in now (not still signed in as the page started): the switch goes on, unless it was switched off before. */
   fresh?: () => boolean;
+  /**
+   * The newest list Follow knows for the owner (K, see ../follow/edit.ts), if any: a list this TV
+   * sent, or saw, is never lost to relays that haven't had it. Taken when it is newer than theirs.
+   */
+  known?: (owner: string) => NostrEvent | null;
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -282,7 +287,10 @@ export class Follows {
     try { events = await this.#d.read(owner); } catch { return; /* kept as it was; asked again later */ }
     if (era !== this.#era) return;
     // A kept list dated ahead (the clock has since been put right) is no reason to keep a real one out.
-    const now = this.#now(), ev = newestList(events, owner, now, this.#d.verify), r = this.#record, had = r && r.list.at <= now / 1000 + AHEAD_S ? r : null;
+    const now = this.#now(), r = this.#record, had = r && r.list.at <= now / 1000 + AHEAD_S ? r : null;
+    let k: NostrEvent | null = null;
+    try { k = this.#d.known?.(owner) ?? null; } catch { /* none known */ }
+    const ev = newestList(k ? [...events, k] : events, owner, now, this.#d.verify);
     // Only a newer list replaces the one kept: a relay that hasn't heard of it can't bring an older one back.
     const list: ContactList | null = ev && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.list.at, id: had.list.id }))
       ? { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner) } : had?.list ?? null;
@@ -309,6 +317,36 @@ export class Follows {
     for (const [pubkey, p] of newest) shops.set(pubkey, { pubkey, market: p.market });
     const seen = (kept?.seen ?? []).filter((s) => following.has(s.pubkey) && !shops.has(s.pubkey));
     this.#save({ v: VERSION, owner, list, readAt: this.#now(), shops: this.#ordered([...shops.values()], list.follows), seen: this.#ordered(seen, list.follows) });
+  }
+
+  /**
+   * The list Follow has just made, or knows (K): it is the list now, whatever its date (a change that
+   * never reached a relay is undone this way too). Shops no longer followed go at once; anyone newly
+   * followed is asked about (only they), and found to sell, is a shop you follow (found, as Home asks).
+   */
+  take(owner: string, ev: Pick<NostrEvent, 'id' | 'created_at' | 'tags'>): Promise<void> {
+    const r = this.#record;
+    if (!this.#wanted(owner) || r?.list.id === ev.id || ev.created_at > this.#now() / 1000 + AHEAD_S) return Promise.resolve();
+    // None read yet: read now (K is taken in as it is read).
+    if (!r) return this.refresh(true);
+    const list: ContactList = { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner) };
+    const following = new Set(list.follows), before = new Set(r.list.follows), era = this.#era;
+    const fresh = list.follows.filter((k) => !before.has(k));
+    this.#save({ ...r, list, shops: this.#ordered(r.shops.filter((s) => following.has(s.pubkey)), list.follows), seen: this.#ordered(r.seen.filter((s) => following.has(s.pubkey)), list.follows) });
+    if (!fresh.length) return Promise.resolve();
+    return (async () => {
+      let found: Awaited<ReturnType<FollowDeps['sellers']>> = { found: [], complete: false };
+      try { found = await this.#d.sellers(fresh, () => era === this.#era && this.#wanted(owner)); } catch { return; }
+      const now = this.#record;
+      if (era !== this.#era || !now) return;
+      const still = new Set(now.list.follows), known = new Set(now.shops.map((s) => s.pubkey)), more: FollowedShop[] = [];
+      for (const p of found.found) {
+        if (p.test || !still.has(p.pubkey) || known.has(p.pubkey)) continue;
+        known.add(p.pubkey);
+        more.push({ pubkey: p.pubkey, market: p.market });
+      }
+      if (more.length) this.#save({ ...now, shops: this.#ordered([...now.shops, ...more], now.list.follows), seen: now.seen.filter((s) => !known.has(s.pubkey)) });
+    })();
   }
 
   /** Listings came in, from anywhere in the app: a followed seller not known yet is one now (seen, not found). */

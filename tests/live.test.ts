@@ -224,12 +224,13 @@ describe('what is on screen stays', () => {
     await pass(100); expect(shown()).toEqual(full);
   });
 
-  it('Shops: a favourite outside the busiest still shows how many listings it has', async () => {
-    const many = Array.from({ length: 45 }, () => generateSecretKey()), quiet = generateSecretKey();
-    localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([{ pubkey: getPublicKey(quiet), market: 'gamma', name: 'Quiet shop', picture: '', addedAt: 1 }]));
+  it('Shops: a shop you follow outside the busiest still shows how many listings it has', async () => {
+    const many = Array.from({ length: 45 }, () => generateSecretKey()), quiet = generateSecretKey(), meSk = generateSecretKey(), me = getPublicKey(meSk);
+    localStorage.setItem('sofa-market:identity', me); localStorage.setItem('sofa-market:follows-on', me);
     const by = (sk: Uint8Array, n: number) => Array.from({ length: n }, (_, i) => signed(sk, 30402, [['d', `x${i}`], ['title', `Thing ${i}`], ['price', '100', 'SATS']], '', NOW));
-    await start({ [GENERAL]: { after: 10, events: [...many.flatMap((sk) => by(sk, 2)), ...by(quiet, 1)] } }, { name: 'shops' });
-    await pass(7000);
+    const face = signed(quiet, 0, [], JSON.stringify({ name: 'Quiet shop' }), NOW);
+    await start({ [GENERAL]: { after: 10, events: [...many.flatMap((sk) => by(sk, 2)), ...by(quiet, 1), face, signed(meSk, 3, [['p', getPublicKey(quiet)]], '', NOW - 50)] } }, { name: 'shops' });
+    await pass(9000);
     expect(texts('.shop')[0]).toMatch(/Quiet shop.*1 recent listing/s);
   });
 

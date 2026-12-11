@@ -17,24 +17,18 @@
   $effect.pre(() => live.fit(app.place));
   $effect(() => { if (app.place.on) app.place.want(live.products); });
   const shops = $derived(inOrder<Shop>({ products: live.shown, placed: live.placed }, `shops ${app.place.about}`, Catalog.shops, (s) => s.pubkey, 40));
-  /** From every listing, so a favourite that isn't among the busiest still has its number. */
+  /** From every listing, so a shop you follow that isn't among the busiest still has its number. */
   const counts = $derived(new Map(Catalog.shops(live.shown).map((s) => [s.pubkey, s.count])));
-  /**
-   * Favourites first, from what this TV remembers (so they show at once), then, signed in, the shops
-   * followed on Nostr (each once: a saved one keeps its heart), then the busiest.
-   */
+  /** Signed in, the shops followed on Nostr first (each once), then the busiest. */
   const groups = $derived.by(() => {
-    void app.favouriteTick;
     // With a filter on, only those known to have something that fits.
     const fits = (pubkey: string) => !app.place.on || counts.has(pubkey);
-    const favourites = app.favourites.shops.filter((f) => fits(f.pubkey)).map((f) => ({ key: `${f.market}-${f.pubkey}`, pubkey: f.pubkey, market: f.market, name: f.name, picture: f.picture, favourite: true }));
-    const saved = new Set(app.favourites.shops.map((f) => f.pubkey));
-    const followed = app.followedShops().filter((s) => !saved.has(s.pubkey) && fits(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: '', picture: '', favourite: false }));
-    const mine = new Set([...saved, ...followed.map((s) => s.pubkey)]);
-    const rest = shops.filter((s) => !mine.has(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: '', picture: '', favourite: false }));
+    const followed = app.followedShops().filter((s) => fits(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: '', picture: '', followed: true }));
+    const mine = new Set(followed.map((s) => s.pubkey));
+    const rest = shops.filter((s) => !mine.has(s.pubkey)).map((s) => ({ key: s.pubkey, pubkey: s.pubkey, market: s.market, name: '', picture: '', followed: false }));
     const face = (list: typeof rest) => list.map((s) => { const f = app.face(s.pubkey); return { ...s, known: s.name, name: f.name || s.name, picture: f.picture || s.picture }; });
     // Signed out, or following no shop here: one list, as it always was.
-    return app.followedShops().length ? { mine: face([...favourites, ...followed]), rest: face(rest) } : { mine: [], rest: face([...favourites, ...rest]) };
+    return followed.length ? { mine: face(followed), rest: face(rest) } : { mine: [], rest: face(rest) };
   });
   const cards = $derived([...groups.mine, ...groups.rest]);
   const listings = (pubkey: string) => {
@@ -47,7 +41,7 @@
 
 {#snippet card(s: (typeof cards)[number])}
   <button class="shop" data-focusable data-key="shop-{s.key}" onclick={() => app.router.push({ name: 'shop', pubkey: s.pubkey, market: s.market })}>
-    {#if s.favourite}<span class="heart" role="img" aria-label="Favourite"><Heart filled /></span>{/if}
+    {#if s.followed}<span class="heart" role="img" aria-label="Followed on Nostr"><Heart filled /></span>{/if}
     <ShopAvatar picture={s.picture} name={s.name} />
     <span class="name"><ShopName pubkey={s.pubkey} known={s.known} /></span>
     <span class="small muted">{listings(s.pubkey)}</span>
@@ -58,7 +52,7 @@
   <div class="headline"><h1>Shops</h1>{#if live.ended && !live.down}<Incomplete partial={live.partial} onretry={load} />{/if}</div>
   <FilterBar onchange={() => void live.read(ask, app.place.about)} />
   {#if groups.mine.length}
-    <h2>Your shops</h2>
+    <h2>Shops you follow</h2>
     <div class="grid">{#each groups.mine as s (s.key)}{@render card(s)}{/each}</div>
     {#if groups.rest.length}<h2>More shops</h2>{/if}
   {/if}

@@ -11,10 +11,13 @@
 //   and stylesheet reachable from it. That app must be there ("Buy on your phone" is its own
 //   marker), or the scan has looked at the wrong thing.
 // - No file anywhere in the build may hold what ordering would: its screens, buttons and messages.
+// - Follow is on (src/lib/features.ts: FOLLOWING must be true), so its code must really be in the app:
+//   its question, the key it keeps the known list under, and its lock.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { markerRefusal } from './serve.mjs';
+import { FOLLOWING } from '../src/lib/features.ts';
 
 export const DIST = join(fileURLToPath(new URL('..', import.meta.url)), 'dist');
 
@@ -32,6 +35,8 @@ export const ORDERING_ONLY = [
 ];
 /** Strings the app itself must hold, in the locked build: it is really there. */
 export const APP_MARKERS = ['Buy on your phone', 'See it on your phone', 'Private keys (nsec) are never accepted'];
+/** Strings only Follow's code holds: with FOLLOWING on, the app must hold them. */
+export const FOLLOW_MARKERS = ['This updates your public Nostr follow list', 'Your list: ', 'sofa-market:follow-known:', 'sofa-market-follow:', 'New from shops you follow'];
 
 export interface ScanResult {
   problems: string[];
@@ -39,9 +44,10 @@ export interface ScanResult {
   loaded: number;
 }
 
-/** Scan the build in `dir`. */
-export function scanBuild(dir: string): ScanResult {
+/** Scan the build in `dir`, made with these flags (the source's own, unless a test says otherwise). */
+export function scanBuild(dir: string, flags: { FOLLOWING: boolean } = { FOLLOWING }): ScanResult {
   const problems: string[] = [];
+  if (flags.FOLLOWING !== true) problems.push(`FOLLOWING must be true in this version (it is ${String(flags.FOLLOWING)})`);
 
   /** A path the page asks for ("/assets/x.js", "./x.js", "assets/x.js"), as a file in the build, or null. */
   const inBuild = (ref: string, from: string): string | null => {
@@ -76,6 +82,8 @@ export function scanBuild(dir: string): ScanResult {
   }
   const app = [...reachable].map((f) => readFileSync(f, 'utf8')).join('\n');
   for (const s of APP_MARKERS) if (!app.includes(s)) problems.push(`the app index.html loads lacks "${s}"`);
+  // Follow is on: its code must really be in the app.
+  if (flags.FOLLOWING) for (const s of FOLLOW_MARKERS) if (!app.includes(s)) problems.push(`the app index.html loads lacks Follow's "${s}" (FOLLOWING is on)`);
 
   const files = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
   const sourcemaps: string[] = [];
@@ -98,5 +106,5 @@ if (asScript) {
     console.error(problems.join('\n'));
     process.exit(1);
   }
-  console.log(`build scan passed: ordering locked (${loaded} files loaded from index.html)`);
+  console.log(`build scan passed: ordering locked, Follow in the app (${loaded} files loaded from index.html)`);
 }

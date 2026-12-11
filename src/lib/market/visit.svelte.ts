@@ -33,8 +33,10 @@ export const ROWS_AT_FIRST = 4, ROWS_MORE = 3;
 const LABELS: Record<string, string> = { viewed: 'Recently viewed', suggested: 'Suggested for you' };
 /** A row about the viewer with nothing in it (yet): its place is kept. */
 const empty = (id: string): Spec => ({ id, label: LABELS[id] ?? id, order: 'given', personal: true, fits: () => false, fed: 'yes' });
-/** How long the favourites' row may hold up the ones below it. */
-const FAVOURITES_FIRST_MS = 1200;
+/** How long the row from shops you follow may hold up the ones below it. */
+const FOLLOWED_FIRST_MS = 1200;
+/** Its label: what the shops you follow on Nostr listed last, newest first. */
+export const FOLLOWED_LABEL = 'New from shops you follow';
 const READS_AT_ONCE = 2;
 /** Asked of each relay for a category's row, which shows twelve. "See all" asks for more. */
 const ROW_READ = 60;
@@ -81,10 +83,10 @@ export interface VisitDeps {
   catalog: Pick<Catalog, 'recent' | 'byTags' | 'byShops' | 'byMerchant' | 'cached' | 'confirm' | 'listen' | 'withdrawn' | 'forgetGaps' | 'remember'>;
   place: Place;
   store: ShelfStore;
-  favourites: () => readonly string[];
   /**
    * Shops the signed-in viewer follows on Nostr that sell here, the most recently followed first
-   * (none signed out, or with that switched off). They get a row of their own, after the favourites'.
+   * (none signed out, or with that switched off). Their newest listings get the first row after "Just
+   * listed" (Home shows it above that one when it comes first).
    */
   followed?: () => readonly string[];
   /** Everyone they follow: those shops' listings come up a little more often in the shuffled rows. */
@@ -157,7 +159,7 @@ export class Visit {
   #later: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
   #stop: () => void;
-  #favouritesUntil = 0;
+  #followedUntil = 0;
   #extra: Spec[] = [];
 
   constructor(deps: VisitDeps, readonly seed: string, now = Date.now()) {
@@ -332,8 +334,8 @@ export class Visit {
     this.#slots = ['viewed', 'suggested'].map((id) => specs.find((s) => s.id === id) ?? this.#extra.find((s) => s.id === id) ?? empty(id));
     this.#slotted = false;
     this.#reads = [...this.#queue];
-    this.#favouritesUntil = Date.now() + FAVOURITES_FIRST_MS;
-    if (this.#queue.some((s) => s.id === 'favourites')) setTimeout(() => this.#lay(), FAVOURITES_FIRST_MS + 10);
+    this.#followedUntil = Date.now() + FOLLOWED_FIRST_MS;
+    if (this.#queue.some((s) => s.id === 'followed')) setTimeout(() => this.#lay(), FOLLOWED_FIRST_MS + 10);
     this.#read();
     const pool = this.#good();
     this.#choose(pool);
@@ -341,11 +343,7 @@ export class Visit {
   }
 
   #specs(): Spec[] {
-    const d = this.#d, out: Spec[] = [], favourites = [...d.favourites()].slice(0, 60), viewed = [...d.viewed()].slice(0, ROW_LENGTH);
-    if (favourites.length) {
-      const own = new Set(favourites);
-      out.push({ id: 'favourites', label: 'From your favourite shops', perShop: Math.max(3, Math.ceil(ROW_LENGTH / favourites.length)), fits: (p) => own.has(p.pubkey), read: () => d.catalog.byShops(favourites), fed: 'no' });
-    }
+    const d = this.#d, out: Spec[] = [], viewed = [...d.viewed()].slice(0, ROW_LENGTH);
     const followed = this.#followedSpec();
     if (followed) out.push(followed);
     // Only from what everybody's visit reads: asking for these would tell the relays what was looked at.
@@ -372,15 +370,15 @@ export class Visit {
     return out;
   }
 
-  /** The shops followed on Nostr that aren't saved too (those have the row above). */
+  /** The shops followed on Nostr, the most recently followed first. */
   #followedShops(): string[] {
-    const saved = new Set(this.#d.favourites());
-    return [...(this.#d.followed?.() ?? [])].filter((k) => !saved.has(k)).slice(0, 60);
+    return [...new Set(this.#d.followed?.() ?? [])].slice(0, 60);
   }
+  /** Their newest listings, newest first (one listing once, and one title once per shop: see rows.ts). */
   #followedSpec(): Spec | null {
     const shops = this.#followedShops();
     if (!shops.length) return null;
-    const spec: Spec = { id: 'followed', label: 'From shops you follow', fits: () => false, fed: 'no' };
+    const spec: Spec = { id: 'followed', label: FOLLOWED_LABEL, order: 'newest', fits: () => false, fed: 'no' };
     this.#member(spec, shops);
     return spec;
   }
@@ -596,9 +594,9 @@ export class Visit {
   }
 
   #next(index: number, pool: readonly Product[]): Row | null {
-    const early = index < 2, waiting = this.#queue.find((s) => s.id === 'favourites' && s.fed !== 'yes');
+    const early = index < 2, waiting = this.#queue.find((s) => s.id === 'followed' && s.fed !== 'yes');
     for (const spec of this.#queue) {
-      if (waiting && spec !== waiting && Date.now() < this.#favouritesUntil) return null;
+      if (waiting && spec !== waiting && Date.now() < this.#followedUntil) return null;
       if (spec.last && (this.#queue.length > 1 ? !this.ended || this.#queue.some((s) => !s.last && s.fed !== 'yes') : !this.ended)) continue;
       this.#settle(spec, pool);
       const cards = this.#arranger.add([], this.#candidates(spec, pool), spec, early);

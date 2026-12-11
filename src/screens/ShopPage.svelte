@@ -3,7 +3,7 @@
   import { app } from '../lib/app.svelte';
   import type { Market, MerchantProfile } from '../lib/market/model';
   import { listOf } from '../lib/market/live.svelte';
-  import FavouriteButton from '../components/FavouriteButton.svelte';
+  import FollowButton from '../components/FollowButton.svelte';
   import Loading from '../components/Loading.svelte';
   import ProductGrid from '../components/ProductGrid.svelte';
   import ShopAvatar from '../components/ShopAvatar.svelte';
@@ -14,7 +14,8 @@
   import { MAX_REVIEWED } from '../lib/market/catalog';
   import { asPercent, summarise, type Review } from '../lib/market/reviews';
 
-  let { pubkey, market: opened }: { pubkey: string; market?: Market } = $props();
+  // `market`: where it was opened from (the shop's page shows what it sells everywhere).
+  let { pubkey }: { pubkey: string; market?: Market } = $props();
   let profile = $state<MerchantProfile | undefined>();
   const live = listOf(app.router.current);
 
@@ -23,9 +24,8 @@
   const load = () => { whose(); void live.read(ask); };
   onMount(() => { whose(); void live.open(ask, (l) => app.catalog.standing(l)); });
   $effect(() => app.place.want(live.products.slice(0, 100)));
-  // What this TV remembers about a favourite stands in until (or unless) the shop answers.
+  // What this TV remembers about a shop saved by an older build stands in until (or unless) the shop answers.
   const favourite = $derived((app.favouriteTick, app.favourites.find(pubkey)));
-  const market = $derived(opened ?? favourite?.market ?? live.products[0]?.market ?? (live.loading ? undefined : 'gamma'));
   const banner = $derived(profile?.banner ?? '');
   let broken = $state('');
   const name = $derived(profile?.name || app.shopName(pubkey) || favourite?.name || '');
@@ -65,7 +65,7 @@
       <h1><ShopName {pubkey} known={name} /></h1>
       {#if profile?.about}<p class="about muted">{profile.about}</p>{/if}
       <div class="row">
-        {#if market}<FavouriteButton {pubkey} {market} {name} {picture} />{/if}
+        <FollowButton {pubkey} {name} />
         {#if !live.loading}<span class="chip">{live.products.length} listing{live.products.length === 1 ? '' : 's'}</span>{/if}
         {#if rating}<span class="chip">Score {asPercent(rating.score)}% · {rating.count} review{rating.count === 1 ? '' : 's'}</span>{/if}
       </div>

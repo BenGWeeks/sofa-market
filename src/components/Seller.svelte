@@ -5,11 +5,12 @@
   import Heart from './Heart.svelte';
   import ShopName from './ShopName.svelte';
   let { pubkey, known = '' }: { pubkey: string; known?: string } = $props();
-  const saved = $derived((app.favouriteTick, app.favourites.has(pubkey)));
+  // Followed on Nostr by whoever is signed in (none signed out).
+  const followed = $derived(app.followingShop(pubkey));
 </script>
 <p class="seller small muted">
   <span>Sold by <bdi><ShopName {pubkey} {known} /></bdi></span>
-  {#if saved}<span class="saved"><Heart filled />Saved shop</span>{/if}
+  {#if followed}<span class="saved"><Heart filled />Followed on Nostr</span>{/if}
   <span>Key {keyFragment(pubkey)}</span>
 </p>
 <style>

@@ -140,7 +140,7 @@ describe('the menu’s account item and the Account page', () => {
     await start({ [PLEB]: mine() });
     item().click(); await pass(300);
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain('Sign in with your phone to show your name and picture. The TV never signs or posts anything.');
+    expect(dialog.textContent).toContain('Sign in with your phone to show your name and picture, and to follow shops. The TV asks your phone to sign only a change to your follow list, when you press Follow, and posts nothing else.');
     expect(dialog.textContent).not.toMatch(/order|receipt|encrypt|deliver/i);
     expect(dialog.querySelector('svg[aria-label="QR code"]')).not.toBeNull();
   });

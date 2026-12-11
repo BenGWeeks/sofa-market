@@ -34,10 +34,14 @@
     else {
       // Another account, added: refused if this TV already has as many as it keeps.
       const full = app.accountsFull(got.pubkey);
-      if (full || !app.adoptIdentity(got.pubkey)) { void a.release(); fail(full ? FULL : 'That signer sent an invalid key.', true); return; }
+      // How to reach the phone for Follow (never a secret of theirs) is kept with the account.
+      const again = got.pubkey === app.userPubkey;
+      if (full || !app.adoptIdentity(got.pubkey, got.saved)) { void a.release(); fail(full ? FULL : 'That signer sent an invalid key.', true); return; }
+      if (again) { app.toast('Paired again', 'ok'); app.pairedForFollow(app.router.closeDialog()); return; }
     }
     app.toast('Signed in with your phone', 'ok');
-    void app.router.closeDialog();
+    const closed = app.router.closeDialog();
+    if (!ORDERING) app.pairedForFollow(closed);
   }
   /** It didn't work: say why, with Try again (a fresh QR) beside it. */
   function fail(message: string, loud = false) {
@@ -91,7 +95,8 @@
     // Back from the bunker:// keyboard with a link being tried: that is the attempt, not a new QR.
     if (current?.kind === 'bunker' && !current.cancelled) mine.show({ status: 'Connecting to your signer…', failed: false, qr: '' });
     else begin();
-    return () => { if (view === mine) view = null; stop(); };
+    // Gone without pairing (Cancel, Back): a Follow that was waiting for it goes too.
+    return () => { if (view === mine) view = null; stop(); app.pairingGivenUp(); };
   });
   // Back cancels at once, before the page has gone back: keydown comes before the browser moves.
   // That includes Alt+Left, which is how Sofa sends the remote's Back and which the browser itself
@@ -129,7 +134,7 @@
       {#if ORDERING}
         <p class="muted small">Your key stays on your phone. Sofa Market asks it to lock your order messages so only the shop (and your own copy) can read them, and your saved addresses so only you can, to open the shop’s answers, and to log in to your own inbox relays when they ask. It doesn’t ask to sign anything public.</p>
       {:else}
-        <p class="muted small">Sign in with your phone to show your name and picture. The TV never signs or posts anything.</p>
+        <p class="muted small">Sign in with your phone to show your name and picture, and to follow shops. The TV asks your phone to sign only a change to your follow list, when you press Follow, and posts nothing else.</p>
       {/if}
       <div class="row">
         <button class="btn" data-focusable data-autofocus onclick={cancel}>Cancel</button>

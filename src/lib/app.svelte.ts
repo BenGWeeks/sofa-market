@@ -10,7 +10,12 @@ import { Cart, localCartStore } from './market/cart';
 import { Catalog, merged, SHOPS_PER_QUESTION, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
 import { accountName, isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
-import { loadPaired, MAX_PAIRED, nextPaired, PAIRED_KEY, savePaired, withoutPaired, withPaired, type Paired } from './market/accounts';
+import { cleanSession as phoneSession, IDENTITY_KEY, loadAccount, loadPaired, MAX_PAIRED, nextPaired, PAIRED_KEY, savePaired, withoutPaired, withPaired, withSession, type FollowAccount, type Paired, type PhoneSession } from './market/accounts';
+import { FOLLOWING } from './features';
+import { FollowCancelled, FollowEditor, FollowRefused, MAYBE_SAVED, PAIR_AGAIN, type FollowDone, type FollowPlan } from './follow/change';
+import { FOLLOW_LIST_KIND, followsOf as listFollows, knownKey, listAge, loadKnown, unconfirmed, type FollowAction, type Known } from './follow/edit';
+import { PairingCancelled, PairingOverBudget, pairingId, PhoneSilent, publishFollowList, samePairing, SignatureRefused, signOnPhone, type PhoneSigner, type Publisher } from './follow/phone';
+import { signedEvent, SocketReader, type RelayReader } from './follow/reader';
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
@@ -48,7 +53,6 @@ const RESUME_EVERY_MS = 60_000;
 /** With ordering off: who signed in, and nothing else (no signer, no client secret). */
 /** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
 const MAX_ACCOUNT_OUTCOMES = 16;
-const IDENTITY_KEY = 'sofa-market:identity';
 /** Whose follows something was asked about, or kept, on the strength of: written before the first such question. */
 const FOLLOW_OWNER = 'sofa-market:follow-owner';
 /** Changed every time what was read for somebody's follows is cleared, so every window starts afresh too. */
@@ -73,6 +77,8 @@ function paid(epoch: number): void {
   const owed = owedForget();
   if (owed !== null && owed <= epoch) step(() => localStorage.removeItem(VECTOR_FORGET_PENDING));
 }
+/** Set once the viewer has been told, the first time, that follow lists are public. */
+export const FOLLOW_EXPLAINED_KEY = 'sofa-market:follow-explained';
 /** One-shot, for the page after a reload: what to say, and where to be. */
 const AFTER_RELOAD = 'sofa-market:after-reload';
 /**
@@ -244,7 +250,7 @@ export class AppState {
   addresses = new AddressBook(localAddressStore());
   addressTick = $state(0);
 
-  /** Favourite shops: on this TV only, signed in or not. */
+  /** Shops saved on this TV by an older build: only shown signed in, to be followed or forgotten (see market/favourites). */
   favourites = new Favourites(localFavouriteStore());
   favouriteTick = $state(0);
 
@@ -256,7 +262,14 @@ export class AppState {
     // Signed in for this session only: nothing about it is kept on this TV either.
     store: ((kept) => ({ ...kept, save: (r) => { if (!this.#sessionOnly) this.#keep(() => kept.save(r)); } }))(localFollowStore()), setting: localFollowSwitch(), fresh: () => this.#started,
     // purplepag.es has most lists, and is often slow: it isn't left behind after a moment, like other stragglers.
-    read: (owner) => { this.#mark(owner); return queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }, { key: this.config.profileRelays }); },
+    read: async (owner) => {
+      this.#mark(owner);
+      const lists = await queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }, { key: this.config.profileRelays });
+      // Every list read is one Follow knows too (K): it only ever takes a newer one.
+      if (this.#following()) for (const e of lists) this.#editor().see(FOLLOW_LIST_KIND, owner, e);
+      return lists;
+    },
+    known: (owner) => this.#knownList(owner),
     sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
     onChange: (reset) => this.#followsChanged(reset),
     stored: () => this.#storedIdentity(),
@@ -349,7 +362,7 @@ export class AppState {
     } catch { /* full: signed out, but nothing secret is left */ }
     try {
       const who = localStorage.getItem(IDENTITY_KEY);
-      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
+      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); this.#showKnownFor(who); this.follows.start(who); }
     } catch { /* not signed in */ }
     // The accounts on this TV. One signed in before there could be several is the first, and the active
     // one, with nothing else changing. Signed out, none is left listed.
@@ -381,7 +394,14 @@ export class AppState {
     window.addEventListener('storage', (e) => {
       // Another window cleared what was read for somebody's follows, signed in or out, or switched
       // follows on or off: this one starts afresh from what storage says now, holding nothing from before.
-      if (e.key === FOLLOW_EPOCH || e.key === FOLLOWS_ON || e.key === FOLLOWS_OFF || (!ORDERING && (e.key === IDENTITY_KEY || e.key === null))) { this.reloadPage(); return; }
+      if (e.key === FOLLOW_EPOCH || e.key === FOLLOWS_ON || e.key === FOLLOWS_OFF || (!ORDERING && (e.key === IDENTITY_KEY || e.key === null))) {
+        // A follow change of this window's stops now, before the reload: it was for whoever was signed in.
+        this.#follow?.stop();
+        this.reloadPage();
+        return;
+      }
+      // Another window changed what Follow knows of this account's list (sent, or saw a newer one): shown here too.
+      if (this.userPubkey && e.key === knownKey(FOLLOW_LIST_KIND, this.userPubkey)) { this.#showKnownFor(this.userPubkey); return; }
       // Another window added or signed out of an account that isn't the active one: listed as it says.
       if (!ORDERING && e.key === PAIRED_KEY) { this.#rereadPaired(); return; }
       if (!ORDERING || (e.key !== null && e.key !== SESSION_KEY)) return;
@@ -636,14 +656,255 @@ export class AppState {
   }
 
   // --- favourite shops ----------------------------------------------------------------------
-  toggleFavourite(shop: { pubkey: string; market: Market; name: string; picture: string }): void {
+  /**
+   * Shops saved on this TV by an older build, not followed yet: shown signed in (with follows on), each
+   * with Follow, until followed. Nothing is published for them unless Follow is pressed.
+   */
+  savedOnTv(): readonly { pubkey: string; market: Market; name: string; picture: string }[] {
+    void this.favouriteTick; void this.followTick; void this.knownTick;
+    if (!this.userPubkey || !this.follows.on) return [];
+    return this.favourites.shops.filter((f) => !this.followingShop(f.pubkey));
+  }
+  /** "Forget these": what was saved on this TV goes. */
+  forgetSaved(): void {
+    try { this.favourites.clear(); this.toast('Forgotten', 'ok'); } catch { this.toast('This TV’s storage wouldn’t forget them. Try again.', 'error'); }
+    this.favouriteTick++;
+  }
+
+  // --- Follow and Unfollow (FOLLOWING: see follow/change.ts) --------------------------------------
+  /** What Follow reads, signs and sends with: the real ones, unless a test puts fakes in before the first Follow. */
+  followDeps: { reader: RelayReader; phone: PhoneSigner; publish: Publisher; locks: LockManager | null; channel?: Pick<BroadcastChannel, 'postMessage' | 'addEventListener'> | null; now: () => number } = {
+    reader: new SocketReader(), phone: signOnPhone, publish: publishFollowList,
+    locks: typeof navigator !== 'undefined' && navigator.locks ? navigator.locks : null,
+    now: () => Math.floor(Date.now() / 1000),
+  };
+  #follow: FollowEditor | null = null;
+  /** Follow is in this build, and can be used (never in a build that can order: it keeps one session of its own). */
+  #following(): boolean { return FOLLOWING && !ORDERING; }
+  #editor(): FollowEditor {
+    if (this.#follow) return this.#follow;
+    const d = this.followDeps;
+    // How windows tell each other to stop a follow change (a switch, or a sign-out). Without Web Locks there is no Follow, so none is needed.
+    if (d.channel === undefined) d.channel = d.locks && typeof BroadcastChannel === 'function' ? new BroadcastChannel('sofa-market-follow') : null;
+    d.channel?.addEventListener('message', (m) => {
+      const stop = (m as MessageEvent).data as { stopFollow?: unknown } | null;
+      if (typeof stop?.stopFollow === 'string') this.#follow?.stop(stop.stopFollow);
+    });
+    return (this.#follow = new FollowEditor({
+      reader: { query: (relays, filters, options) => this.followDeps.reader.query(relays, filters, options) },
+      storage: localStorage,
+      now: () => this.followDeps.now(),
+      verify: signedEvent,
+      relays: () => this.#accountRelays(),
+      accountFor: (pairing) => this.#accountFor(pairing),
+      signOnPhone: (template, pairing, signal) => this.#signFollow(template, pairing, signal),
+      publish: (event, relays, options) => this.followDeps.publish(event, relays, options),
+      knownChanged: (pubkey, known) => this.#knownChanged(pubkey, known),
+      // Nothing here is a note (kind 1): the clock is checked with the relays each time.
+      seenFromOthers: () => false,
+    }, d.locks));
+  }
+
+  /** The active pairing, as this TV's storage says now (null: nobody, or a build that can order). Follow, and its question, are bound to it. */
+  pairing(): string | null {
+    if (!this.#following()) return null;
+    const a = loadAccount();
+    return a ? pairingId(a) : null;
+  }
+  /** The account for `pairing`, if it is still the one signed in (storage read first). */
+  #accountFor(pairing: string | null): FollowAccount | null {
+    if (!this.#following() || !pairing) return null;
+    const a = loadAccount();
+    return a && pairingId(a) === pairing ? a : null;
+  }
+  async #signFollow(template: EventTemplate, pairing: string | null, signal: AbortSignal) {
+    const account = this.#accountFor(pairing);
+    if (!account) throw new FollowCancelled('Accounts changed on this TV');
     try {
-      const saved = this.favourites.toggle(shop);
-      this.favouriteTick++;
-      this.toast(saved ? 'Shop saved on this TV' : 'Shop removed from your favourites', 'ok');
+      const signed = await this.followDeps.phone(account, template, { signal });
+      this.#markSilent(account, false);
+      // Storage is read again: another window may have signed out, or switched, while the phone was asked.
+      if (signal.aborted || !this.#accountFor(pairing)) throw new FollowCancelled('Accounts changed on this TV');
+      return signed;
     } catch (e) {
-      this.toast(`Not saved: ${(e as Error).message}`, 'error');
+      if (e instanceof PhoneSilent) this.#markSilent(account, true);
+      throw e;
     }
+  }
+
+  /** Who the signed-in account follows, as Follow knows it (K); null until known. */
+  followsKnown = $state.raw<ReadonlySet<string> | null>(null);
+  /** People whose follow is this TV's own change, not yet confirmed by a relay: their button sends it again. */
+  followsUnsent = $state.raw<ReadonlySet<string>>(new Set());
+  /** Bumped when either changes. */
+  knownTick = $state(0);
+  /** K for `pubkey`, if it can be read (storage that can't: as if none). */
+  #known(pubkey: string): Known | null {
+    if (!this.#following() || !isKey(pubkey)) return null;
+    try { return this.#follow ? this.#follow.known(FOLLOW_LIST_KIND, pubkey) : loadKnown(localStorage, FOLLOW_LIST_KIND, pubkey, signedEvent); } catch { return null; }
+  }
+  #knownList(owner: string) { return this.#known(owner)?.list ?? null; }
+  #showKnownFor(pubkey: string): void { const k = this.#known(pubkey); if (k) this.#showKnown(k); }
+  #showKnown(k: Known): void {
+    const now = listFollows(k.list);
+    const before = unconfirmed(k) ? listFollows(k.parent!) : now;
+    this.followsKnown = now;
+    this.followsUnsent = new Set([...now].filter((p) => !before.has(p)).concat([...before].filter((p) => !now.has(p))));
+    this.knownTick++;
+  }
+  /** K changed (a change made or settled, or a newer list seen): the button, the rows, and what was saved on this TV. */
+  #knownChanged(pubkey: string, k: Known): void {
+    if (pubkey !== this.userPubkey) return;
+    this.#showKnown(k);
+    void this.follows.take(pubkey, k.list);
+    // Followed now, and confirmed by a relay: no longer "Saved on this TV".
+    if (!unconfirmed(k) && this.favourites.remove(listFollows(k.list))) this.favouriteTick++;
+  }
+
+  /** Is the signed-in account following this shop? A change of this TV's that no relay has confirmed shows as not made yet: pressing again sends it again. */
+  followingShop(pubkey: string): boolean {
+    void this.followTick; void this.knownTick;
+    if (!this.userPubkey) return false;
+    const has = this.followsKnown ? this.followsKnown.has(pubkey) : this.follows.following.has(pubkey);
+    return has !== this.followsUnsent.has(pubkey);
+  }
+
+  /** Follow or Unfollow, step one: read in full and work out the change; nothing is signed or sent. */
+  prepareFollow(pubkey: string, action: FollowAction, pairing: string | null, signal?: AbortSignal): Promise<FollowPlan> {
+    if (!this.#following()) return Promise.reject(new FollowRefused('Following isn’t in this version'));
+    return this.#editor().prepare(pubkey, action, pairing, signal);
+  }
+  /** Follow or Unfollow, step two, once confirmed: the change, signed on the phone and sent. */
+  commitFollow(plan: FollowPlan, signal?: AbortSignal): Promise<FollowDone> {
+    if (!this.#following()) return Promise.reject(new FollowRefused('Following isn’t in this version'));
+    return this.#editor().commit(plan, signal);
+  }
+
+  /** Has this TV told the viewer, once, that follow lists are public? */
+  get followExplained(): boolean { try { return localStorage.getItem(FOLLOW_EXPLAINED_KEY) === '1'; } catch { return false; } }
+  followIsExplained(): void { step(() => localStorage.setItem(FOLLOW_EXPLAINED_KEY, '1')); }
+
+  /** Shops with a Follow or Unfollow under way from this window. */
+  followBusy = $state.raw<ReadonlySet<string>>(new Set());
+  #busy(pubkey: string, on: boolean): void {
+    const next = new Set(this.followBusy);
+    if (on) next.add(pubkey); else next.delete(pubkey);
+    this.followBusy = next;
+  }
+  /** A Follow asked for while signed out (or before pairing this build): carried on with once the phone is paired. */
+  #followAfterPairing: { pubkey: string; name: string } | null = null;
+
+  /**
+   * Follow or Unfollow a shop, as its button asks. Signed out (or signed in before this build, with no
+   * way to reach the phone): says why and opens the sign-in; once paired, it carries on. Then, as in
+   * Sofa Live: the list is read in full, the question asked with what was read ("Your list: N people,
+   * last changed …"; the first time, that follow lists are public), bound to the pairing it was asked
+   * for, and the one change made, signed on the phone. `signal`: the page it was asked from has gone
+   * (before the question: nothing is asked).
+   */
+  async askFollow(shop: { pubkey: string; name: string }, signal?: AbortSignal): Promise<void> {
+    if (!this.#following() || this.followBusy.has(shop.pubkey)) return;
+    if (!this.userPubkey) {
+      this.toast('Sign in to follow shops');
+      this.#followAfterPairing = shop;
+      this.router.openDialog({ kind: 'pair' });
+      return;
+    }
+    const account = loadAccount();
+    if (!account || account.pubkey !== this.userPubkey) return; // another window has changed who it is: this one is about to reload
+    if (!account.session) {
+      this.toast(PAIR_AGAIN);
+      this.#followAfterPairing = shop;
+      this.router.openDialog({ kind: 'pair' });
+      return;
+    }
+    const pairing = pairingId(account), { pubkey, name } = shop;
+    const action: FollowAction = this.followingShop(pubkey) ? 'unfollow' : 'follow';
+    this.#busy(pubkey, true);
+    this.toast('Reading your follow list');
+    try {
+      const plan = await this.prepareFollow(pubkey, action, pairing, signal);
+      // Still this account, and still on that page: else no question (they have moved on).
+      if (this.pairing() !== pairing || signal?.aborted) return;
+      if (!plan.tags && !plan.resend) { this.toast(action === 'follow' ? `You already follow ${name}` : `You don’t follow ${name}`); return; }
+      const verb = action === 'follow' ? 'Follow' : 'Unfollow';
+      const first = !this.followExplained;
+      const list = plan.resend
+        ? `No relay has confirmed your last change, which already ${action === 'follow' ? 'follows' : 'unfollows'} them: ${verb} sends it again.`
+        : `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, this.followDeps.now())}.`;
+      this.router.openDialog({
+        kind: 'confirm', title: `${verb} ${name}?`, confirmLabel: verb,
+        body: `This updates your public Nostr follow list. ${list}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
+        onConfirm: () => { this.followIsExplained(); void this.#runFollow(plan, name); },
+      });
+    } catch (e) {
+      // Before the question: nothing to say once they have moved on.
+      if (!signal?.aborted) this.#sayWhy(e, pairing);
+    } finally {
+      this.#busy(pubkey, false);
+    }
+  }
+  async #runFollow(plan: FollowPlan, name: string): Promise<void> {
+    this.#busy(plan.pubkey, true);
+    this.toast('Your phone will ask you to approve');
+    try {
+      const done = await this.commitFollow(plan);
+      if (this.pairing() === plan.pairing) this.toast(done === 'saved' ? 'Already saved' : done === 'followed' ? `Following ${name}` : `Unfollowed ${name}`, 'ok');
+    } catch (e) {
+      this.#sayWhy(e, plan.pairing);
+    } finally {
+      this.#busy(plan.pubkey, false);
+    }
+  }
+  /** Say what went wrong, unless the account changed meanwhile (nothing is said for an old one, unless it may have been sent). */
+  #sayWhy(e: unknown, pairing: string | null): void {
+    if (e instanceof FollowRefused && e.message === MAYBE_SAVED) { this.toast(e.message, 'error'); return; }
+    if (this.pairing() !== pairing) return;
+    if (e instanceof FollowCancelled) this.toast('Cancelled, so nothing was changed', 'error');
+    else if (e instanceof FollowRefused && e.message === PAIR_AGAIN) { this.toast(e.message, 'error'); }
+    else if (e instanceof FollowRefused || e instanceof SignatureRefused) this.toast(e.message, 'error');
+    else if (e instanceof PairingOverBudget) this.toast('Your phone’s answer was more than this TV takes, so nothing was changed', 'error');
+    else if (e instanceof PhoneSilent) this.toast(e.message, 'error'); // says to pair again (and the Account page offers it)
+    else if (e instanceof PairingCancelled) this.toast(`${e.message}, so nothing was changed`, 'error');
+    else this.toast('Something went wrong, so nothing was changed. Try again', 'error');
+  }
+  /** Paired (signed in, or paired again): a Follow asked for before that carries on once the sign-in has `closed`, for whoever is signed in then. */
+  pairedForFollow(closed: Promise<void>): void {
+    const shop = this.#followAfterPairing;
+    this.#followAfterPairing = null;
+    if (shop) void closed.then(() => { if (this.userPubkey && loadAccount()?.session) void this.askFollow(shop); });
+  }
+  /** The sign-in was given up: the Follow waiting for it goes too. */
+  pairingGivenUp(): void { this.#followAfterPairing = null; }
+
+  /** Mark a pairing "Phone not answering" (a signature timed out), or clear it (one was signed). */
+  #markSilent(account: FollowAccount, silent: boolean): void {
+    const list = loadPaired();
+    const i = list.findIndex((p) => samePairing({ pubkey: p.pubkey, pairedAt: p.pairedAt ?? 0, session: p.session ?? null }, account));
+    if (i < 0 || !!list[i]!.silent === silent) return;
+    const next = list.map((p, j) => (j === i ? { ...p, silent } : p));
+    if (savePaired(next)) this.paired = next;
+  }
+
+  /**
+   * Ask every window to stop the follow change of whoever is signed in (as storage says), then do
+   * `work` once none is under way (the follow lock, in every window); if someone else is signed in by
+   * then, their turn too. Without Web Locks there is no Follow: at once. Every change of accounts goes
+   * this way, except signing out of one that isn't active (nothing of Follow's uses it).
+   */
+  #waitForFollow<T>(work: () => T): T | Promise<T> {
+    if (!this.#following() || !this.followDeps.locks) { this.#follow?.stop(); return work(); }
+    const editor = this.#editor(), active = () => loadAccount()?.pubkey ?? '';
+    return (async () => {
+      for (let round = 0; ; round++) {
+        const pk = active();
+        try { this.followDeps.channel?.postMessage({ stopFollow: pk }); } catch { /* closed */ }
+        if (!pk) return work();
+        editor.stop(pk);
+        const got = await editor.exclusive(pk, async () => (active() === pk || round >= 8 ? { done: await work() } : null));
+        if (got) return got.done;
+      }
+    })();
   }
 
   /** A card on screen as it is now: its newest version, or gone. It keeps its place either way. */
@@ -664,7 +925,6 @@ export class AppState {
         load: () => { const v = unstamp(kept.load(), followOwner()); if (v === undefined) kept.clear(); return v ?? null; },
         save: (json: string) => this.#keep((by) => kept.save(by ? JSON.stringify(stamp(JSON.parse(json) as unknown, by)) : json)),
       }))(localShelfStore()), rates: () => this.rates, fiat: () => this.fiat,
-      favourites: () => this.favourites.shops.map((f) => f.pubkey),
       // Only those found by asking about the whole list: never one that was merely opened, so what Home
       // asks for doesn't depend on what was looked at.
       followed: () => this.follows.discovered.map((s) => s.pubkey), following: () => this.follows.following,
@@ -735,10 +995,11 @@ export class AppState {
     // Only on Home, and only once whether suggestions are wanted is known.
     if (this.looksStore === 'loading' || !this.#onHome || visit !== this.#visit) return;
     const followed = this.#followedLiked();
-    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops, followed)) return;
+    // Shops count only as followed on Nostr, under "Use who I follow on Nostr" (none signed out, or switched off).
+    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, [], followed)) return;
     this.#stopSuggesting();
     const mine = this.#suggesting = { visit, stop: new AbortController() }, { signal } = mine.stop;
-    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { signal, followed, epoch });
+    const pick = () => this.#suggester.pick(this.looks, visit.pool(), [], visit.seed, { signal, followed, epoch });
     try {
       this.canSuggest = await canSuggest((input, init) => fetch(input, init));
       if (!this.canSuggest || signal.aborted) return;
@@ -860,19 +1121,49 @@ export class AppState {
   /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
   /** False (and nothing changes) for a key that isn't one. */
   /** Signed in as somebody else already: another account, added (see #switchTo). False too with MAX_PAIRED already, if it is a new one. */
-  adoptIdentity(pubkey: string): boolean {
+  /**
+   * `session`: how to reach the phone for Follow (the pairing's own client key, the phone's key and
+   * relays: never a secret of the person's), kept with the account. Paired again as the one signed in:
+   * the new session takes the old one's place, once any follow change under way has stopped.
+   */
+  adoptIdentity(pubkey: string, session?: PhoneSession): boolean {
     if (!isKey(pubkey)) return false;
+    const phone = !ORDERING && FOLLOWING && session ? phoneSession(session) : null;
     if (!ORDERING && this.userPubkey && pubkey !== this.userPubkey) {
       if (this.accountsFull(pubkey)) return false;
-      return this.#switchTo(pubkey);
+      const done = this.#waitForFollow(() => this.#switchTo(pubkey, {}, '', phone));
+      return done instanceof Promise ? true : done;
+    }
+    if (!ORDERING && phone && pubkey === this.userPubkey) {
+      const done = this.#waitForFollow(() => this.#pairedAgain(pubkey, phone));
+      return done instanceof Promise ? true : done;
     }
     this.signer = null;
     this.userPubkey = pubkey;
     try { localStorage.setItem(IDENTITY_KEY, pubkey); this.#sessionOnly = false; } catch { this.#sessionOnly = true; /* for this session only */ }
     this.#knowAccount(pubkey);
+    this.#showKnownFor(pubkey);
     this.follows.start(pubkey);
-    if (!ORDERING) { this.paired = withPaired(this.paired, pubkey, Date.now(), this.follows.on); savePaired(this.paired); }
+    if (!ORDERING) {
+      this.paired = withPaired(this.paired, pubkey, Date.now(), this.follows.on);
+      if (phone) this.paired = withSession(this.paired, pubkey, phone, Date.now());
+      savePaired(this.paired);
+    }
     return true;
+  }
+  /** The one signed in, paired again: its new session (and no "Phone not answering"). */
+  #pairedAgain(pubkey: string, phone: PhoneSession): boolean {
+    if (pubkey !== this.userPubkey) return false;
+    const was = this.paired.find((p) => p.pubkey === pubkey)?.pairedAt ?? 0;
+    const list = withSession(withPaired(this.paired, pubkey, Date.now(), this.follows.on), pubkey, phone, Math.max(Date.now(), was + 1));
+    if (!savePaired(list)) { this.toast('Couldn’t save this: this TV’s storage is full.', 'error'); return false; }
+    this.paired = list;
+    return true;
+  }
+  /** The active account's phone: whether this TV can reach it for Follow, and whether it stopped answering. */
+  phoneOf(pubkey: string): { paired: boolean; silent: boolean } {
+    const p = this.paired.find((x) => x.pubkey === pubkey);
+    return { paired: !!p?.session, silent: !!p?.session && !!p.silent };
   }
 
   // --- accounts (ordering off: see market/accounts.ts) -----------------------------------------
@@ -911,7 +1202,9 @@ export class AppState {
   /** Switch to another account on this TV, with no phone needed. False if it can't be (not listed, or storage refused). */
   switchAccount(pubkey: string): boolean {
     if (ORDERING || !this.userPubkey || pubkey === this.userPubkey || !this.paired.some((p) => p.pubkey === pubkey)) return false;
-    return this.#switchTo(pubkey);
+    // A follow change under way for the one signed in (in any window) stops first, and the switch waits for it.
+    const done = this.#waitForFollow(() => this.#switchTo(pubkey));
+    return done instanceof Promise ? true : done;
   }
 
   /**
@@ -921,7 +1214,7 @@ export class AppState {
    * off the screen, and everything read for anybody's follows is cleared (the suggestions server is asked
    * to forget, with a new epoch), and the page reloads, in every window.
    */
-  #switchTo(to: string, after: After = {}, dropping = ''): boolean {
+  #switchTo(to: string, after: After = {}, dropping = '', phone: PhoneSession | null = null): boolean {
     const from = this.userPubkey;
     let list = withoutPaired(this.paired, dropping);
     // Leaving: its follows switch is kept for it, as it was.
@@ -931,6 +1224,8 @@ export class AppState {
     const follows = list.find((p) => p.pubkey === to)?.follows ?? true;
     // The most recently used from now on, even within the same millisecond.
     list = withPaired(list, to, Math.max(Date.now(), ...list.map((p) => p.usedAt + 1)), follows);
+    // Paired just now: how to reach the phone for Follow goes with it.
+    if (phone) list = withSession(list, to, phone, Date.now());
     savePaired(list);
     try { localStorage.setItem(IDENTITY_KEY, to); } catch {
       this.toast('Couldn’t switch: this TV’s storage is full.', 'error');
@@ -955,9 +1250,12 @@ export class AppState {
       this.paired = withoutPaired(this.paired, pubkey);
       return savePaired(this.paired);
     }
-    const next = ORDERING || !this.userPubkey ? null : nextPaired(this.paired, this.userPubkey);
-    if (next) return this.#switchTo(next.pubkey, { signedOut: true }, this.userPubkey);
-    return this.#signOutLast();
+    // A follow change under way for them (in any window) stops first, and the sign-out waits for it.
+    return this.#waitForFollow(() => {
+      const next = ORDERING || !this.userPubkey ? null : nextPaired(this.paired, this.userPubkey);
+      if (next) return this.#switchTo(next.pubkey, { signedOut: true }, this.userPubkey);
+      return this.#signOutLast();
+    });
   }
 
   /** The signed-in key's own profile (kind 0): name and picture for the menu and the Account screen. */
@@ -1054,8 +1352,14 @@ export class AppState {
     this.#session++;
     this.orders?.forget();
     this.account = null;
-    // Whom they follow goes with them, from this TV's storage too.
+    // Whom they follow goes with them, from this TV's storage too. (What Follow knows of their public
+    // list, K, stays per account, as in Sofa Live: a relay that missed a change can't undo it later.)
     this.follows.forget();
+    this.#follow?.stop();
+    this.followsKnown = null;
+    this.followsUnsent = new Set();
+    this.knownTick++;
+    this.#followAfterPairing = null;
     this.setMode('dry-run');
     // What is on screen, or typed in at checkout, was theirs.
     this.toasts = [];

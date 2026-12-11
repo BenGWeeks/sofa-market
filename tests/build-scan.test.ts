@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { APP_MARKERS, ORDERING_ONLY, scanBuild } from '../scripts/check-build.ts';
+import { APP_MARKERS, FOLLOW_MARKERS, ORDERING_ONLY, scanBuild } from '../scripts/check-build.ts';
 import { createMarketServer, orderingRefusal, REFUSED_EXIT } from '../scripts/serve.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -25,7 +25,7 @@ function build(js: string, meta: string = OFF) {
   writeFileSync(join(dir, 'index.html'), `<!doctype html><html><head>${meta}<script type="module" crossorigin src="/assets/index-abc.js"></script></head><body></body></html>`);
   writeFileSync(join(dir, 'assets', 'index-abc.js'), js);
 }
-const CLEAN = `console.log(${JSON.stringify(APP_MARKERS)})`;
+const CLEAN = `console.log(${JSON.stringify([...APP_MARKERS, ...FOLLOW_MARKERS])})`;
 
 describe('build scan', () => {
   it('passes a clean, locked build', () => {
@@ -45,8 +45,20 @@ describe('build scan', () => {
   });
 
   it('fails without "Buy on your phone": it did not scan the real app', () => {
-    build(`console.log(${JSON.stringify(APP_MARKERS.slice(1))})`);
+    build(`console.log(${JSON.stringify([...APP_MARKERS.slice(1), ...FOLLOW_MARKERS])})`);
     expect(scanBuild(dir).problems).toEqual([`the app index.html loads lacks "Buy on your phone"`]);
+  });
+
+  it.each(FOLLOW_MARKERS)('fails without Follow\'s "%s": FOLLOWING is on, so its code must be in the app', (s) => {
+    build(`console.log(${JSON.stringify([...APP_MARKERS, ...FOLLOW_MARKERS.filter((m) => m !== s)])})`);
+    expect(scanBuild(dir).problems).toEqual([`the app index.html loads lacks Follow's "${s}" (FOLLOWING is on)`]);
+  });
+
+  it('fails unless FOLLOWING is true, and Follow\'s code is still no excuse for ordering\'s', () => {
+    build(CLEAN);
+    expect(scanBuild(dir, { FOLLOWING: false }).problems).toEqual(['FOLLOWING must be true in this version (it is false)']);
+    build(`${CLEAN};"Place order"`);
+    expect(scanBuild(dir).problems.join('\n')).toContain('holds "Place order"');
   });
 
   it('fails when index.html loads nothing', () => {

@@ -88,21 +88,22 @@ beforeEach(() => {
 afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('shops you follow, signed in', () => {
-  it('get a row on Home, after the saved ones, fit for a living room, and keep the list on this TV', async () => {
+  it('get a row on Home, at the top, fit for a living room, and keep the list on this TV', async () => {
     signedIn();
     await start({ [PLEB]: relay() });
     await pass(9000);
     // The first time, the list comes after Home began: its row comes below those already there.
-    expect(row('From shops you follow')).toBeDefined();
-    // From then on it is kept, so it has its place from the start, after the saved shops' row.
+    expect(row('New from shops you follow')).toBeDefined();
+    // From then on it is kept, so it has its place from the start: at the top, above "Just listed".
     await start({ [PLEB]: relay() });
     await pass(9000);
     const labels = rows().map((r) => r.label);
-    expect(labels.indexOf('From shops you follow')).toBe(labels.indexOf('From your favourite shops') + 1);
-    const followed = row('From shops you follow')!.cards;
+    expect(labels.slice(0, 2)).toEqual(['New from shops you follow', 'Just listed']);
+    expect(labels).not.toContain('From your favourite shops');
+    const followed = row('New from shops you follow')!.cards;
     expect(followed.length).toBeGreaterThanOrEqual(5);
-    // Only 2 and 3: 4 is saved, so it is in the row above; and the unfit one never shows.
-    expect(followed.every((t) => /^(Two|Three|home)/.test(t))).toBe(true);
+    // 2, 3 and 4 (saved on this TV too, which counts for nothing here); and the unfit one never shows.
+    expect(followed.every((t) => /^(Two|Three|Four|home)/.test(t))).toBe(true);
     expect(followed.some((t) => t.startsWith('Two')) && followed.some((t) => t.startsWith('Three'))).toBe(true);
     expect(rows().flatMap((r) => r.cards)).not.toContain('Sexy lingerie set');
     const kept = JSON.parse(localStorage.getItem('sofa-market:follows')!) as { owner: string; shops: { pubkey: string }[] };
@@ -114,14 +115,17 @@ describe('shops you follow, signed in', () => {
     expect(sent.filter((m) => m.startsWith('["EVENT"') || m.startsWith('["AUTH"'))).toEqual([]);
   });
 
-  it('come first in Shops, with the saved ones, each once, a saved one with its heart', async () => {
+  it('come first in Shops, each once, marked as followed', async () => {
     signedIn();
     await start({ [PLEB]: relay() });
     await pass(9000);
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     const page = shopsPage();
-    expect(page.map((g) => g.heading)).toEqual(['Your shops', 'More shops']);
-    expect(page[0]!.shops).toEqual([{ pubkey: pk(4), heart: true }, { pubkey: pk(3), heart: false }, { pubkey: pk(2), heart: false }]);
+    expect(page.map((g) => g.heading)).toEqual(['Shops you follow', 'More shops']);
+    expect(page[0]!.shops.map((s) => s.pubkey).sort()).toEqual([pk(2), pk(3), pk(4)].sort());
+    expect(page[0]!.shops.every((s) => s.heart)).toBe(true);
+    expect(document.querySelector('.shop .heart')!.getAttribute('aria-label')).toBe('Followed on Nostr');
+    expect(page[1]!.shops.some((s) => s.heart)).toBe(false);
     expect(page[1]!.shops.map((s) => s.pubkey)).not.toEqual(expect.arrayContaining([pk(2)]));
     expect(page[1]!.shops.some((s) => [pk(2), pk(3), pk(4)].includes(s.pubkey))).toBe(false);
     expect(page[1]!.shops.length).toBeGreaterThan(3);
@@ -161,10 +165,11 @@ describe('shops you follow, signed in', () => {
     expect(button().textContent).toBe('Use who I follow on Nostr: off');
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     expect(shopsPage().map((g) => g.heading)).toEqual(['']);
-    expect(shopsPage()[0]!.shops[0]).toEqual({ pubkey: pk(4), heart: true });
+    expect(shopsPage()[0]!.shops.some((s) => s.heart)).toBe(false);
     app.router.tabTo({ name: 'home' }); await pass(9000);
-    expect(row('From shops you follow')).toBeUndefined();
-    expect(row('From your favourite shops')).toBeDefined();
+    expect(row('New from shops you follow')).toBeUndefined();
+    // The favourite shops row goes too (saved on this TV included), and Follow still works.
+    expect(document.querySelector('[data-key^="fav-"], [data-key^="saved-"]')).toBeNull();
     expect(contactReads()).toHaveLength(reads);
     // And on again: read at once.
     app.router.tabTo({ name: 'settings' }); await pass(500);
@@ -181,7 +186,7 @@ describe('signed out', () => {
     await start({ [PLEB]: relay() });
     await pass(9000);
     expect(contactReads()).toEqual([]);
-    expect(row('From shops you follow')).toBeUndefined();
+    expect(row('New from shops you follow')).toBeUndefined();
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     expect(shopsPage().map((g) => g.heading)).toEqual(['']);
     app.router.tabTo({ name: 'settings' }); await pass(500);
@@ -200,7 +205,7 @@ describe('signed out', () => {
     await reloaded({ [PLEB]: relay() });
     await pass(9000);
     expect(app.follows.shops).toEqual([]);
-    expect(row('From shops you follow')).toBeUndefined();
+    expect(row('New from shops you follow')).toBeUndefined();
     expect(contactReads()).toHaveLength(reads);
   });
 });
@@ -247,7 +252,7 @@ describe('after the review', () => {
     expect(app.follows.on).toBe(false);
     expect(app.follows.shops).toEqual([]);
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
-    expect(row('From shops you follow')).toBeUndefined();
+    expect(row('New from shops you follow')).toBeUndefined();
   });
 
   it('signing out leaves nothing on Home, or kept for next time, that was read only for the shops followed', async () => {
@@ -269,23 +274,23 @@ describe('after the review', () => {
   });
 
   it('a newer list changes who is in the followed row and its “See all”, and an empty one takes the row away', async () => {
-    signedIn();
+    me();
     const r = relay();
     await start({ [PLEB]: r });
     await pass(9000);
-    expect(row('From shops you follow')!.cards.some((t) => t.startsWith('Two'))).toBe(true);
+    expect(row('New from shops you follow')!.cards.some((t) => t.startsWith('Two'))).toBe(true);
     r.events.push(myList([pk(3), pk(4)], NOW - 20));
     const read = app.follows.refresh(true); await pass(9000); await read;
-    expect(row('From shops you follow')!.cards.length).toBeGreaterThan(0);
-    // Only shop 3's now (its "home" listings too): none of shop 2's.
-    expect(row('From shops you follow')!.cards.every((t) => t.startsWith('Three') || Number(t.split(' ')[1]) % 12 === 3)).toBe(true);
+    expect(row('New from shops you follow')!.cards.length).toBeGreaterThan(0);
+    // Only shops 3 and 4 now (their "home" listings too): none of shop 2's.
+    expect(row('New from shops you follow')!.cards.every((t) => /^(Three|Four)/.test(t) || [3, 4].includes(Number(t.split(' ')[1]) % 12))).toBe(true);
     asked = [];
     void app.visit().all('followed'); await pass(3000);
-    expect(asked.some((f) => f.kinds?.includes(30402) && f.authors?.length === 1 && f.authors[0] === pk(3))).toBe(true);
+    expect(asked.some((f) => f.kinds?.includes(30402) && f.authors?.includes(pk(3)))).toBe(true);
     expect(listingAsks(pk(2))).toEqual([]);
     r.events.push(myList([], NOW - 10));
     const again = app.follows.refresh(true); await pass(9000); await again;
-    expect(row('From shops you follow')).toBeUndefined();
+    expect(row('New from shops you follow')).toBeUndefined();
   });
 
   it('Search: the shops you follow come first across every answer, and the focused card keeps the focus', async () => {
@@ -324,7 +329,7 @@ describe('after the review', () => {
     asked = [];
     await start({ [PLEB]: relay(), [DAMUS]: quiet });
     await pass(12_000);
-    expect(row('From shops you follow')).toBeDefined();
+    expect(row('New from shops you follow')).toBeDefined();
     expect(listingAsks(QUIET)).toEqual([]);
     app.router.tabTo({ name: 'shops' }); await pass(9000);
     expect(shopsPage()[0]!.shops.map((s) => s.pubkey)).toContain(QUIET);
@@ -392,10 +397,10 @@ describe('after the second review', () => {
     const pleb = relay([...set('home', 24), myList([pk(2)])]);
     await start({ [PLEB]: pleb, [DITTO]: followOnly([...fresh(2, 6, 'Two'), ...fresh(3, 6, 'Three')]) });
     await pass(12_000);
-    expect(row('From shops you follow')!.cards.some((t) => t.startsWith('Two'))).toBe(true);
+    expect(row('New from shops you follow')!.cards.some((t) => t.startsWith('Two'))).toBe(true);
     pleb.events.push(myList([pk(3)], NOW - 20));
     const read = app.follows.refresh(true); await pass(12_000); await read;
-    const cards = row('From shops you follow')?.cards ?? [];
+    const cards = row('New from shops you follow')?.cards ?? [];
     expect(cards.some((t) => t.startsWith('Three'))).toBe(true);
     expect(cards.some((t) => t.startsWith('Two'))).toBe(false);
   });
@@ -412,7 +417,7 @@ describe('after the second review', () => {
     expect(asks).toBe(2);
     pleb.events.push(myList([pk(3)], NOW - 20));
     const read = app.follows.refresh(true); await pass(12_000); await read;
-    expect(row('From shops you follow')?.cards.some((t) => t.startsWith('Three'))).toBe(true);
+    expect(row('New from shops you follow')?.cards.some((t) => t.startsWith('Three'))).toBe(true);
   });
 
   it('a list kept by an earlier version, with a shop only seen while browsing, never puts it in Home’s questions', async () => {
@@ -425,7 +430,7 @@ describe('after the second review', () => {
     expect(app.follows.shops.map((s) => s.pubkey)).toContain(QUIET);
     expect(app.follows.discovered.map((s) => s.pubkey)).not.toContain(QUIET);
     await pass(12_000);
-    expect(row('From shops you follow')).toBeDefined();
+    expect(row('New from shops you follow')).toBeDefined();
     // Only asking about the whole list named it (and that didn't find it).
     expect(listingAsks(QUIET).length).toBeGreaterThan(0);
     expect(listingAsks(QUIET).every((f) => f.authors!.length === 4)).toBe(true);
@@ -515,7 +520,7 @@ describe('after the second review', () => {
     expect(app.follows.shops.map((s) => s.pubkey)).toContain(pk(2));
   });
 
-  it('signing out forgets the names and pictures of the shops followed; a saved one keeps its own, with its heart', async () => {
+  it('signing out forgets the names and pictures of the shops followed; signed out, nothing is marked as theirs, saved on this TV or not', async () => {
     signedIn();
     const face = (n: number) => signed(shops[n]!, 0, [], JSON.stringify({ name: `Shop number ${n}` }), NOW);
     await start({ [PLEB]: relay([...relay().events, face(2), face(3), face(4)]) });
@@ -527,7 +532,8 @@ describe('after the second review', () => {
     // Every name and picture goes (any may have been read for the shops followed), and is looked up again as shops show.
     expect(kept()).toEqual([]);
     await pass(9000);
-    expect(shopsPage()[0]!.shops[0]).toEqual({ pubkey: pk(4), heart: true });
+    expect(shopsPage()[0]!.shops.some((s) => s.heart)).toBe(false);
+    expect(document.querySelector('[data-key^="saved-"]')).toBeNull();
   });
 });
 
@@ -647,6 +653,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
     await session();
     // Another window, opened before the list was kept, that never reads it (its relays don't answer for it).
     localStorage.removeItem('sofa-market:follows');
+    localStorage.removeItem(`sofa-market:follow-known:${ME}`);
     await start({ [PLEB]: { events: set('home', 3), after: ((f: Filter) => (f.kinds?.includes(3) ? 'silent' : 10)) as never } });
     await pass(3000);
     expect(app.follows.follows).toEqual([]);
@@ -1011,7 +1018,7 @@ describe('signed in already when this build first runs', () => {
     expect(app.follows.on).toBe(true);
     expect([localStorage.getItem('sofa-market:follows-on'), seen()]).toEqual([ME, '1']);
     expect(contactReads().length).toBeGreaterThan(0);
-    expect(row('From shops you follow')).toBeDefined();
+    expect(row('New from shops you follow')).toBeDefined();
     // Switched off, it stays off: the marker says this has been done.
     app.setUseFollows(false);
     await reloaded({ [PLEB]: relay() });

@@ -32,6 +32,8 @@
   // Its first cards are drawn (effects run after the page is updated): looking for which follows sell may start.
   $effect(() => { if (live) app.homeShown(); });
   onMount(() => () => app.leaveHome());
+  /** "New from shops you follow", when it is the first row after "Just listed": shown above it, at the top. */
+  const top = (rows: typeof visit.rows) => (rows[1]?.id === 'followed' ? [rows[1], rows[0]!, ...rows.slice(2)] : rows);
 </script>
 
 <section class="screen home">
@@ -41,7 +43,7 @@
   </header>
   <FilterBar />
   <FavouriteShops />
-  {#each ended ? visit.rows.slice(0, ended) : visit.rows as row (row.id)}
+  {#each top(ended ? visit.rows.slice(0, ended) : visit.rows) as row (row.id)}
     {#if row.id === 'just'}<ProductRow {row} waiting={!visit.ended} down={visit.down} partial={visit.partial} onretry={() => visit.retry()} />
     {:else}<ProductRow {row} />{/if}
   {/each}
