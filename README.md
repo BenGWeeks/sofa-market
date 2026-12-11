@@ -349,7 +349,7 @@ can reach a relay, a wallet server or a price API.
    npm run model   # optional, once (127 MB): for "Suggested for you"
    ```
 2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
-   server (Node 18+), which also passes voice searches to Sofa and compares listings for suggestions. It sends `index.html` with `no-cache`, so a
+   server (Node 20.19+), which also passes voice searches to Sofa and compares listings for suggestions. It sends `index.html` with `no-cache`, so a
    rebuild shows on the next load instead of a stale page pointing at deleted files:
    ```sh
    mkdir -p ~/.config/systemd/user
