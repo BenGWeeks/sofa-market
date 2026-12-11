@@ -405,6 +405,11 @@ their own can build it in with `SOFA_MARKET_ORDERING=developer-testing-only npm 
 then it only practises: nothing in the interface switches real sending on yet. One exception: if its storage
 already holds a live order, such a build goes on sending what that order still owes.
 
+Every build says which it is in a `<meta name="sofa-market-ordering">` tag in `index.html`. `npm run check`
+ends with `scripts/check-build.ts`, which fails if that tag isn't `off`, if any ordering-only screen or
+button text is in `dist/`, or if the real app isn't there; and `npm run serve` refuses to serve a `dist/` that
+isn't marked `off` (a developer testing ordering can pass `--allow-ordering-build`).
+
 The rest of this section describes that code. It does little and refuses a lot, on purpose.
 
 ### What would have to change for the first real order

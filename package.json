@@ -15,7 +15,7 @@
     "brand": "scripts/brand-assets.sh",
     "typecheck": "svelte-check --tsconfig tsconfig.json --fail-on-warnings",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test && npm run build",
+    "check": "npm run typecheck && npm test && npm run build && node scripts/check-build.ts",
     "check:relays": "rolldown scripts/check-relays.ts --platform node --format esm --file node_modules/.cache/check-relays.mjs && node node_modules/.cache/check-relays.mjs"
   },
   "dependencies": {

@@ -13,9 +13,12 @@
  * And it compares listings for "Suggested for you", on this computer only (./vectors.mjs):
  *   POST /api/vectors        {items: [{id, text}]} -> {ok, vectors: [base64]}
  *
- *   node scripts/serve.mjs [--port 8742] [--dir dist]
+ *   node scripts/serve.mjs [--port 8742] [--dir dist] [--allow-ordering-build]
+ *
+ * It refuses to serve a build whose index.html doesn't say <meta name="sofa-market-ordering" content="off">
+ * (vite.config.ts writes it): that build can order. Only a developer passes --allow-ordering-build.
  */
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
@@ -90,6 +93,14 @@ export function refusal(req, port, acts) {
   if (req.headers.origin !== `http://${host}`) return 'Wrong origin';
   if (req.headers['x-sofa-market'] !== '1') return 'Missing header';
   return null;
+}
+
+/** Why `root` must not be served (ordering is on, or can't be told to be off), or null if its index.html says it is locked. */
+export function orderingRefusal(root) {
+  let html;
+  try { html = readFileSync(join(root, 'index.html'), 'utf8').replace(/<!--[\s\S]*?(?:-->|$)/g, ''); } catch { return `${join(root, 'index.html')} can't be read`; }
+  if (/<meta\s+name=["']sofa-market-ordering["']\s+content=["']off["']\s*\/?>/i.test(html)) return null;
+  return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build was made with SOFA_MARKET_ORDERING set, or is old, so it may be able to order';
 }
 
 /** The file at `name` under `root`, unless it is reached through a symlink, which could lead anywhere. */
@@ -192,6 +203,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   };
   const port = Number(arg('port', process.env.PORT || 8742));
   const root = resolve(arg('dir', fileURLToPath(new URL('../dist', import.meta.url))));
+  const allowed = process.argv.includes('--allow-ordering-build');
+  const why = orderingRefusal(root);
+  if (why && !allowed) {
+    console.error(`Sofa Market: refusing to serve ${root}: ${why}.\nRebuild without SOFA_MARKET_ORDERING (npm run build); a developer testing ordering can pass --allow-ordering-build.`);
+    process.exit(1);
+  }
+  if (why) console.warn(`Sofa Market: WARNING serving a build that may order (--allow-ordering-build): ${why}`);
   const server = createMarketServer({ root, port });
   server.listen(port, HOST, () => console.log(`Sofa Market: serving ${root} on http://${HOST}:${port}/`));
   const stop = () => { server.close(() => process.exit(0)); server.closeAllConnections(); };
