@@ -211,6 +211,35 @@ describe('putting it together', () => {
     expect(sent.at(-1)).toEqual({ url: '/api/vectors/forget', epoch: '9' });
   });
 
+  it('a run that began before a sign-out elsewhere is refused from then on: nothing it learnt is kept', async () => {
+    // A server as scripts/serve.mjs is: a batch under an epoch older than the last forget's is refused (409).
+    let epoch = 1, forgotAt = 0, release = () => {};
+    const kept = new Set<string>();
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const at = Number((init?.headers as Record<string, string>)['X-Sofa-Market-Epoch']);
+      if (url.endsWith('/forget')) { forgotAt = Math.max(forgotAt, at); kept.clear(); return new Response('{"ok":true}'); }
+      if (at < forgotAt) return new Response('{"ok":false}', { status: 409 });
+      const answer = await server()(url, init);
+      for (const i of (JSON.parse(String(init!.body)) as { items: { id: string }[] }).items) kept.add(i.id);
+      // B's first answer is held.
+      if (fetch.mock.calls.length === 1) await new Promise<void>((done) => { release = done; });
+      return answer;
+    });
+    const b = new Suggester(fetch, { owed: () => null, paid: () => {}, epoch: () => epoch });
+    const run = b.pick(looks(), pool, [], 'a', { now: NOW });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    // A signs out: the epoch moves on, and the server forgets (B hasn't heard yet).
+    epoch = 2;
+    await fetch('/api/vectors/forget', { headers: { 'X-Sofa-Market-Epoch': '2' } });
+    expect(kept.size).toBe(0);
+    release();
+    expect(await run).toEqual([]);
+    const batches = fetch.mock.calls.filter(([u]) => u === '/api/vectors');
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.map(([, i]) => (i?.headers as Record<string, string>)['X-Sofa-Market-Epoch'])).toEqual(batches.map(() => '1'));
+    expect(kept.size).toBe(0);
+  });
+
   it('gives nothing when off, short of signs, or when the server fails', async () => {
     const off = looks(); off.set(false, NOW);
     const fetch = server(), s = new Suggester(fetch);

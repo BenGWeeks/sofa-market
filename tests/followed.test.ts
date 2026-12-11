@@ -4,6 +4,7 @@ import type { Filter } from 'nostr-tools/filter';
 import { generateSecretKey, getPublicKey } from 'nostr-tools/pure';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../src/lib/app.svelte';
+import { localFollowSwitch } from '../src/lib/market/follows';
 import { sampleProduct, signed } from './helpers/fakes';
 import { FakeSocket, setRelays, type FakeRelay } from './helpers/relays';
 
@@ -60,8 +61,10 @@ const row = (label: string) => rows().find((r) => r.label === label);
 const click = (key: string) => { document.querySelector<HTMLElement>(`[data-key="${key}"]`)!.click(); flush(); };
 const relay = (events = [...set('home', 24), ...own(2, 6, 'Two'), ...own(3, 6, 'Three'), ...own(4, 6, 'Four'), myList(), item('Sexy lingerie set', 2, NOW - 4000)]): FakeRelay =>
   ({ events, after: ((f: Filter) => { asked.push(f); return 10; }) as never });
+/** Signed in as me, as signing in leaves it: follows switched on for me. */
+const me = () => { localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:follows-on', ME); };
 const contactReads = () => asked.filter((f) => f.kinds?.includes(3));
-const signedIn = () => { localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([{ pubkey: pk(4), market: 'gamma', name: 'Four', picture: '', addedAt: 1 }])); };
+const signedIn = () => { me(); localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([{ pubkey: pk(4), market: 'gamma', name: 'Four', picture: '', addedAt: 1 }])); };
 /** The Shops page: each heading, and the shops under it. */
 const shopsPage = () => {
   const out: { heading: string; shops: { pubkey: string; heart: boolean }[] }[] = [];
@@ -149,6 +152,7 @@ describe('shops you follow, signed in', () => {
     click('use-follows');
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
     expect(localStorage.getItem('sofa-market:use-follows')).toBe('off');
+    expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
     // The page reloads, with nothing from before.
     await reloaded({ [PLEB]: relay() });
     const reads = contactReads().length;
@@ -203,7 +207,7 @@ describe('signed out', () => {
 describe('after the review', () => {
   it('stops asking which follows sell as soon as it is switched off (or signed out): not one more batch', async () => {
     const many = Array.from({ length: 700 }, () => getPublicKey(generateSecretKey()));
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     await start({ [PLEB]: { events: [...set('home', 24), myList([...many, pk(2)])], after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40 ? 3000 : 10; }) as never } });
     const batches = () => asked.filter((f) => f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40).length;
     await pass(2000);
@@ -235,8 +239,8 @@ describe('after the review', () => {
     signedIn();
     await start({ [PLEB]: relay() });
     await pass(9000);
-    localStorage.setItem('sofa-market:use-follows', 'off'); localStorage.removeItem('sofa-market:follows');
-    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' }));
+    localStorage.removeItem('sofa-market:follows-on'); localStorage.removeItem('sofa-market:follows');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:follows-on' }));
     await reloaded({ [PLEB]: relay() });
     await pass(9000);
     expect(app.follows.on).toBe(false);
@@ -284,7 +288,7 @@ describe('after the review', () => {
   });
 
   it('Search: the shops you follow come first across every answer, and the focused card keeps the focus', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     const plain = Array.from({ length: 6 }, (_, i) => item(`home plain ${i}`, 5 + i, NOW - i, [['t', 'home']]));
     const theirs = Array.from({ length: 4 }, (_, i) => item(`home Two ${i}`, 2, NOW - 100 - i, [['t', 'home']]));
     const relays = () => ({ [PLEB]: relay([...plain, myList()]), [CONDUIT]: { events: theirs, after: ((f: Filter) => (f.authors ? 10 : 4000)) as never } });
@@ -368,9 +372,9 @@ describe('after the second review', () => {
 
   it('finding which follows sell stops when another window signs out or switches it off, before it has heard', async () => {
     const many = Array.from({ length: 700 }, () => getPublicKey(generateSecretKey()));
-    for (const elsewhere of [() => localStorage.setItem('sofa-market:use-follows', 'off'), () => localStorage.removeItem('sofa-market:identity')]) {
+    for (const elsewhere of [() => localStorage.removeItem('sofa-market:follows-on'), () => localStorage.removeItem('sofa-market:identity')]) {
       localStorage.clear(); asked = [];
-      localStorage.setItem('sofa-market:identity', ME);
+      me();
       await start({ [PLEB]: { events: [...set('home', 24), myList([...many, pk(2)])], after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40 ? 3000 : 10; }) as never } });
       const batches = () => asked.filter((f) => f.kinds?.includes(30402) && (f.authors?.length ?? 0) > 40).length;
       await pass(2000);
@@ -433,8 +437,8 @@ describe('after the second review', () => {
     app.router.tabTo({ name: 'settings' }); await pass(500);
     const button = () => document.querySelector<HTMLElement>('[data-key="use-follows"]')!;
     expect(button().textContent).toBe('Use who I follow on Nostr: off');
-    localStorage.removeItem('sofa-market:use-follows');
-    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:use-follows' }));
+    localStorage.removeItem('sofa-market:use-follows'); localStorage.setItem('sofa-market:follows-on', ME);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:follows-on' }));
     await reloaded({ [PLEB]: { events: relay().events, after: ((f: Filter) => (f.kinds?.includes(3) ? 'silent' : 10)) as never } });
     app.router.tabTo({ name: 'settings' }); await pass(500);
     expect(app.follows.shops).toEqual([]);
@@ -478,7 +482,7 @@ describe('after the second review', () => {
   });
 
   it('who sells is looked for only once Home has had its first answer, one question at a time', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     // Everybody's listings come slowly; the follow list at once.
     await start({ [PLEB]: { events: relay().events, after: ((f: Filter) => { asked.push(f); return f.kinds?.includes(30402) && !f.authors ? 3000 : 10; }) as never } });
     const sweeps = () => asked.filter((f) => f.kinds?.includes(30402) && f.authors?.length === 4);
@@ -492,7 +496,7 @@ describe('after the second review', () => {
   });
 
   it('a follow list too big for any other kind of event (3,500 people, over 256 KB) is read', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     const strangers = Array.from({ length: 3500 }, () => getPublicKey(generateSecretKey()));
     const big = signed(ME_SK, 3, [...strangers, pk(2), pk(3)].map((k) => ['p', k, 'wss://relay.example.com/', 'a friend of mine']), '', NOW - 50);
     expect(JSON.stringify(big.tags).length).toBeGreaterThan(256 * 1024);
@@ -503,7 +507,7 @@ describe('after the second review', () => {
   });
 
   it('the follow list waits for purplepag.es, which is often slow', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     await start({ [PLEB]: relay([...set('home', 24), ...own(2, 6, 'Two')]), 'purplepag.es': { events: [myList()], after: 1500 } });
     await pass(9000);
     expect(app.follows.follows).toHaveLength(4);
@@ -528,7 +532,7 @@ describe('after the second review', () => {
 
 describe('after the third review: what isn’t about who is signed in', () => {
   it('a slow relay’s answer counts when looking for which follows sell', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     // The only listing of shop 2 is on a relay that isn't a marketplace's, and answers after 1.8 s.
     const slow: FakeRelay = { events: own(2, 1, 'Two'), after: ((f: Filter) => (f.authors && f.kinds?.includes(30402) ? 1800 : f.authors ? 10 : 'silent')) as never };
     await start({ [PLEB]: relay([...set('home', 24).filter((e) => !e.tags.some((t) => t[1]?.startsWith('home') && Number(t[1].split(' ')[1]) % 12 === 2)), myList()]), [DITTO]: slow });
@@ -537,7 +541,7 @@ describe('after the third review: what isn’t about who is signed in', () => {
   });
 
   it('looking for which follows sell starts once Home has drawn its first cards', async () => {
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     const drawn: number[] = [];
     // Listings come in at once from one relay, but none Home shows (no picture); the others' a second later.
     const bare = Array.from({ length: 6 }, (_, i) => signed(shops[7]!, 30402, [['d', `bare ${i}`], ['title', `Bare ${i}`], ['price', '15000', 'SATS']], '', NOW - i));
@@ -560,7 +564,7 @@ describe('after the third review: what isn’t about who is signed in', () => {
     expect(app.follows.shops).toHaveLength(3);
     setItem.mockRestore();
     // Storage works again: another window signs in as the same key (this one reloads), then out (and again).
-    localStorage.setItem('sofa-market:identity', ME);
+    me();
     window.dispatchEvent(new StorageEvent('storage', { key: 'sofa-market:identity' }));
     await reloaded({ [PLEB]: relay() }); await pass(9000);
     expect(app.userPubkey).toBe(ME);
@@ -660,7 +664,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
   };
   for (const [how, act, gone] of [
     ['signing out', () => app.signOut(), (s: Record<string, string>) => !('sofa-market:identity' in s)],
-    ['switching it off', () => app.setUseFollows(false), (s: Record<string, string>) => s['sofa-market:use-follows'] === 'off'],
+    ['switching it off', () => app.setUseFollows(false), (s: Record<string, string>) => !('sofa-market:follows-on' in s)],
   ] as const) {
     it(`the page went at any point while ${how}: never back where it was, and the next start finishes clearing`, async () => {
       await session();
@@ -679,22 +683,27 @@ describe('signing out clears what was read for the shops followed, then reloads,
     });
   }
 
-  it('switching off with this TV’s storage full holds after the reload', async () => {
-    await session();
-    const used = () => Object.entries({ ...localStorage } as Record<string, string>).reduce((n, [k, v]) => n + k.length + v.length, 0);
-    const full = used(), set = Storage.prototype.setItem;
-    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
-      if (this === localStorage && used() - (this.getItem(k)?.length ?? 0) + (this.getItem(k) === null ? k.length : 0) + v.length > full) throw new DOMException('full', 'QuotaExceededError');
-      set.call(this, k, v);
-    });
-    app.setUseFollows(false);
-    quota.mockRestore();
-    expect(localStorage.getItem('sofa-market:use-follows')).toBe('off');
-    await reloaded(relays());
-    await pass(12_000);
-    expect(app.follows.on).toBe(false);
-    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
-    expect(sixShown()).toBe(false);
+  it('switching off with room in storage for nothing but who is signed in holds after the reload, and nothing is asked', async () => {
+    // Signed in (and switched on) when there was room; since then, not one more thing can be written.
+    me();
+    const set = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) { if (this === localStorage && k.startsWith('sofa-market:')) throw new DOMException('full', 'QuotaExceededError'); set.call(this, k, v); });
+    try {
+      await start(relays());
+      await pass(12_000);
+      expect(app.follows.on).toBe(true);
+      expect(contactReads().length).toBeGreaterThan(0);
+      app.setUseFollows(false);
+      expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
+      asked = [];
+      await reloaded(relays());
+      await pass(12_000);
+      expect(app.follows.on).toBe(false);
+      expect(contactReads()).toEqual([]);
+      expect(sixShown()).toBe(false);
+      app.router.tabTo({ name: 'settings' }); await pass(500);
+      expect(document.querySelector('[data-key="use-follows"]')!.textContent).toBe('Use who I follow on Nostr: off');
+    } finally { full.mockRestore(); }
   });
 
   it('a shelf, or names, another window writes as it is being cleared are thrown away at the next start', async () => {
@@ -789,7 +798,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
 
   it('another window reloads when one clears, signs in or out, or switches follows; not for anything else', async () => {
     await session();
-    for (const key of ['sofa-market:follows-epoch', 'sofa-market:identity', 'sofa-market:use-follows', 'sofa-market:cart']) {
+    for (const key of ['sofa-market:follows-epoch', 'sofa-market:identity', 'sofa-market:follows-on', 'sofa-market:use-follows', 'sofa-market:cart']) {
       reloads = 0;
       window.dispatchEvent(new StorageEvent('storage', { key }));
       expect(reloads).toBe(key === 'sofa-market:cart' ? 0 : 1);
@@ -807,7 +816,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
     // Signed in, with a list kept while the clock was a day ahead; the relays are down.
     const ahead = JSON.parse(record) as { list: { at: number } };
     ahead.list.at = Math.floor(Date.now() / 1000) + 86_400;
-    localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:follows', JSON.stringify(ahead));
+    me(); localStorage.setItem('sofa-market:follows', JSON.stringify(ahead));
     await start({});
     expect(localStorage.getItem('sofa-market:follows')).toBeNull();
     expect(app.follows.follows).toEqual([]);
@@ -845,5 +854,35 @@ describe('signing out clears what was read for the shops followed, then reloads,
     expect(app.router.current.screen).toEqual({ name: 'list', id: 'followed' });
     expect(titles().some((t) => t.startsWith('Five'))).toBe(true);
     expect(titles().some((t) => t.startsWith('Two'))).toBe(false);
+  });
+});
+
+describe('the switch on this TV', () => {
+  const A = pk(1), B = pk(2);
+  it('is on for a key that signs in, unless switched off before; off is only a removal, so storage can’t refuse it', () => {
+    localStorage.clear();
+    const s = localFollowSwitch();
+    expect(s.load(A)).toBe(false);
+    s.signedIn!(A);
+    expect([s.load(A), localStorage.getItem('sofa-market:follows-on')]).toEqual([true, A]);
+    // Full: nothing more can be written, but off still holds, here and in the next page.
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try { s.save(false, A); } finally { full.mockRestore(); }
+    expect(s.load(A)).toBe(false);
+    expect(localFollowSwitch().load(A)).toBe(false);
+    expect(localStorage.getItem('sofa-market:follows-on')).toBeNull();
+    // Remembered (storage allowing): signing in again, as anybody, leaves it off.
+    s.save(false, A);
+    const next = localFollowSwitch();
+    next.signedIn!(B);
+    expect([next.load(B), localFollowSwitch().load(B)]).toEqual([false, false]);
+    next.save(true, B);
+    expect([next.load(B), localFollowSwitch().load(B), localFollowSwitch().load(A)]).toEqual([true, true, false]);
+    // Signed in while storage refuses everything: on for this page only.
+    localStorage.clear();
+    const refused = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    const only = localFollowSwitch();
+    try { only.signedIn!(A); } finally { refused.mockRestore(); }
+    expect([only.load(A), localFollowSwitch().load(A)]).toEqual([true, false]);
   });
 });

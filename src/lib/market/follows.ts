@@ -99,13 +99,36 @@ export const localFollowStore = (key = 'sofa-market:follows'): FollowStore => ({
   clear: () => { try { localStorage.removeItem(key); } catch { /* storage unavailable */ } },
 });
 
-/** "Use who I follow on Nostr": on unless it was switched off. */
-/** `save`: false if storage refused it. */
-export interface SwitchStore { load(): boolean; save(on: boolean): boolean | void }
-export const localFollowSwitch = (key = 'sofa-market:use-follows'): SwitchStore => ({
-  load: () => { try { return localStorage.getItem(key) !== 'off'; } catch { return true; } },
-  save: (on) => { try { if (on) localStorage.removeItem(key); else localStorage.setItem(key, 'off'); return true; } catch { return false; /* for this session only */ } },
-});
+/**
+ * "Use who I follow on Nostr", for the key signed in: on while `on` holds that key, off when it doesn't.
+ * Switching off removes it, which storage can't refuse, even when full. Signing in switches it on, unless
+ * it was switched off on this TV before (`off`, remembered as well as storage allows). What this window
+ * was told holds here for the rest of the page, whatever storage kept (signed in for this session only).
+ */
+export interface SwitchStore { load(owner: string): boolean; save(on: boolean, owner: string): void; signedIn?(owner: string): void }
+export const FOLLOWS_ON = 'sofa-market:follows-on', FOLLOWS_OFF = 'sofa-market:use-follows';
+export const localFollowSwitch = (on = FOLLOWS_ON, off = FOLLOWS_OFF): SwitchStore => {
+  let here: { owner: string; on: boolean } | null = null;
+  const tried = (f: () => void) => { try { f(); } catch { /* for this page only */ } };
+  return {
+    load: (owner) => {
+      if (here?.owner === owner) return here.on;
+      try { return !!owner && localStorage.getItem(on) === owner; } catch { return false; }
+    },
+    save: (want, owner) => {
+      here = { owner, on: want };
+      if (!want) { tried(() => localStorage.removeItem(on)); tried(() => localStorage.setItem(off, 'off')); return; }
+      tried(() => localStorage.removeItem(off));
+      tried(() => localStorage.setItem(on, owner));
+    },
+    signedIn: (owner) => {
+      let remembered = false;
+      try { remembered = localStorage.getItem(off) === 'off'; } catch { /* not that we know */ }
+      here = { owner, on: !remembered };
+      if (!remembered) tried(() => localStorage.setItem(on, owner));
+    },
+  };
+};
 
 export interface FollowDeps {
   store: FollowStore;
@@ -133,6 +156,8 @@ export interface FollowDeps {
   claim?: (owner: string) => void;
   now?: () => number;
   verify?: (ev: NostrEvent) => boolean;
+  /** Signing in now (not still signed in as the page started): the switch goes on, unless it was switched off before. */
+  fresh?: () => boolean;
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -152,7 +177,7 @@ export class Follows {
 
   constructor(deps: FollowDeps) {
     this.#d = deps;
-    this.#on = deps.setting.load();
+    this.#on = false;
   }
 
   /** "Use who I follow on Nostr". */
@@ -179,7 +204,7 @@ export class Follows {
 
   /** Still wanted for this owner, here and as this TV's storage says (another window may have changed it). */
   #wanted(owner: string): boolean {
-    return this.#on && !!owner && owner === this.#owner && this.#d.setting.load() && (!this.#d.stored || this.#d.stored() === owner);
+    return this.#on && !!owner && owner === this.#owner && this.#d.setting.load(owner) && (!this.#d.stored || this.#d.stored() === owner);
   }
 
   /**
@@ -199,7 +224,11 @@ export class Follows {
   /** Signed in as this key, or still signed in at start. Anybody else's list goes at once. */
   start(owner: string): void {
     if (!KEY.test(owner)) { this.forget(); return; }
-    if (owner !== this.#owner) { this.#owner = owner; this.#triedAt = -Infinity; this.#clear(false); }
+    if (owner !== this.#owner) {
+      this.#owner = owner; this.#triedAt = -Infinity; this.#clear(false);
+      if (this.#d.fresh?.()) this.#d.setting.signedIn?.(owner);
+    }
+    this.#on = this.#d.setting.load(owner);
     this.#d.claim?.(this.#on ? owner : '');
     if (!this.#on) { this.#d.store.clear(); return; }
     if (!this.#record) {
@@ -214,15 +243,13 @@ export class Follows {
 
   /** The setting. Off forgets the list too; on reads it now. */
   setOn(on: boolean): void {
-    if (on === this.#on) return;
+    if (on === this.#on || !this.#owner) return;
     this.#on = on;
-    const saved = this.#d.setting.save(on) !== false;
+    this.#d.setting.save(on, this.#owner);
     this.#triedAt = -Infinity;
     this.#clear(!on);
     this.#d.claim?.(on ? this.#owner : '');
-    // Storage full: "off" is written again once what was kept for the list has gone, so it holds after a restart.
-    if (!on && !saved) this.#d.setting.save(false);
-    if (on && this.#owner) void this.refresh(true);
+    if (on) void this.refresh(true);
   }
 
   /**

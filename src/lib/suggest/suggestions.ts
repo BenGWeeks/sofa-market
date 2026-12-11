@@ -69,12 +69,14 @@ export class Suggester {
   async #learn(items: readonly { id: string; text: string }[], signal?: AbortSignal): Promise<void> {
     const owed = this.debt?.owed() ?? null;
     if (owed !== null && !(await this.forget(owed))) throw new Error('forget owed');
+    // The epoch of what is being learnt, as this run began: every batch says it, so a run that began
+    // before a sign-out elsewhere is refused from then on, however late its batches go.
+    const epoch = String(this.debt?.epoch() ?? 0);
     const era = this.#era, ask = [...new Map(items.filter((i) => i.text && !this.#known.get(i.id)).map((i) => [i.id, i])).values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (let i = 0; i < ask.length; i += BATCH) {
       signal?.throwIfAborted();
       const some = ask.slice(i, i + BATCH);
-      // The epoch as it is now, as this is sent: one that has moved on since it began is refused.
-      const r = await this.fetch('/api/vectors', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'X-Sofa-Market-Epoch': String(this.debt?.epoch() ?? 0), 'Content-Type': 'application/json' }, cache: 'no-store', referrerPolicy: 'same-origin', ...(signal ? { signal } : {}), body: JSON.stringify({ items: some.map(({ id, text }) => ({ id, text })) }) });
+      const r = await this.fetch('/api/vectors', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'X-Sofa-Market-Epoch': epoch, 'Content-Type': 'application/json' }, cache: 'no-store', referrerPolicy: 'same-origin', ...(signal ? { signal } : {}), body: JSON.stringify({ items: some.map(({ id, text }) => ({ id, text })) }) });
       const vectors = r.ok ? ((await r.json()) as { vectors?: unknown }).vectors : null;
       if (!Array.isArray(vectors) || vectors.length !== some.length) throw new Error('no vectors');
       if (era !== this.#era) throw new Error('forgotten');

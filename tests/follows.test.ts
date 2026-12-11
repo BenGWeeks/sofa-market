@@ -302,7 +302,8 @@ describe('signing out, another account, and the setting', () => {
   });
 
   it('“Use who I follow on Nostr” is on by default; off forgets and asks nothing; on reads at once', async () => {
-    expect(make().f.on).toBe(true);
+    const on = make(); on.f.start(ME);
+    expect(on.f.on).toBe(true);
     const t = make({ events: [list([key(1)])], sells: [product(1)] });
     t.f.start(ME); await t.f.refresh();
     t.f.setOn(false);

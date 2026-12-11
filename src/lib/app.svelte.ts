@@ -13,7 +13,7 @@ import { isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
-import { cleanRecord, Follows, localFollowStore, localFollowSwitch } from './market/follows';
+import { cleanRecord, Follows, FOLLOWS_OFF, FOLLOWS_ON, localFollowStore, localFollowSwitch } from './market/follows';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
 import { inStock, KIND, type Market, type MerchantProfile, type Product } from './market/model';
@@ -48,7 +48,6 @@ const RESUME_EVERY_MS = 60_000;
 /** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
 const MAX_ACCOUNT_OUTCOMES = 16;
 const IDENTITY_KEY = 'sofa-market:identity';
-const FOLLOW_SWITCH = 'sofa-market:use-follows';
 /** Whose follows something was asked about, or kept, on the strength of: written before the first such question. */
 const FOLLOW_OWNER = 'sofa-market:follow-owner';
 /** Changed every time what was read for somebody's follows is cleared, so every window starts afresh too. */
@@ -138,7 +137,7 @@ function dropStamped(keep: string): void {
 /** Whoever is signed in, as this TV's storage says, with "Use who I follow on Nostr" on ('' nobody). */
 function followOwner(): string {
   const who = storedIdentity();
-  return isPublicKey(who) && localFollowSwitch(FOLLOW_SWITCH).load() ? who : '';
+  return isPublicKey(who) && localFollowSwitch().load(who) ? who : '';
 }
 
 /**
@@ -203,7 +202,7 @@ export class AppState {
    */
   follows = new Follows({
     // Signed in for this session only: nothing about it is kept on this TV either.
-    store: ((kept) => ({ ...kept, save: (r) => { if (!this.#sessionOnly) this.#keep(() => kept.save(r)); } }))(localFollowStore()), setting: localFollowSwitch(FOLLOW_SWITCH),
+    store: ((kept) => ({ ...kept, save: (r) => { if (!this.#sessionOnly) this.#keep(() => kept.save(r)); } }))(localFollowStore()), setting: localFollowSwitch(), fresh: () => this.#started,
     // purplepag.es has most lists, and is often slow: it isn't left behind after a moment, like other stragglers.
     read: (owner) => { this.#mark(owner); return queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }, { key: this.config.profileRelays }); },
     sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
@@ -302,7 +301,10 @@ export class AppState {
     } catch { /* not signed in */ }
   }
 
+  /** Started: a key signed in from now on is a sign-in, not one still signed in from before. */
+  #started = false;
   start(): void {
+    this.#started = true;
     const q = new URLSearchParams(location.search).get('q')?.trim();
     this.router.start(window, q ? { name: 'search', query: q.slice(0, 120) } : undefined);
     // Reloaded after signing out, or switching follows off: said, and back where it was done.
@@ -318,7 +320,7 @@ export class AppState {
     window.addEventListener('storage', (e) => {
       // Another window cleared what was read for somebody's follows, signed in or out, or switched
       // follows on or off: this one starts afresh from what storage says now, holding nothing from before.
-      if (e.key === FOLLOW_EPOCH || e.key === FOLLOW_SWITCH || (!ORDERING && (e.key === IDENTITY_KEY || e.key === null))) { this.reloadPage(); return; }
+      if (e.key === FOLLOW_EPOCH || e.key === FOLLOWS_ON || e.key === FOLLOWS_OFF || (!ORDERING && (e.key === IDENTITY_KEY || e.key === null))) { this.reloadPage(); return; }
       if (!ORDERING || (e.key !== null && e.key !== SESSION_KEY)) return;
       // Another window wrote who is signed in: this TV's storage works, and says who it is from now on.
       this.#sessionOnly = false;

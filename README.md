@@ -285,9 +285,8 @@ this TV's storage, whether or not the window you do it in ever read the list:
   again at every start, and every minute, and nothing else is sent to it first. A forget for an older
   epoch never pays a newer one.
 
-Signing out removes who is signed in first, and switching off writes "off" first (written again once
-the rest has gone, if the TV's storage was full), so the page going at any point never leaves you
-signed in, or switched on. Then the page reloads, in this window and every other open one (they hear of
+Signing out removes who is signed in first, and switching off removes the switch first (see Settings,
+below), so the page going at any point never leaves you signed in, or switched on. Then the page reloads, in this window and every other open one (they hear of
 it through a change to `sofa-market:follows-epoch`, or to who is signed in, or to the setting): every
 listing, name and delivery option held in memory, every question still under way, and everything on
 screen goes with it. The page after says "Signed out", or, switched off in Settings, opens Settings
@@ -306,7 +305,9 @@ names whoever is signed in now, with "Use who I follow on Nostr" on, everything 
 no list is kept at all, and one dated more than ten minutes ahead is never kept either.
 
 **Settings → "Use who I follow on Nostr"** is on by default once you sign in. Off forgets the list at once
-and asks nothing; the choice is remembered on this TV (`sofa-market:use-follows`).
+and asks nothing. It is on while `sofa-market:follows-on` holds the key signed in, so switching it off
+only removes something, which works even when the TV's storage is full. Signing in switches it on,
+unless it was switched off on this TV before (`sofa-market:use-follows`, remembered if there is room).
 
 ## Test listings are left out
 
