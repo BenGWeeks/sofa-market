@@ -231,6 +231,20 @@ describe('comparing listings for suggestions', () => {
     expect(vectors.forgot).toBe(1);
   });
 
+  it('after a forget, refuses anything asked under an older follows epoch (a window that hasn’t heard of a sign-out)', async () => {
+    await start();
+    const body = JSON.stringify({ items }), at = (n?: number) => (n === undefined ? ours() : { ...ours(), 'X-Sofa-Market-Epoch': String(n) });
+    expect((await compare(at(3), body)).status).toBe(200);
+    expect((await ask('/api/vectors/forget', 'POST', at(5), '').reply).status).toBe(200);
+    for (const old of [at(4), at(), at(-1), { ...ours(), 'X-Sofa-Market-Epoch': 'x' }]) expect((await compare(old, body)).status).toBe(409);
+    expect((await compare(at(5), body)).status).toBe(200);
+    expect((await compare(at(6), body)).status).toBe(200);
+    // An older forget (late, or from a window behind) doesn't take it back.
+    expect((await ask('/api/vectors/forget', 'POST', at(2), '').reply).status).toBe(200);
+    expect((await compare(at(4), body)).status).toBe(409);
+    expect(vectors.asked).toHaveLength(3);
+  });
+
   it('says there are none when the model is missing or fails', async () => {
     await start();
     vectors.can = false;

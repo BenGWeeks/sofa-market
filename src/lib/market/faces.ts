@@ -48,7 +48,7 @@ export class Faces {
   #retry: ReturnType<typeof setTimeout> | undefined;
   #saving: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly opts: { ask: AskProfiles; store?: FaceStore; onChange?: () => void; now?: () => number }) {
+  constructor(private readonly opts: { ask: AskProfiles; store?: FaceStore; onChange?: () => void; now?: () => number; /** As Catalog's: changed in any window by a sign-out, it stops a lookup from counting too. */ epoch?: () => unknown }) {
     const loaded = opts.store?.load();
     if (!loaded || typeof loaded !== 'object') return;
     for (const [pubkey, v] of Object.entries(loaded as Record<string, Partial<Saved> | null>)) {
@@ -88,6 +88,7 @@ export class Faces {
 
   async #flush(): Promise<void> {
     this.#gather = undefined;
+    const epoch = this.opts.epoch?.(), gone = () => epoch !== this.opts.epoch?.();
     const all = [...this.#queue].sort();
     this.#queue.clear();
     const batches: string[][] = [];
@@ -95,15 +96,16 @@ export class Faces {
     await Promise.all(batches.map(async (batch) => {
       const missed = new Set(batch);
       try {
-        await this.opts.ask(batch, (p, at) => { missed.delete(p.pubkey); this.learn(p, at); });
+        await this.opts.ask(batch, (p, at) => { missed.delete(p.pubkey); if (!gone()) this.learn(p, at); });
       } catch { /* nobody answered: the same as not found, for now */ }
+      if (gone()) return;
       for (const p of batch) {
         const tries = this.#asked.get(p)?.tries ?? 1;
         this.#asked.set(p, { tries, ended: true, next: missed.has(p) ? this.#now() + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]! : Infinity });
       }
       this.opts.onChange?.();
     }));
-    this.#planRetry();
+    if (!gone()) this.#planRetry();
   }
 
   #now(): number { return (this.opts.now ?? Date.now)(); }

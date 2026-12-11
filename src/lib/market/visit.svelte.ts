@@ -71,6 +71,10 @@ interface Spec extends Shape {
   personal?: boolean;
   /** Only if nothing else is left to show. */
   last?: boolean;
+  /** The followed row: whose listings it holds. */
+  shops?: string[];
+  /** Who it is about changed while it was being read: read it again once that is over. */
+  again?: boolean;
 }
 
 export interface VisitDeps {
@@ -78,6 +82,13 @@ export interface VisitDeps {
   place: Place;
   store: ShelfStore;
   favourites: () => readonly string[];
+  /**
+   * Shops the signed-in viewer follows on Nostr that sell here, the most recently followed first
+   * (none signed out, or with that switched off). They get a row of their own, after the favourites'.
+   */
+  followed?: () => readonly string[];
+  /** Everyone they follow: those shops' listings come up a little more often in the shuffled rows. */
+  following?: () => ReadonlySet<string>;
   /** Addresses of what was looked at lately on this TV, the latest first. */
   viewed: () => readonly string[];
   /** A curator's picks, in their order, if this TV has a curator. */
@@ -151,7 +162,7 @@ export class Visit {
 
   constructor(deps: VisitDeps, readonly seed: string, now = Date.now()) {
     this.#d = deps;
-    this.#arranger = new Arranger(seed, now / 1000);
+    this.#arranger = new Arranger(seed, now / 1000, deps.following?.());
     const last = unpack(deps.store.load(), now);
     for (const p of last.products) this.#saved.set(p.address, p);
     if (!last.products.length) deps.store.clear(); // too old, or kept in some earlier way
@@ -174,7 +185,7 @@ export class Visit {
 
   /** They chose another filter or country: the same seed, over what now fits. */
   refilter(): void {
-    this.#arranger = new Arranger(this.seed);
+    this.#arranger = new Arranger(this.seed, Date.now() / 1000, this.#d.following?.());
     this.#begin();
   }
 
@@ -193,6 +204,56 @@ export class Visit {
     const n = this.#ordinary(this.rows);
     if (this.complete || n < this.#wanted) return;
     this.#wanted = n + ROWS_MORE;
+    this.#lay();
+  }
+
+  /**
+   * The shops followed on Nostr changed after this visit began. Known for the first time (signing in,
+   * or the list's first read): their row comes next, below the rows on screen, and nothing there moves.
+   * A newer list: the row (and its "See all") holds who is followed now, and goes if that is nobody.
+   */
+  follow(): void {
+    if (this.#over) return;
+    const spec = this.#laid.get('followed') ?? this.#reads.find((s) => s.id === 'followed'), shops = this.#followedShops();
+    if (!spec) {
+      const fresh = this.#followedSpec();
+      if (!fresh) return;
+      // Next to be laid, and next to be read: not after every category's read.
+      this.#queue = [fresh, ...this.#queue];
+      this.#reads = [fresh, ...this.#reads];
+      // Room for it now, below the rows there: not only once the end of the page comes near.
+      this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
+      this.complete = false;
+      this.#feed();
+      this.#lay();
+      return;
+    }
+    const before = new Set(spec.shops ?? []);
+    if (shops.length === before.size && shops.every((k) => before.has(k))) return;
+    if (!shops.length) {
+      this.#queue = this.#queue.filter((s) => s !== spec);
+      this.#reads = this.#reads.filter((s) => s !== spec);
+      this.#laid.delete('followed');
+      this.rows = this.rows.filter((r) => r.id !== 'followed');
+      this.#lay();
+      return;
+    }
+    this.#member(spec, shops);
+    // Those followed now are read for, whenever this happens: a read under way asked about those before.
+    if (spec.fed === 'reading') spec.again = true;
+    else spec.fed = 'no';
+    // Those no longer followed leave the row (unless one has the focus); those followed now fill it.
+    const row = this.rows.find((r) => r.id === 'followed'), cards = row?.cards.filter((p) => spec.fits(p) || this.#holds(row, p)) ?? [];
+    if (row && cards.length) this.rows = this.rows.map((r) => (r === row ? { ...r, cards, done: false } : r));
+    else if (this.#laid.get('followed') === spec) {
+      // Nothing left of it on screen: it comes again, next, once those followed now have enough to show.
+      this.rows = this.rows.filter((r) => r !== row);
+      this.#laid.delete('followed');
+      this.#queue = [spec, ...this.#queue.filter((s) => s !== spec)];
+      this.#wanted = Math.max(this.#wanted, this.#ordinary(this.rows) + 1);
+    }
+    this.complete = false;
+    this.#feed();
     this.#lay();
   }
 
@@ -285,6 +346,8 @@ export class Visit {
       const own = new Set(favourites);
       out.push({ id: 'favourites', label: 'From your favourite shops', perShop: Math.max(3, Math.ceil(ROW_LENGTH / favourites.length)), fits: (p) => own.has(p.pubkey), read: () => d.catalog.byShops(favourites), fed: 'no' });
     }
+    const followed = this.#followedSpec();
+    if (followed) out.push(followed);
     // Only from what everybody's visit reads: asking for these would tell the relays what was looked at.
     if (viewed.length >= MIN_ROW) {
       const at = new Map(viewed.map((a, i) => [a, i]));
@@ -307,6 +370,27 @@ export class Visit {
     }
     if (d.place.on) out.push({ id: 'everything', label: 'More that fits', min: 1, perShop: 4, last: true, fits: () => true, fed: 'yes' });
     return out;
+  }
+
+  /** The shops followed on Nostr that aren't saved too (those have the row above). */
+  #followedShops(): string[] {
+    const saved = new Set(this.#d.favourites());
+    return [...(this.#d.followed?.() ?? [])].filter((k) => !saved.has(k)).slice(0, 60);
+  }
+  #followedSpec(): Spec | null {
+    const shops = this.#followedShops();
+    if (!shops.length) return null;
+    const spec: Spec = { id: 'followed', label: 'From shops you follow', fits: () => false, fed: 'no' };
+    this.#member(spec, shops);
+    return spec;
+  }
+  /** Who the followed row is about: what it fits, and what it (and its "See all") asks for. */
+  #member(spec: Spec, shops: string[]): void {
+    const own = new Set(shops), catalog = this.#d.catalog;
+    spec.shops = shops;
+    spec.perShop = Math.max(3, Math.ceil(ROW_LENGTH / shops.length));
+    spec.fits = (p) => own.has(p.pubkey);
+    spec.read = () => catalog.byShops(shops);
   }
 
   /** The rows that depend on what there is: worked out as late as possible, then kept. */
@@ -382,7 +466,8 @@ export class Visit {
           }
         } catch { spec.gaps = true; /* the row shows what there is, or not at all */ }
         if (run !== this.#run) return;
-        spec.fed = 'yes';
+        spec.fed = spec.again ? 'no' : 'yes';
+        spec.again = false;
         this.#reading--;
         this.#feed();
         this.#lay();

@@ -34,6 +34,12 @@ const DAY = 86_400;
 export const weight = (p: Product, now: number): number =>
   (p.images.length > 1 ? 1.2 : 1) * (p.createdAt > now - 30 * DAY ? 1.5 : p.createdAt > now - 180 * DAY ? 1.2 : 1) * (p.stock === null ? 1 : 1.1);
 
+/**
+ * How much more often a shop the viewer follows on Nostr comes up in a shuffled row. A thumb on the
+ * scale, like the one above: the caps on each shop still hold, so it never takes a row over.
+ */
+export const FOLLOWED_WEIGHT = 2;
+
 export type Order = 'shuffle' | 'newest' | 'given';
 export interface Shape {
   id: string;
@@ -51,7 +57,8 @@ const titleKey = (p: Product): string => p.title.toLowerCase().replace(/[^\p{L}\
 export class Arranger {
   #used = new Map<string, number>();
   #first = new Map<string, number>();
-  constructor(readonly seed: string, private readonly now = Date.now() / 1000) {}
+  /** `followed`: shops the signed-in viewer follows, whose listings come up a little more often. */
+  constructor(readonly seed: string, private readonly now = Date.now() / 1000, private readonly followed: ReadonlySet<string> = new Set()) {}
 
   /** Put these aside for a row that comes later, so that no other row uses them up. */
   hold(list: readonly Product[]): void { for (const p of list) this.#used.set(p.address, (this.#used.get(p.address) ?? 0) + 1); }
@@ -62,7 +69,7 @@ export class Arranger {
   order(pool: readonly Product[], shape: Shape): Product[] {
     if (shape.order === 'given') return [...pool];
     if (shape.order === 'newest') return [...pool].sort((a, b) => b.createdAt - a.createdAt || (a.address < b.address ? -1 : 1));
-    return pool.map((p) => ({ p, again: this.#used.get(p.address) ?? 0, at: -Math.log(chance(`${this.seed}\n${shape.id}\n${p.address}`)) / weight(p, this.now) })).sort((a, b) => a.again - b.again || a.at - b.at).map((x) => x.p);
+    return pool.map((p) => ({ p, again: this.#used.get(p.address) ?? 0, at: -Math.log(chance(`${this.seed}\n${shape.id}\n${p.address}`)) / (weight(p, this.now) * (this.followed.has(p.pubkey) ? FOLLOWED_WEIGHT : 1)) })).sort((a, b) => a.again - b.again || a.at - b.at).map((x) => x.p);
   }
 
   /**

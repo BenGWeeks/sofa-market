@@ -7,12 +7,13 @@ import { readConfig } from './config';
 import { canDictate } from './dictation';
 import { AddressBook, localAddressStore } from './market/addresses';
 import { Cart, localCartStore } from './market/cart';
-import { Catalog, merged, type Listings } from './market/catalog';
+import { Catalog, merged, SHOPS_PER_QUESTION, type Listings } from './market/catalog';
 import { Dispatcher, type Mode } from './market/dispatch';
-import { isProfile, localAccountStore, NO_PROFILE, parseAccount, type Account, type Kept } from './market/account';
+import { isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
 import { isPublicKey } from './nostr/keys';
 import { Faces, localFaceStore, type Face } from './market/faces';
 import { Favourites, localFavouriteStore } from './market/favourites';
+import { cleanRecord, Follows, FOLLOWS_OFF, FOLLOWS_ON, FOLLOWS_SEEN, localFollowStore, localFollowSwitch } from './market/follows';
 import { localHistoryStore, OrderHistory, ordersOf, type OrderRecord } from './market/history';
 import { OnlyWindow } from './market/lock';
 import { inStock, KIND, type Market, type MerchantProfile, type Product } from './market/model';
@@ -21,8 +22,9 @@ import { localPlaceStore, type Filters } from './market/filters';
 import { Place } from './market/place.svelte';
 import { localShelfStore } from './market/saved';
 import { Looks, memoryHistory, openHistory } from './suggest/history';
-import { canSuggest, PLENTY, Suggester } from './suggest/suggestions';
+import { canSuggest, PLENTY, Suggester, type Shop as Liked } from './suggest/suggestions';
 import { newSeed, Visit, VISIT_MS } from './market/visit.svelte';
+import { readAgain } from './market/live.svelte';
 import { parseProfile } from './market/parse';
 import { approxFiat, fetchRates, formatListed, formatSats, satsToFiat, toSats, type Rates } from './market/price';
 import { applyReorder, describeIssue, prepareReorder, type ReorderPlan } from './market/reorder';
@@ -46,20 +48,184 @@ const RESUME_EVERY_MS = 60_000;
 /** How many keys' profile lookups a session remembers (so a key isn't asked about twice). */
 const MAX_ACCOUNT_OUTCOMES = 16;
 const IDENTITY_KEY = 'sofa-market:identity';
+/** Whose follows something was asked about, or kept, on the strength of: written before the first such question. */
+const FOLLOW_OWNER = 'sofa-market:follow-owner';
+/** Changed every time what was read for somebody's follows is cleared, so every window starts afresh too. */
+const FOLLOW_EPOCH = 'sofa-market:follows-epoch';
+/** Clearing it began and hasn't finished (the page went meanwhile): the next start finishes it. */
+const PURGE_PENDING = 'sofa-market:purge-pending';
+/**
+ * The follows epoch the suggestions server still owes a forget for (it may not have heard): asked again
+ * before anything else is sent to it. Only an answer to a forget for this epoch, or a later one, clears it.
+ */
+const VECTOR_FORGET_PENDING = 'sofa-market:vector-forget-pending';
+/** The epoch a forget is owed for, if one is. */
+function owedForget(): number | null {
+  let kept: string | null = null;
+  try { kept = localStorage.getItem(VECTOR_FORGET_PENDING); } catch { /* none known */ }
+  if (kept === null) return null;
+  const n = Number(kept);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+/** The server forgot, for this epoch: a debt for it, or an older one, is paid; a newer one isn't. */
+function paid(epoch: number): void {
+  const owed = owedForget();
+  if (owed !== null && owed <= epoch) step(() => localStorage.removeItem(VECTOR_FORGET_PENDING));
+}
+/** One-shot, for the page after a reload: what to say, and where to be. */
+const AFTER_RELOAD = 'sofa-market:after-reload';
+/**
+ * The epoch of a forget owed that localStorage wouldn't keep, handed on in this tab's sessionStorage from
+ * page to page until the suggestions server has had it (for that epoch, or a later one).
+ */
+const FORGET_HANDOFF = 'sofa-market:forget-owed';
+function handedOn(): number | null {
+  let kept: string | null = null;
+  try { kept = sessionStorage.getItem(FORGET_HANDOFF); } catch { /* none */ }
+  const n = kept === null ? NaN : Number(kept);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+/** `forget`: a forget storage wouldn't keep didn't reach the suggestions server before the reload (see FORGET_HANDOFF). */
+type After = { signedOut?: boolean; settings?: boolean; forget?: boolean };
+/** How long a reload waits for a forget that storage wouldn't keep. */
+const FORGET_BEFORE_RELOAD_MS = 3000;
+const NOT_FORGOTTEN = 'What was worked out from the shops you follow couldn’t be deleted yet. The TV keeps trying while Sofa Market is open.';
+const has = (key: string): boolean => { try { return localStorage.getItem(key) !== null; } catch { return false; } };
+const step = (f: () => void): void => { try { f(); } catch { /* storage unavailable: on to the next */ } };
+
+/**
+ * The follows epoch now: a number (milliseconds), so the suggestions server can tell older from newer.
+ * None kept (never cleared, or storage lost it), or unreadable: the clock, never 0, which every forget
+ * the server has had is newer than.
+ */
+function currentEpoch(): number {
+  let kept: string | null = null;
+  try { kept = localStorage.getItem(FOLLOW_EPOCH); } catch { /* none */ }
+  const n = kept === null ? NaN : Number(kept);
+  return Number.isSafeInteger(n) && n > 0 ? n : Date.now();
+}
+
+/** The follows epoch as this TV's storage keeps it (null: none, or unreadable). */
+function keptEpoch(): string | null { try { return localStorage.getItem(FOLLOW_EPOCH); } catch { return null; } }
+
+/** Who this TV's storage says is signed in now ('' nobody). */
+function storedIdentity(): string {
+  try {
+    if (!ORDERING) return localStorage.getItem(IDENTITY_KEY) ?? '';
+    const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as unknown;
+    return isSavedSession(saved) ? saved.userPubkey : '';
+  } catch { return ''; }
+}
+
+/**
+ * Clear from this TV's storage everything that may have been read, or kept, for somebody's follows, in
+ * an order that the next start can finish from wherever the page went: the flag first, the marker and
+ * the flag last. `forget` asks the suggestions server to forget, for the new epoch (owed until it has).
+ * Null, or the epoch of a forget owed that storage wouldn't keep (it is the caller's to hold).
+ */
+function purgeStorage(forget: (epoch: number) => void = () => {}): number | null {
+  const epoch = Math.max(Date.now(), currentEpoch() + 1);
+  step(() => localStorage.setItem(PURGE_PENDING, '1'));
+  localShelfStore().clear();
+  step(() => localStorage.removeItem(FACES_KEY));
+  localFollowStore().clear();
+  let unkept: number | null = null;
+  try { localStorage.setItem(VECTOR_FORGET_PENDING, String(epoch)); } catch { unkept = epoch; }
+  forget(epoch);
+  // Not kept, the old epoch mustn't stay: none reads as the clock, which is past this one.
+  step(() => { try { localStorage.setItem(FOLLOW_EPOCH, String(epoch)); } catch { localStorage.removeItem(FOLLOW_EPOCH); } });
+  step(() => localStorage.removeItem(FOLLOW_OWNER));
+  step(() => localStorage.removeItem(PURGE_PENDING));
+  return unkept;
+}
+
+/**
+ * What may have come from somebody's follows (the shelf, shops' faces) is kept stamped with whose they
+ * were, in the same write: `{ '~by': owner, '~data': … }`. Kept signed out, or with follows off, it isn't
+ * stamped, and is anybody's.
+ */
+const BY = '~by', DATA = '~data';
+const stamp = (data: unknown, by: string): unknown => (by ? { [BY]: by, [DATA]: data } : data);
+/** What was kept, if it may be used now (`keep`: whoever is signed in with follows on, '' nobody); undefined if not. */
+function unstamp(v: unknown, keep: string): unknown {
+  if (!v || typeof v !== 'object' || !(BY in v)) return v;
+  return (v as Record<string, unknown>)[BY] === keep ? (v as Record<string, unknown>)[DATA] : undefined;
+}
+const SHELF_KEY = 'sofa-market:last-visit', FACES_KEY = 'sofa-market:shop-faces';
+/** A stamped shelf or faces that aren't `keep`'s go. */
+function dropStamped(keep: string): void {
+  for (const key of [SHELF_KEY, FACES_KEY]) {
+    let v: unknown = null;
+    try { v = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { /* unreadable: left to its own reader */ }
+    if (v !== null && unstamp(v, keep) === undefined) step(() => localStorage.removeItem(key));
+  }
+}
+
+/** Whoever is signed in, as this TV's storage says, with "Use who I follow on Nostr" on ('' nobody). */
+function followOwner(): string {
+  const who = storedIdentity();
+  return isPublicKey(who) && localFollowSwitch().load(who) ? who : '';
+}
+
+/**
+ * At start, before anything is read or asked: a clearing that didn't finish is finished, and so is one
+ * that never began (a window closed, or crashed, after somebody's follows were used and before it could
+ * clear them: the marker says whose they were). No list is kept unless it is that of whoever is signed
+ * in, with "Use who I follow on Nostr" on, and dated no later than the clock allows.
+ */
+function cleanAtStart(): number | null {
+  seenFollows();
+  const keep = followOwner();
+  let marked: string | null = null;
+  try { marked = localStorage.getItem(FOLLOW_OWNER); } catch { /* nothing kept */ }
+  const unkept = has(PURGE_PENDING) || (marked && marked !== keep) ? purgeStorage() : null;
+  // Written by another window, as it was being cleared, for somebody who isn't signed in now.
+  dropStamped(keep);
+  const store = localFollowStore(), kept = store.load();
+  // (A list dated ahead doesn't come through cleanRecord.)
+  if (kept !== null && kept !== undefined && (!keep || cleanRecord(kept)?.owner !== keep)) store.clear();
+  return unkept;
+}
+
+/**
+ * Signed in already when this build first ran, before "Use who I follow on Nostr" was there: on, as it
+ * is for anybody signing in (unless it was switched off on this TV before). Once only: signing in, or
+ * switching off, says it has been seen too. The marker goes first: if storage won't keep it, nothing is
+ * switched on (to be tried again at the next start), so a switch-off that storage couldn't remember is
+ * never undone by this.
+ */
+function seenFollows(): void {
+  if (has(FOLLOWS_SEEN)) return;
+  const who = storedIdentity();
+  if (!isPublicKey(who)) return;
+  try { localStorage.setItem(FOLLOWS_SEEN, '1'); } catch { return; }
+  step(() => { if (localStorage.getItem(FOLLOWS_OFF) !== 'off') localStorage.setItem(FOLLOWS_ON, who); });
+}
 const isKey = isPublicKey;
 /** Used as the buyer in DRY RUN previews when nobody has signed in. */
 export const PREVIEW_BUYER = '0'.repeat(64);
 
+/** Followed keys asked about in one question, when looking for which of them sell. */
+const FOLLOW_BATCH = SHOPS_PER_QUESTION;
+/** Looking for which follows sell waits for Home to show its first cards, or this long. */
+const SWEEP_AFTER_MS = 4000;
 /** Reviewers asked about in one question. */
 const REVIEWER_BATCH = 150;
 
 export class AppState {
   config = readConfig(import.meta.env);
+  /**
+   * First of all, storage is cleaned: nothing below reads it before. What comes of it is a forget the
+   * suggestions server is owed that this TV's storage wouldn't keep, if any: held here (see #owed).
+   */
+  #owedHere: number | null = ((unkept, handed) => (unkept === null ? handed : Math.max(unkept, handed ?? 0)))(cleanAtStart(), handedOn());
+  /** The follows epoch as this page began: it reloads when it changes, so a different one means it hasn't heard yet. */
+  readonly #began = keptEpoch();
   router = new Router();
-  catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey });
+  catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey, epoch: () => this.#epoch() });
 
   /** Where they are, and which delivery filters are on. */
-  place = new Place(this.catalog, localPlaceStore(), this.config.country);
+  place = new Place(this.catalog, localPlaceStore(), this.config.country, () => this.#epoch());
   #visit: Visit | null = null;
 
   cart = new Cart(localCartStore());
@@ -78,8 +244,34 @@ export class AppState {
   favourites = new Favourites(localFavouriteStore());
   favouriteTick = $state(0);
 
+  /**
+   * Shops followed on Nostr, while signed in and "Use who I follow on Nostr" is on (see market/follows).
+   * Only read: nothing is published or signed. Forgotten on sign-out.
+   */
+  follows = new Follows({
+    // Signed in for this session only: nothing about it is kept on this TV either.
+    store: ((kept) => ({ ...kept, save: (r) => { if (!this.#sessionOnly) this.#keep(() => kept.save(r)); } }))(localFollowStore()), setting: localFollowSwitch(), fresh: () => this.#started,
+    // purplepag.es has most lists, and is often slow: it isn't left behind after a moment, like other stragglers.
+    read: (owner) => { this.#mark(owner); return queryRelays(this.#accountRelays(), { kinds: [KIND.CONTACTS], authors: [owner], limit: 1 }, { key: this.config.profileRelays }); },
+    sellers: (pubkeys, alive) => this.#sellers(pubkeys, alive),
+    onChange: (reset) => this.#followsChanged(reset),
+    stored: () => this.#storedIdentity(),
+    claim: (owner) => { this.purgeFollowData(owner); if (owner) this.#mark(owner); },
+  });
+  /** Bumped when the shops followed, or the setting, change. */
+  followTick = $state(0);
+  #shown = () => {};
+  /** Home has shown its first cards, or a few seconds have gone by: time to look for which follows sell. */
+  #settled = new Promise<void>((done) => { this.#shown = done; setTimeout(done, SWEEP_AFTER_MS); });
+  /** Home's first cards are on screen. */
+  homeShown(): void { this.#shown(); }
+
   /** Shops' names and pictures for lists: remembered on this TV, refreshed as relays answer. */
-  faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: localFaceStore(), onChange: () => this.facesChanged() });
+  faces = new Faces({ ask: (pubkeys, found) => this.askProfiles(pubkeys, found), store: ((kept) => ({
+    // Stamped for somebody who isn't signed in now (with follows on): it goes.
+    load: () => { const v = unstamp(kept.load(), followOwner()); if (v === undefined) step(() => localStorage.removeItem(FACES_KEY)); return v ?? {}; },
+    save: (f) => this.#keep((by) => kept.save(stamp(f, by) as typeof f)),
+  }))(localFaceStore()), onChange: () => this.facesChanged(), epoch: () => this.#epoch() });
   faceTick = $state(0);
   /** Bumped (at most every tenth of a second) when there is news of listings or deletions. */
   newsTick = $state(0);
@@ -131,8 +323,12 @@ export class AppState {
 
   constructor() {
     this.catalog.listen(() => { this.#newsTimer ??= setTimeout(() => { this.#newsTimer = undefined; this.newsTick++; }, 100); });
+    // A followed seller found anywhere (Home, a search, a shop's page) is a shop you follow from then on.
+    this.catalog.arrived((products) => this.follows.seen(products));
     // A note store from a test build that was never given out: one open order at a time made it unneeded.
     try { localStorage.removeItem('sofa-market:journal'); } catch { /* nothing kept */ }
+    // A forget the suggestions server may not have had: asked for until it has.
+    if (this.#owed() !== null) void this.#payForget();
     if (ORDERING) {
       this.followSession();
       return;
@@ -149,19 +345,37 @@ export class AppState {
     } catch { /* full: signed out, but nothing secret is left */ }
     try {
       const who = localStorage.getItem(IDENTITY_KEY);
-      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); }
+      if (isKey(who)) { this.userPubkey = who; this.#knowAccount(who); this.follows.start(who); }
     } catch { /* not signed in */ }
   }
 
+  /** Started: a key signed in from now on is a sign-in, not one still signed in from before. */
+  #started = false;
   start(): void {
+    this.#started = true;
     const q = new URLSearchParams(location.search).get('q')?.trim();
     this.router.start(window, q ? { name: 'search', query: q.slice(0, 120) } : undefined);
+    // Reloaded after signing out, or switching follows off: said, and back where it was done.
+    let after = null as After | null;
+    try { after = JSON.parse(sessionStorage.getItem(AFTER_RELOAD) ?? 'null') as After | null; sessionStorage.removeItem(AFTER_RELOAD); } catch { /* nothing to say */ }
+    if (after?.signedOut !== undefined) this.signedOutToast(after.signedOut);
+    if (after?.settings) this.router.tabTo({ name: 'settings' });
+    // A forget that storage wouldn't keep, and the server didn't have before the reload: said (it is asked for again, see FORGET_HANDOFF).
+    if (after?.forget) this.toast(NOT_FORGOTTEN, 'error');
     warmUp([...this.config.profileRelays, ...this.config.readRelays]);
     void this.refreshRates();
     void this.refreshDictation();
+    // Another window signed out, or in with another key, or changed the follows setting (null: its storage was cleared).
+    window.addEventListener('storage', (e) => {
+      // Another window cleared what was read for somebody's follows, signed in or out, or switched
+      // follows on or off: this one starts afresh from what storage says now, holding nothing from before.
+      if (e.key === FOLLOW_EPOCH || e.key === FOLLOWS_ON || e.key === FOLLOWS_OFF || (!ORDERING && (e.key === IDENTITY_KEY || e.key === null))) { this.reloadPage(); return; }
+      if (!ORDERING || (e.key !== null && e.key !== SESSION_KEY)) return;
+      // Another window wrote who is signed in: this TV's storage works, and says who it is from now on.
+      this.#sessionOnly = false;
+      this.followSession();
+    });
     if (!ORDERING) return;
-    // Another window signed out, or in with another key (null: its storage was cleared).
-    window.addEventListener('storage', (e) => { if (e.key === SESSION_KEY || e.key === null) this.followSession(); });
     void this.openOrders();
   }
 
@@ -244,6 +458,164 @@ export class AppState {
   placingWith(merchant: string): string { void this.historyTick; return this.orders?.underWay(merchant, this.userPubkey || PREVIEW_BUYER) ?? ''; }
   addressesChanged(): void { this.addressTick++; }
 
+  // --- shops followed on Nostr -----------------------------------------------------------------
+  /** The relays asked about the signed-in account itself: its profile, and whom it follows. */
+  #accountRelays(): string[] { return [...new Set([...this.config.readRelays, ...this.config.profileRelays])]; }
+
+  /**
+   * Which of these keys sell here: FOLLOW_BATCH keys to a question, one question at a time, once Home
+   * has had its first answer, so it never waits behind them.
+   */
+  async #sellers(pubkeys: string[], alive: () => boolean): Promise<{ found: Product[]; complete: boolean }> {
+    const all = [...new Set(pubkeys)].sort(), found: Product[] = [];
+    let complete = true;
+    const epoch = this.#epoch(), still = () => alive() && this.#epoch() === epoch;
+    await this.#settled;
+    if (still() && this.follows.owner) this.#mark(this.follows.owner);
+    for (let i = 0; i < all.length; i += FOLLOW_BATCH) {
+      // Signed out, another account, or switched off meanwhile, here or in another window: not one more key is asked about.
+      if (!still()) return { found: [], complete: false };
+      try {
+        const some = await this.catalog.sellers(all.slice(i, i + FOLLOW_BATCH), undefined, still);
+        if (!some.complete) complete = false;
+        found.push(...some.found);
+      } catch { complete = false; }
+    }
+    return { found, complete };
+  }
+
+  #followsChanged(reset: boolean): void {
+    this.followTick++;
+    if (!reset) {
+      // Before Home asks about any of them.
+      if (this.follows.owner) this.#mark(this.follows.owner);
+      this.#visit?.follow();
+      // Somebody else's shops now (a newer list): a "See all" of the row, open or to go Back to, is read again for them.
+      const who = this.follows.discovered.map((s) => s.pubkey).join();
+      if (who !== this.#followedWho) {
+        this.#followedWho = who;
+        for (const e of this.router.stack) if (e.screen.name === 'list' && e.screen.id === 'followed') readAgain(e);
+      }
+      return;
+    }
+    // Taken away (signed out, another account, switched off, no list any more): all that may have been
+    // read for those shops goes from this TV's storage, and every window reloads.
+    this.purgeFollowData('', true);
+  }
+  /** Whose shops the followed row was last about. */
+  #followedWho = '';
+
+  /**
+   * The follows epoch, as this TV's storage says now: what was begun before it changed asks nothing more.
+   * Once cleared (the page is about to reload), never the same twice: nothing is shown or asked from then on.
+   */
+  #epoch(): string | null { return this.#purged ? `cleared ${++this.#cleared}` : keptEpoch(); }
+  #cleared = 0;
+  /** Whom this window has marked (in case storage didn't keep it then: it is written again before anything else is kept). */
+  #markedHere = '';
+  #mark(owner: string): void {
+    this.#markedHere = owner;
+    step(() => { if (localStorage.getItem(FOLLOW_OWNER) !== owner) localStorage.setItem(FOLLOW_OWNER, owner); });
+  }
+  /** Cleared, and about to start afresh: nothing more is written. */
+  #purged = false;
+  /** Write what may have come from somebody's follows: not once cleared, and never without the marker that says whose. */
+  #keep(write: (by: string) => void): void {
+    if (this.#purged) return;
+    if (this.#markedHere) this.#mark(this.#markedHere);
+    write(this.#markedHere);
+  }
+
+  /** Start afresh (a page reload): every socket, timer, question and thing held in memory goes. Tests replace it. */
+  reloadPage: () => void = () => { try { location.reload(); } catch { /* nothing to reload: what is kept is clean all the same */ } };
+
+  /**
+   * Clear everything that may have been read, or kept, for somebody's follows, unless they are `keep`
+   * (the one signed in, with follows on), or `force` (they are being taken away): this TV's storage
+   * (see purgeStorage), then a reload, here and in every other window (the epoch changes). Nothing
+   * happens if nothing was asked on anybody's behalf. True if it cleared.
+   */
+  purgeFollowData(keep: string, force = false): boolean {
+    let marked = this.#markedHere;
+    try { marked = localStorage.getItem(FOLLOW_OWNER) ?? marked; } catch { /* as this window knows it */ }
+    if (!force && (!marked || marked === keep)) return false;
+    this.#purged = true;
+    this.#markedHere = '';
+    let sent: Promise<boolean> = Promise.resolve(false);
+    const unkept = purgeStorage((epoch) => { sent = this.#suggester.forget(epoch); });
+    if (unkept === null) { this.reloadPage(); return true; }
+    // Storage wouldn't keep the debt, so the next page wouldn't know of it: the server is given a moment to
+    // say it has forgotten before the reload. If it doesn't, the next page says so, and asks again.
+    this.#owedHere = Math.max(this.#owedHere ?? 0, unkept);
+    // Handed on to the pages after too, until it is paid (see #paid).
+    step(() => sessionStorage.setItem(FORGET_HANDOFF, String(this.#owedHere)));
+    void Promise.race([sent, new Promise<false>((r) => setTimeout(() => r(false), FORGET_BEFORE_RELOAD_MS))]).then((ok) => {
+      if (!ok) {
+        step(() => {
+          let after: After = {};
+          try { after = (JSON.parse(sessionStorage.getItem(AFTER_RELOAD) ?? 'null') as After | null) ?? {}; } catch { /* only this */ }
+          sessionStorage.setItem(AFTER_RELOAD, JSON.stringify({ ...after, forget: true }));
+        });
+      }
+      this.reloadPage();
+    });
+    return true;
+  }
+
+  /** A forget owed, as storage keeps it or this page holds it: the newer. */
+  #owed(): number | null {
+    const kept = owedForget(), here = this.#owedHere;
+    return kept === null ? here : here === null ? kept : Math.max(kept, here);
+  }
+  /** The server forgot, for this epoch: see paid. */
+  #paid(epoch: number): void {
+    paid(epoch);
+    if (this.#owedHere !== null && this.#owedHere <= epoch) this.#owedHere = null;
+    const handed = handedOn();
+    if (handed !== null && handed <= epoch) step(() => sessionStorage.removeItem(FORGET_HANDOFF));
+  }
+  /** Asking for it already. */
+  #paying = false;
+  /** Ask the suggestions server to forget until it has (it is asked first anyway, before anything else is sent to it). */
+  async #payForget(): Promise<void> {
+    if (this.#paying) return;
+    this.#paying = true;
+    try {
+      for (let owed = this.#owed(); owed !== null; owed = this.#owed()) {
+        if (!(await this.#suggester.forget(owed))) await new Promise((r) => setTimeout(r, 60_000));
+      }
+    } finally { this.#paying = false; }
+  }
+
+  /** Signed in, but this TV's storage wouldn't keep it: for this session only, and no other window can have changed it. */
+  #sessionOnly = false;
+
+  /** Who this TV's storage says is signed in now: another window may have changed it. */
+  #storedIdentity(): string { return this.#sessionOnly ? this.userPubkey : storedIdentity(); }
+
+  /** "Use who I follow on Nostr". */
+  setUseFollows(on: boolean): void { this.#reloadingTo({ settings: true }, () => this.follows.setOn(on)); this.followTick++; }
+
+  /** Do this; if it reloads the page (see purgeFollowData), the next page says, or shows, `after`. */
+  #reloadingTo(after: After, act: () => void): void {
+    step(() => sessionStorage.setItem(AFTER_RELOAD, JSON.stringify(after)));
+    act();
+    if (!this.#purged) step(() => sessionStorage.removeItem(AFTER_RELOAD));
+  }
+  /** `forgot`: what signing out returned. */
+  signedOutToast(forgot: boolean): void {
+    this.toast(forgot ? 'Signed out' : 'Signed out here, but the TV couldn’t forget the saved login: it may sign you back in after a restart.', forgot ? 'info' : 'error');
+  }
+
+  /** Shops followed on Nostr that sell here, most recently followed first (none signed out, or switched off). */
+  followedShops(): readonly { pubkey: string; market: Market }[] { void this.followTick; return this.follows.shops; }
+
+  /** For suggestions: a weaker sign than a saved shop. */
+  #followedLiked(): Liked[] {
+    const at = this.follows.at * 1000;
+    return this.follows.shops.map((s) => ({ pubkey: s.pubkey, name: this.shopName(s.pubkey) || shortNpub(s.pubkey), addedAt: at }));
+  }
+
   // --- favourite shops ----------------------------------------------------------------------
   toggleFavourite(shop: { pubkey: string; market: Market; name: string; picture: string }): void {
     try {
@@ -268,8 +640,16 @@ export class AppState {
     if (this.#visit && !(this.#visit.leftAt && now - this.#visit.leftAt > VISIT_MS)) return this.#visit;
     this.#visit?.end();
     return (this.#visit = new Visit({
-      catalog: this.catalog, place: this.place, store: localShelfStore(), rates: () => this.rates, fiat: () => this.fiat,
-      favourites: () => this.favourites.shops.map((f) => f.pubkey), viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
+      catalog: this.catalog, place: this.place, store: ((kept) => ({
+        ...kept,
+        load: () => { const v = unstamp(kept.load(), followOwner()); if (v === undefined) kept.clear(); return v ?? null; },
+        save: (json: string) => this.#keep((by) => kept.save(by ? JSON.stringify(stamp(JSON.parse(json) as unknown, by)) : json)),
+      }))(localShelfStore()), rates: () => this.rates, fiat: () => this.fiat,
+      favourites: () => this.favourites.shops.map((f) => f.pubkey),
+      // Only those found by asking about the whole list: never one that was merely opened, so what Home
+      // asks for doesn't depend on what was looked at.
+      followed: () => this.follows.discovered.map((s) => s.pubkey), following: () => this.follows.following,
+      viewed: () => (this.looks.on ? this.looks.looks.map((l) => l.address) : []),
       names: (pubkeys) => this.faces.want(pubkeys), focused: focusedKey,
       ...(this.config.curatorPubkey ? { featured: () => this.catalog.featured() } : {}),
     }, newSeed(), now));
@@ -277,6 +657,8 @@ export class AppState {
   /** On Home: the half hour only counts from leaving it. */
   enterHome(): Visit {
     const v = this.visit(); v.leftAt = 0; this.#onHome = true;
+    // A long-running TV: the list kept is read again now and then (only if it is old).
+    void this.follows.refresh();
     // What was looked at came while Home wasn't showing: "Recently viewed" fills now.
     if (this.#recallFor === v) v.recall();
     this.#recallFor = null;
@@ -318,7 +700,7 @@ export class AppState {
   get remembering(): boolean { void this.looksTick; return this.looks.on; }
   /** The server has a model to compare things with. */
   canSuggest = $state(false);
-  #suggester = new Suggester((input, init) => fetch(input, init));
+  #suggester = new Suggester((input, init) => fetch(input, init), { owed: () => this.#owed(), paid: (epoch) => this.#paid(epoch), epoch: currentEpoch });
   #suggesting: { visit: Visit; stop: AbortController } | null = null;
   #stopSuggesting(): void { this.#suggesting?.stop.abort(); this.#suggesting = null; }
   /** Why each suggested card is there. */
@@ -326,12 +708,18 @@ export class AppState {
 
   /** Work out the row for this visit, if it has none yet. Home is usable all along. */
   async suggest(visit: Visit): Promise<void> {
+    // The follows epoch as this began, before anything is waited for: every question it leads to says it,
+    // so the suggestions server refuses them all once somebody signs out, or switches follows off, anywhere.
+    const epoch = currentEpoch();
+    // Another window has done so already, and this one hasn't heard (it is about to reload): nothing is asked.
+    if (this.#epoch() !== this.#began) return;
     // Only on Home, and only once whether suggestions are wanted is known.
     if (this.looksStore === 'loading' || !this.#onHome || visit !== this.#visit) return;
-    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops)) return;
+    const followed = this.#followedLiked();
+    if (this.#suggesting?.visit === visit || visit.has('suggested') || !Suggester.enough(this.looks, this.favourites.shops, followed)) return;
     this.#stopSuggesting();
     const mine = this.#suggesting = { visit, stop: new AbortController() }, { signal } = mine.stop;
-    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { signal });
+    const pick = () => this.#suggester.pick(this.looks, visit.pool(), this.favourites.shops, visit.seed, { signal, followed, epoch });
     try {
       this.canSuggest = await canSuggest((input, init) => fetch(input, init));
       if (!this.canSuggest || signal.aborted) return;
@@ -447,6 +835,7 @@ export class AppState {
     // Only what resuming needs: never a pairing secret.
     if (persist) localStorage.setItem(SESSION_KEY, JSON.stringify(cleanSession(saved)));
     this.#knowAccount(saved.userPubkey);
+    this.follows.start(saved.userPubkey);
   }
 
   /** Signed in with ordering off: the key only. The signer that gave it has already been let go. */
@@ -455,8 +844,9 @@ export class AppState {
     if (!isKey(pubkey)) return false;
     this.signer = null;
     this.userPubkey = pubkey;
-    try { localStorage.setItem(IDENTITY_KEY, pubkey); } catch { /* for this session only */ }
+    try { localStorage.setItem(IDENTITY_KEY, pubkey); this.#sessionOnly = false; } catch { this.#sessionOnly = true; /* for this session only */ }
     this.#knowAccount(pubkey);
+    this.follows.start(pubkey);
     return true;
   }
 
@@ -521,14 +911,19 @@ export class AppState {
   async signOut(): Promise<boolean> {
     const mine = this.#client;
     let forgot = true;
-    // Off the screen first, whatever storage does after.
-    const left = this.leave();
-    // Then what is kept. With ordering on, only the session this window signed in with: one that another
-    // window has just saved, before this one heard of it, stays.
+    // What is kept goes first: what was read for their follows is cleared after (see purgeFollowData), so
+    // the page going at any point in between never leaves them signed in. With ordering on, only the
+    // session this window signed in with: one that another window has just saved, before this one heard
+    // of it, stays.
     let saved: unknown = null;
     try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { /* unreadable: nobody's */ }
     try { if (!ORDERING || !isSavedSession(saved) || clientOf(saved) === mine) localStorage.removeItem(SESSION_KEY); } catch { forgot = false; }
     try { localStorage.removeItem(IDENTITY_KEY); } catch { forgot = false; }
+    // Whether their follows are used goes with them (a remembered "off" stays, for whoever signs in next).
+    step(() => localStorage.removeItem(FOLLOWS_ON));
+    // Then off the screen (and, if their follows were used, the page reloads, saying so).
+    let left: Promise<void> = Promise.resolve();
+    this.#reloadingTo({ signedOut: forgot }, () => { left = this.leave(); });
     await left;
     return forgot;
   }
@@ -538,9 +933,12 @@ export class AppState {
     this.signer = null;
     this.userPubkey = '';
     this.#client = '';
+    this.#sessionOnly = false;
     this.#session++;
     this.orders?.forget();
     this.account = null;
+    // Whom they follow goes with them, from this TV's storage too.
+    this.follows.forget();
     this.setMode('dry-run');
     // What is on screen, or typed in at checkout, was theirs.
     this.toasts = [];

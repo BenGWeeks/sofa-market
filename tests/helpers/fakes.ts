@@ -32,7 +32,7 @@ export function fakeQuery(events: NostrEvent[], log: Filter[] = []): Query {
       && Object.entries(f).filter(([k]) => k.startsWith('#')).every(([k, want]) => e.tags.some((t) => t[0] === k[1] && (want as string[]).includes(t[1]!))))
       .sort((a, b) => b.created_at - a.created_at).slice(0, f.limit);
     for (const e of found) options?.onEvent?.(e);
-    options?.onDone?.(found, [], true);
+    options?.onDone?.(found, [], true, true);
     return found;
   };
 }

@@ -188,6 +188,58 @@ describe('putting it together', () => {
     expect(await new Suggester(async () => new Response('', { status: 500 })).forget()).toBe(false);
   });
 
+  it('a forget owed is sent, and must work, before anything else is sent; every request says its follows epoch', async () => {
+    let owed: number | null = 7, up = false;
+    const sent: { url: string; epoch: string | undefined }[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      sent.push({ url, epoch: (init?.headers as Record<string, string>)['X-Sofa-Market-Epoch'] });
+      if (url.endsWith('/forget')) return new Response('{"ok":true}', { status: up ? 200 : 503 });
+      return server()(url, init);
+    });
+    const s = new Suggester(fetch, { owed: () => owed, paid: (e) => { if (owed !== null && owed <= e) owed = null; }, epoch: () => 9 });
+    expect(await s.pick(looks(), pool, [], 'a', { now: NOW })).toEqual([]);
+    expect(sent).toEqual([{ url: '/api/vectors/forget', epoch: '7' }]);
+    expect(owed).toBe(7);
+    up = true;
+    expect((await s.pick(looks(), pool, [], 'a', { now: NOW })).length).toBeGreaterThan(0);
+    expect(sent.slice(1, 3)).toEqual([{ url: '/api/vectors/forget', epoch: '7' }, { url: '/api/vectors', epoch: '9' }]);
+    expect(sent.filter((x) => x.url.endsWith('/forget'))).toHaveLength(2);
+    expect(owed).toBeNull();
+    // Sent so it goes even if the page reloads straight after; and a plain forget says the epoch now.
+    expect(fetch.mock.calls.find(([u]) => u.endsWith('/forget'))![1]).toMatchObject({ keepalive: true });
+    await s.forget();
+    expect(sent.at(-1)).toEqual({ url: '/api/vectors/forget', epoch: '9' });
+  });
+
+  it('a run that began before a sign-out elsewhere is refused from then on: nothing it learnt is kept', async () => {
+    // A server as scripts/serve.mjs is: a batch under an epoch older than the last forget's is refused (409).
+    let epoch = 1, forgotAt = 0, release = () => {};
+    const kept = new Set<string>();
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const at = Number((init?.headers as Record<string, string>)['X-Sofa-Market-Epoch']);
+      if (url.endsWith('/forget')) { forgotAt = Math.max(forgotAt, at); kept.clear(); return new Response('{"ok":true}'); }
+      if (at < forgotAt) return new Response('{"ok":false}', { status: 409 });
+      const answer = await server()(url, init);
+      for (const i of (JSON.parse(String(init!.body)) as { items: { id: string }[] }).items) kept.add(i.id);
+      // B's first answer is held.
+      if (fetch.mock.calls.length === 1) await new Promise<void>((done) => { release = done; });
+      return answer;
+    });
+    const b = new Suggester(fetch, { owed: () => null, paid: () => {}, epoch: () => epoch });
+    const run = b.pick(looks(), pool, [], 'a', { now: NOW });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    // A signs out: the epoch moves on, and the server forgets (B hasn't heard yet).
+    epoch = 2;
+    await fetch('/api/vectors/forget', { headers: { 'X-Sofa-Market-Epoch': '2' } });
+    expect(kept.size).toBe(0);
+    release();
+    expect(await run).toEqual([]);
+    const batches = fetch.mock.calls.filter(([u]) => u === '/api/vectors');
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.map(([, i]) => (i?.headers as Record<string, string>)['X-Sofa-Market-Epoch'])).toEqual(batches.map(() => '1'));
+    expect(kept.size).toBe(0);
+  });
+
   it('gives nothing when off, short of signs, or when the server fails', async () => {
     const off = looks(); off.set(false, NOW);
     const fetch = server(), s = new Suggester(fetch);

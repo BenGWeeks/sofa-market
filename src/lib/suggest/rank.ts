@@ -6,7 +6,7 @@ import { chance } from '../market/rows';
 
 export type Vector = ArrayLike<number>;
 /** Something they showed interest in. `weight`: how much. */
-export interface Signal { address: string; title: string; shop: string; kind: string; weight: number; at: number; vector: Vector; /** A saved shop, not one listing. */ saved?: boolean }
+export interface Signal { address: string; title: string; shop: string; kind: string; weight: number; at: number; vector: Vector; /** A shop, not one listing: saved, or (`follow`) followed on Nostr. */ saved?: boolean; follow?: boolean }
 /** `wild`: the sort of thing to show someone who didn't ask for it. */
 export interface Candidate { address: string; title: string; shop: string; kind: string; vector: Vector; wild?: boolean }
 export interface Suggested { address: string; because: string; wildcard: boolean; like: number }
@@ -89,5 +89,5 @@ export function suggest(signals: readonly Signal[], candidates: readonly Candida
     out.splice(Math.min(spot, out.length - 1), 0, out.pop()!);
     spot += 5;
   }
-  return out.map((x) => ({ address: x.c.address, wildcard: x.wildcard, like: x.like, because: x.wildcard ? 'Something different' : x.why.saved ? `Because you saved ${x.why.title}` : `Because you looked at “${x.why.title}”` }));
+  return out.map((x) => ({ address: x.c.address, wildcard: x.wildcard, like: x.like, because: x.wildcard ? 'Something different' : x.why.saved ? (x.why.follow ? `Because you follow ${x.why.title}` : `Because you saved ${x.why.title}`) : `Because you looked at “${x.why.title}”` }));
 }

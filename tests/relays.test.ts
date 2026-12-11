@@ -96,7 +96,7 @@ describe('reading from several relays', () => {
   it('finishes, with nothing, when there are no relays to ask', async () => {
     const onDone = vi.fn();
     expect(await run({}, { first: () => false, onDone })).toEqual({ ids: [], took: 0 });
-    expect(onDone).toHaveBeenCalledWith([], [], true);
+    expect(onDone).toHaveBeenCalledWith([], [], true, true);
   });
 
   it('general relays having nothing proves nothing while the marketplaces’ own are down', async () => {

@@ -23,8 +23,11 @@ export interface QueryOptions {
   first?: (found: NostrEvent[]) => boolean;
   /** The relays that matter most for this question: these get longer (KEY_WAIT_MS) to answer. */
   key?: string[];
-  /** Called once, when reading has really ended: everything found, and which key relays hadn't finished. */
-  onDone?: (all: NostrEvent[], missing: string[], complete: boolean) => void;
+  /**
+   * Called once, when reading has really ended: everything found, and which key relays hadn't finished.
+   * `everyone`: every relay asked sent all it had (none left behind, down, or cut off).
+   */
+  onDone?: (all: NostrEvent[], missing: string[], complete: boolean, everyone?: boolean) => void;
   /**
    * For strangers' content (reviews, comments): every event a relay sends counts, rejected ones
    * too. A relay that sends more than `perRelay` is cut off (only that relay); once `total` have
@@ -64,16 +67,27 @@ export const MAX_EVENT_TAGS = 5000;
 export const MAX_PER_RELAY = 1000;
 export const MAX_TOTAL_CHARS = 24 * 1024 * 1024;
 
+/**
+ * A contact list (kind 3) has a line for everyone followed, so one of a few thousand is well over the
+ * limit above. Only a question about contact lists can be answered with one (the relay library drops
+ * events that don't match the question before anything else), and only the signed-in account's own is
+ * asked for, once in a while; it is cut to the newest 2,000 after reading.
+ */
+export const MAX_LIST_CHARS = 2 * 1024 * 1024;
+export const MAX_LIST_TAGS = 20_000;
+const CONTACTS = 3;
+
 /** Roughly how big an event is, giving up once it is too big. Infinity = don't even look at it. */
-export function sizeOf(ev: Pick<NostrEvent, 'content' | 'tags'>): number {
-  if (typeof ev.content !== 'string' || !Array.isArray(ev.tags) || ev.tags.length > MAX_EVENT_TAGS) return Infinity;
+export function sizeOf(ev: Pick<NostrEvent, 'content' | 'tags'> & { kind?: number }): number {
+  const list = ev.kind === CONTACTS, chars = list ? MAX_LIST_CHARS : MAX_EVENT_CHARS;
+  if (typeof ev.content !== 'string' || !Array.isArray(ev.tags) || ev.tags.length > (list ? MAX_LIST_TAGS : MAX_EVENT_TAGS)) return Infinity;
   let n = ev.content.length;
   for (const tag of ev.tags) {
     if (!Array.isArray(tag)) return Infinity;
     for (const v of tag) n += typeof v === 'string' ? v.length + 1 : 1;
-    if (n > MAX_EVENT_CHARS) return Infinity;
+    if (n > chars) return Infinity;
   }
-  return n > MAX_EVENT_CHARS ? Infinity : n;
+  return n > chars ? Infinity : n;
 }
 
 /**
@@ -91,7 +105,7 @@ export function tidy(filter: Filter): Filter {
 export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitMs = MAX_WAIT_MS, onEvent, enough, first, patient = false, key = [], onDone, budget } = {}) =>
   new Promise((resolve, reject) => {
     // No relay to ask: with a budget (strangers' content) that is not a whole answer either.
-    if (!relays.length) { onDone?.([], [], !budget); resolve([]); return; }
+    if (!relays.length) { onDone?.([], [], !budget, !budget); resolve([]); return; }
     const filter = tidy(asked);
     const found = new Map<string, NostrEvent>();
     const subs = new Set<{ close(): void }>();
@@ -112,7 +126,7 @@ export const makeQuery = (connect: Connect): Query => (relays, asked, { maxWaitM
       for (const s of subs) s.close();
       // Nothing found proves nothing if most relays, or all the ones that matter, never answered.
       if (!found.size && (answered * 2 < relays.length || (keys && missing.size === keys))) reject(new RelaysDownError());
-      else { onDone?.([...found.values()], [...missing], !cut && answered > 0); resolve([...found.values()]); }
+      else { onDone?.([...found.values()], [...missing], !cut && answered > 0, !cut && answered === relays.length); resolve([...found.values()]); }
     };
     const limit = setTimeout(finish, maxWaitMs);
 

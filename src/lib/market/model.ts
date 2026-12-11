@@ -12,6 +12,8 @@
 export const KIND = {
   PROFILE: 0,
   NOTE: 1,
+  /** A contact list (NIP-02): who the signed-in account follows. Only ever read. */
+  CONTACTS: 3,
   DELETION: 5,
   DM_CHAT: 14,
   ORDER: 16,

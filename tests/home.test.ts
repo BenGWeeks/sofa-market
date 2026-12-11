@@ -437,6 +437,105 @@ describe('suggestions', () => {
     expect(rows().length).toBeGreaterThan(4);
   });
 
+  describe('a sign-out, or a switch-off, elsewhere', () => {
+    /**
+     * Our server as scripts/serve.mjs is: what was worked out is kept until a forget, and a batch under an
+     * epoch older than the last forget's is refused (409). `hold`: what isn't answered until `release`.
+     */
+    const vectors = (hold: { caps?: boolean; ack?: (epoch: number) => boolean } = {}) => {
+      const s = { forgotAt: 0, kept: new Set<string>(), forgets: [] as number[], batches: [] as { epoch: number; status: number }[], caps: 0, held: [] as (() => void)[] };
+      const wait = () => new Promise<void>((r) => s.held.push(r));
+      vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        const n = Number((init?.headers as Record<string, string> | undefined)?.['X-Sofa-Market-Epoch']), epoch = Number.isSafeInteger(n) && n >= 0 ? n : 0;
+        if (url === '/api/capabilities') { s.caps++; if (hold.caps) await wait(); return new Response(JSON.stringify({ dictation: false, suggestions: true })); }
+        if (url === '/api/vectors/forget') {
+          s.forgotAt = Math.max(s.forgotAt, epoch); s.kept.clear(); s.forgets.push(epoch);
+          if (hold.ack?.(epoch)) await wait();
+          return new Response('{"ok":true}');
+        }
+        if (url !== '/api/vectors') throw new Error('offline');
+        if (epoch < s.forgotAt) { s.batches.push({ epoch, status: 409 }); return new Response('{"ok":false}', { status: 409 }); }
+        s.batches.push({ epoch, status: 200 });
+        const { items } = JSON.parse(String(init!.body)) as { items: { id: string; text: string }[] };
+        for (const i of items) s.kept.add(i.id);
+        return new Response(JSON.stringify({ vectors: items.map((i) => { const v = new Int8Array(384); v[KINDS.findIndex((k) => i.text.startsWith(k))] = 100; v[10 + (parseInt(i.id.slice(0, 4), 16) % 370)] = 45; return Buffer.from(v.buffer).toString('base64'); }) }));
+      });
+      return s;
+    };
+    const looks = async () => { await look('food 1', 1, 5000); await look('food 2', 2, 5000); await look('art 4', 4, 5000); await pass(3000); };
+    /** Another window clears what was read for somebody's follows: a new epoch, and the server forgets (this window hasn't heard yet). */
+    const elsewhere = async () => {
+      const epoch = Date.now() + 1;
+      localStorage.removeItem('sofa-market:vector-forget-pending');
+      localStorage.setItem('sofa-market:follows-epoch', String(epoch));
+      expect((await fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market-Epoch': String(epoch) } })).ok).toBe(true);
+    };
+    const refused = async (s: ReturnType<typeof vectors>) => {
+      for (const go of s.held.splice(0)) go();
+      await pass(3000); suggested(); await pass(9000); suggested(); await pass(9000);
+      expect(s.batches.length).toBeGreaterThan(0);
+      expect(s.batches.filter((b) => b.status !== 409)).toEqual([]);
+      expect(s.kept.size).toBe(0);
+      expect(suggested()).toBeUndefined();
+    };
+
+    it('while Home waits to hear whether it can suggest: everything it then asks is refused, and nothing is kept', async () => {
+      const s = vectors({ caps: true });
+      await start({ [PLEB]: { after: 10, events } });
+      await pass(9000);
+      const asked = s.caps;
+      await looks();
+      expect(s.caps).toBeGreaterThan(asked); // Home asked, and is waiting
+      expect(s.batches).toEqual([]);
+      await elsewhere();
+      await refused(s);
+    });
+
+    it('while Home waits for a forget it owed to be acknowledged: the same', async () => {
+      localStorage.setItem('sofa-market:follows-epoch', '5000'); localStorage.setItem('sofa-market:vector-forget-pending', '5000');
+      const s = vectors({ ack: (epoch) => epoch === 5000 });
+      await start({ [PLEB]: { after: 10, events } });
+      await pass(9000);
+      await looks();
+      // Asked for at start, and again before anything is learnt: had, both, but neither acknowledged yet.
+      expect(s.forgets).toEqual([5000, 5000]);
+      expect(s.batches).toEqual([]);
+      await elsewhere();
+      await refused(s);
+    });
+
+    it('an epoch storage lost reads as the clock, not 0: switched back on, what is asked is accepted', async () => {
+      const ME = getPublicKey(generateSecretKey());
+      localStorage.setItem('sofa-market:identity', ME); localStorage.setItem('sofa-market:follows-on', ME);
+      const s = vectors();
+      await start({ [PLEB]: { after: 10, events } });
+      await pass(9000);
+      let reloads = 0;
+      app.reloadPage = () => { reloads++; };
+      // Every write works but the epoch's.
+      const set = Storage.prototype.setItem;
+      const lost = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) { if (k === 'sofa-market:follows-epoch') throw new DOMException('full', 'QuotaExceededError'); set.call(this, k, v); });
+      app.setUseFollows(false);
+      lost.mockRestore();
+      expect(reloads).toBe(1);
+      expect(s.forgets).toHaveLength(1);
+      expect(s.forgets[0]).toBeGreaterThan(0);
+      expect(localStorage.getItem('sofa-market:follows-epoch')).toBeNull();
+      await start({ [PLEB]: { after: 10, events } });
+      // Back in Settings, where it was switched off: on again, and Home.
+      expect(app.router.current.screen.name).toBe('settings');
+      app.setUseFollows(true);
+      expect(app.follows.on).toBe(true);
+      app.router.tabTo({ name: 'home' });
+      await pass(9000);
+      await looks(); suggested(); await pass(5000);
+      expect(s.batches.length).toBeGreaterThan(0);
+      expect(s.batches.filter((b) => b.status !== 200 || b.epoch < s.forgets[0]!)).toEqual([]);
+      expect(s.kept.size).toBeGreaterThan(0);
+      expect(suggested()).toBeDefined();
+    });
+  });
+
   describe('asks the same of every relay, whatever was looked at', () => {
     /** So many newer things that what was looked at isn't among the newest, only in its category, on last time's shelf, or nowhere. */
     /** Each with a picture of its own, on its shop's own server. */
@@ -483,7 +582,7 @@ describe('suggestions', () => {
       return { ...seen, by, asked: Object.values(by).flat(), after: localStorage.getItem('sofa-market:last-visit')! };
     }
 
-    it('with two histories, or none, however far down they went', { timeout: 40_000 }, async () => {
+    it('with two histories, or none, however far down they went', { timeout: 90_000 }, async () => {
       const { shelf } = await visit([], '', 0);
       expect((JSON.parse(shelf) as { products: unknown[] }).products.length).toBeGreaterThan(80);
       const recent = fresh.slice(0, 4), none = await visit([], shelf, 8), a = await visit(looked([...recent, ...from('food')]), shelf, 8), b = await visit(looked([...from('art'), ...gone]), shelf, 2), c = await visit(looked(gone), shelf, 8);

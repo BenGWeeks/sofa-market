@@ -11,7 +11,8 @@
  *   POST /api/dictate        asks Sofa to listen; answers with the words
  *
  * And it compares listings for "Suggested for you", on this computer only (./vectors.mjs):
- *   POST /api/vectors        {items: [{id, text}]} -> {ok, vectors: [base64]}
+ *   POST /api/vectors        {items: [{id, text}]} -> {ok, vectors: [base64]}; refused (409) if its
+ *                            X-Sofa-Market-Epoch is older than the one the last forget came with
  *
  *   node scripts/serve.mjs [--port 8742] [--dir dist] [--allow-ordering-build]
  *
@@ -152,6 +153,13 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
   };
   let listening = false, waiting = 0;
+  /**
+   * The page's follows epoch (X-Sofa-Market-Epoch, a number that only grows) as of the last forget. A
+   * question sent under an older one comes from a window that hasn't heard of a sign-out yet: what it
+   * asks may have been read for the shops somebody followed, so it isn't worked out, or kept.
+   */
+  let forgotAt = 0;
+  const epochOf = (req) => { const n = Number(req.headers['x-sofa-market-epoch']); return Number.isSafeInteger(n) && n >= 0 ? n : 0; };
 
   async function api(req, res, pathname) {
     const acts = ['/api/dictate', '/api/vectors', '/api/vectors/forget'].includes(pathname);
@@ -162,7 +170,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
     if (no) return json(res, 403, { ok: false, error: 'invalid', message: no });
     if (pathname === '/api/vectors') return compare(req, res);
     req.resume(); // a body, if any, is thrown away: nothing from the page reaches Sofa
-    if (pathname === '/api/vectors/forget') return vectors.forget().then(() => json(res, 200, { ok: true }));
+    if (pathname === '/api/vectors/forget') { forgotAt = Math.max(forgotAt, epochOf(req)); return vectors.forget().then(() => json(res, 200, { ok: true })); }
     if (!acts) return json(res, 200, { dictation: await dictationAvailable(socketPath), suggestions: await vectors.available() });
 
     if (listening) return json(res, 409, { ok: false, error: 'busy', message: 'Already listening' });
@@ -179,6 +187,7 @@ export function createMarketServer({ root, port, socketPath = controlSocketPath(
 
   async function compare(req, res) {
     const body = await read(req), items = body === null ? null : readItems(body);
+    if (items && epochOf(req) < forgotAt) return json(res, 409, { ok: false, error: 'forgotten', message: 'Asked before the last forget' });
     if (!items) { res.setHeader('Connection', 'close'); return json(res, 400, { ok: false, error: 'invalid', message: 'Not a list of texts' }); }
     if (waiting >= MAX_WAITING) return json(res, 409, { ok: false, error: 'busy', message: 'Already working' });
     waiting++;

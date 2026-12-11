@@ -58,6 +58,8 @@
     });
   }
 
+  const follows = $derived((app.followTick, { on: app.follows.on, count: app.follows.shops.length }));
+
   function toggleFiat() {
     app.fiat = app.fiat ? '' : app.config.fiatCurrency || 'GBP';
   }
@@ -77,6 +79,9 @@
     {#if app.userPubkey}
       <p>Signed in as {accountName(app.userPubkey, app.account)} through your phone’s signer. Your key never leaves your phone.</p>
       <div class="row"><button class="btn" data-focusable data-key="settings-account" onclick={() => app.router.push({ name: 'account' })}>Your account</button></div>
+      <p>Shops you follow on Nostr can come first in Shops, get a row on Home and help suggestions. <span class="muted">Reading who you follow sends your public key to the relays, then asks them about those shops. Nothing is published, and signing out forgets it.</span></p>
+      {#if follows.on && follows.count}<p class="small muted">{follows.count} shop{follows.count === 1 ? '' : 's'} you follow sell{follows.count === 1 ? 's' : ''} here.</p>{/if}
+      <div class="row"><button class="btn" data-focusable data-key="use-follows" aria-pressed={follows.on} onclick={() => app.setUseFollows(!app.follows.on)}>Use who I follow on Nostr: {follows.on ? 'on' : 'off'}</button></div>
     {:else}
       <p class="muted">Browsing works without signing in. {ORDERING ? 'To order or share, sign in' : 'Sign in'} with a remote signer on your phone (for example Amber). Private keys (nsec) are never accepted.</p>
       <div class="row"><button class="btn primary" data-focusable data-key="settings-sign-in" onclick={() => app.router.openDialog({ kind: 'pair' })}>Sign in with your phone</button></div>

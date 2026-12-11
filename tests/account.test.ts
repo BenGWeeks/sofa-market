@@ -109,6 +109,7 @@ describe('the menu’s account item and the Account page', () => {
     document.body.innerHTML = '<div id="app"></div>';
     const { flushSync, mount, unmount } = await import('svelte');
     ({ app } = await import('../src/lib/app.svelte'));
+    app.reloadPage = () => {}; // jsdom can't reload
     const { default: App } = await import('../src/App.svelte');
     app.start();
     const running = mount(App, { target: document.getElementById('app')! });
@@ -453,7 +454,7 @@ describe('the menu’s account item and the Account page', () => {
     vi.restoreAllMocks();
     // Every relay silent: nobody answered, which is asked about again next session, not now.
     asked = [];
-    await start(new Proxy({}, { get: () => ({ events: [], after: (f: Filter) => { if (f.authors?.includes(ME)) { asked.push(f); return 'silent'; } return 10; } }) }) as Record<string, FakeRelay>);
+    await start(new Proxy({}, { get: () => ({ events: [], after: (f: Filter) => { if (f.authors?.includes(ME)) { if (f.kinds?.includes(0)) asked.push(f); return 'silent'; } return 10; } }) }) as Record<string, FakeRelay>);
     app.adoptIdentity(ME); await pass(8000);
     const once = asked.length;
     expect(once).toBeGreaterThan(0);
@@ -466,7 +467,7 @@ describe('the menu’s account item and the Account page', () => {
     const events = [profile({ name: 'me' }), ...others.map((k, i) => signed(k, 0, [], JSON.stringify({ name: `other ${i}` }), 1_765_000_000))];
     localStorage.setItem('sofa-market:accounts', JSON.stringify({ [ME]: { name: 'me', at: 1_765_000_000, seen: 1 } }));
     let down = true;
-    const r: FakeRelay = { events, after: ((f: Filter) => { if (f.authors?.includes(ME)) asked.push(f); return down ? 'silent' : 10; }) as never };
+    const r: FakeRelay = { events, after: ((f: Filter) => { if (f.authors?.includes(ME) && f.kinds?.includes(0)) asked.push(f); return down ? 'silent' : 10; }) as never };
     await start(new Proxy({}, { get: () => r }) as Record<string, FakeRelay>);
     app.adoptIdentity(ME); await pass(8000);
     const once = asked.length;

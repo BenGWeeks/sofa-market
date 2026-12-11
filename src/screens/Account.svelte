@@ -16,7 +16,7 @@
     body: 'This TV forgets your phone’s signer. You can sign in again with your phone at any time.',
     onConfirm: async () => {
       const forgot = await app.signOut();
-      app.toast(forgot ? 'Signed out' : 'Signed out here, but the TV couldn’t forget the saved login: it may sign you back in after a restart.', forgot ? 'info' : 'error');
+      app.signedOutToast(forgot);
       app.router.tabTo({ name: 'home' });
     },
   });
