@@ -213,9 +213,6 @@ describe('what can’t happen behind the viewer’s back', () => {
     flag.on = false; u.store.clear();
     u.later(REFRESH_MS); await u.f.refresh(true);
     expect(u.store.kept()).toBeNull();
-    u.f.sync();
-    expect(u.f.on).toBe(false);
-    expect(u.f.shops).toEqual([]);
   });
 
   it('a seller found only because one of its listings was opened is shown, but not asked about for Home', async () => {

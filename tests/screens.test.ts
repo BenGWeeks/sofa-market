@@ -36,6 +36,7 @@ async function start(screen: Screen, prepare: () => void = () => {}) {
   document.body.innerHTML = '<div id="app"></div>';
   const { flushSync, mount, unmount } = await import('svelte');
   ({ app } = await import('../src/lib/app.svelte'));
+  app.reloadPage = () => {}; // jsdom can't reload
   const { default: App } = await import('../src/App.svelte');
   app.start();
   signIn(phone);

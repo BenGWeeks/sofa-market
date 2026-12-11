@@ -100,10 +100,11 @@ export const localFollowStore = (key = 'sofa-market:follows'): FollowStore => ({
 });
 
 /** "Use who I follow on Nostr": on unless it was switched off. */
-export interface SwitchStore { load(): boolean; save(on: boolean): void }
+/** `save`: false if storage refused it. */
+export interface SwitchStore { load(): boolean; save(on: boolean): boolean | void }
 export const localFollowSwitch = (key = 'sofa-market:use-follows'): SwitchStore => ({
   load: () => { try { return localStorage.getItem(key) !== 'off'; } catch { return true; } },
-  save: (on) => { try { if (on) localStorage.removeItem(key); else localStorage.setItem(key, 'off'); } catch { /* for this session only */ } },
+  save: (on) => { try { if (on) localStorage.removeItem(key); else localStorage.setItem(key, 'off'); return true; } catch { return false; /* for this session only */ } },
 });
 
 export interface FollowDeps {
@@ -211,17 +212,16 @@ export class Follows {
   /** Signed out: the list is forgotten, here and in storage. */
   forget(): void { this.#owner = ''; this.#triedAt = -Infinity; this.#clear(true); this.#d.claim?.(''); }
 
-  /** The setting changed in another window: follow it here too. */
-  sync(): void { const on = this.#d.setting.load(); if (on !== this.#on) this.setOn(on, false); }
-
   /** The setting. Off forgets the list too; on reads it now. */
-  setOn(on: boolean, save = true): void {
+  setOn(on: boolean): void {
     if (on === this.#on) return;
     this.#on = on;
-    if (save) this.#d.setting.save(on);
+    const saved = this.#d.setting.save(on) !== false;
     this.#triedAt = -Infinity;
     this.#clear(!on);
     this.#d.claim?.(on ? this.#owner : '');
+    // Storage full: "off" is written again once what was kept for the list has gone, so it holds after a restart.
+    if (!on && !saved) this.#d.setting.save(false);
     if (on && this.#owner) void this.refresh(true);
   }
 

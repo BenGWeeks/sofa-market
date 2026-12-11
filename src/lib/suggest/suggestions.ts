@@ -45,32 +45,36 @@ const bytes = (b64: unknown): Int8Array | null => {
 export class Suggester {
   #known = new Bounded<string, Int8Array>(1500);
   /**
-   * `owed`: a forget asked for that may not have reached the server (the page was reloaded at once, or
-   * it was down). It is sent, and must work, before anything more is sent to be worked out.
+   * `epoch`: the follows epoch now, sent with every question, so the server can refuse one asked before
+   * its last forget (from a window that hasn't heard of a sign-out yet). `owed`: the epoch of a forget
+   * that may not have reached the server (the page reloaded at once, or it was down): it is sent, and
+   * must work, before anything more is sent to be worked out; `paid` is told the epoch of each that works.
    */
-  constructor(private readonly fetch: Fetch, private readonly owed?: { pending(): boolean; paid(): void }) {}
+  constructor(private readonly fetch: Fetch, private readonly debt?: { owed(): number | null; paid(epoch: number): void; epoch(): number }) {}
 
   #era = 0;
   /** Forget all that was worked out, here and on the server's disk. False if the server couldn't. */
-  async forget(): Promise<boolean> {
+  async forget(epoch = this.debt?.epoch() ?? 0): Promise<boolean> {
     this.#era++;
     this.#known = new Bounded(1500);
     try {
       // keepalive: it goes even if the page is reloaded straight after (as it is after a sign-out).
-      const ok = (await this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1' }, cache: 'no-store', referrerPolicy: 'same-origin', keepalive: true })).ok;
-      if (ok) this.owed?.paid();
+      const ok = (await this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'X-Sofa-Market-Epoch': String(epoch) }, cache: 'no-store', referrerPolicy: 'same-origin', keepalive: true })).ok;
+      if (ok) this.debt?.paid(epoch);
       return ok;
     } catch { return false; }
   }
 
   /** Fills in what isn't known yet, a few at a time. Throws if the server can't, or once nobody wants it. */
   async #learn(items: readonly { id: string; text: string }[], signal?: AbortSignal): Promise<void> {
-    if (this.owed?.pending() && !(await this.forget())) throw new Error('forget owed');
+    const owed = this.debt?.owed() ?? null;
+    if (owed !== null && !(await this.forget(owed))) throw new Error('forget owed');
     const era = this.#era, ask = [...new Map(items.filter((i) => i.text && !this.#known.get(i.id)).map((i) => [i.id, i])).values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (let i = 0; i < ask.length; i += BATCH) {
       signal?.throwIfAborted();
       const some = ask.slice(i, i + BATCH);
-      const r = await this.fetch('/api/vectors', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'Content-Type': 'application/json' }, cache: 'no-store', referrerPolicy: 'same-origin', ...(signal ? { signal } : {}), body: JSON.stringify({ items: some.map(({ id, text }) => ({ id, text })) }) });
+      // The epoch as it is now, as this is sent: one that has moved on since it began is refused.
+      const r = await this.fetch('/api/vectors', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'X-Sofa-Market-Epoch': String(this.debt?.epoch() ?? 0), 'Content-Type': 'application/json' }, cache: 'no-store', referrerPolicy: 'same-origin', ...(signal ? { signal } : {}), body: JSON.stringify({ items: some.map(({ id, text }) => ({ id, text })) }) });
       const vectors = r.ok ? ((await r.json()) as { vectors?: unknown }).vectors : null;
       if (!Array.isArray(vectors) || vectors.length !== some.length) throw new Error('no vectors');
       if (era !== this.#era) throw new Error('forgotten');

@@ -188,25 +188,27 @@ describe('putting it together', () => {
     expect(await new Suggester(async () => new Response('', { status: 500 })).forget()).toBe(false);
   });
 
-  it('a forget that may not have reached the server is sent, and must work, before anything else is sent to it', async () => {
-    let owed = true, up = false;
-    const urls: string[] = [];
+  it('a forget owed is sent, and must work, before anything else is sent; every request says its follows epoch', async () => {
+    let owed: number | null = 7, up = false;
+    const sent: { url: string; epoch: string | undefined }[] = [];
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      urls.push(url);
+      sent.push({ url, epoch: (init?.headers as Record<string, string>)['X-Sofa-Market-Epoch'] });
       if (url.endsWith('/forget')) return new Response('{"ok":true}', { status: up ? 200 : 503 });
       return server()(url, init);
     });
-    const s = new Suggester(fetch, { pending: () => owed, paid: () => { owed = false; } });
+    const s = new Suggester(fetch, { owed: () => owed, paid: (e) => { if (owed !== null && owed <= e) owed = null; }, epoch: () => 9 });
     expect(await s.pick(looks(), pool, [], 'a', { now: NOW })).toEqual([]);
-    expect(urls).toEqual(['/api/vectors/forget']);
-    expect(owed).toBe(true);
+    expect(sent).toEqual([{ url: '/api/vectors/forget', epoch: '7' }]);
+    expect(owed).toBe(7);
     up = true;
     expect((await s.pick(looks(), pool, [], 'a', { now: NOW })).length).toBeGreaterThan(0);
-    expect(urls.slice(1, 3)).toEqual(['/api/vectors/forget', '/api/vectors']);
-    expect(urls.filter((u) => u.endsWith('/forget'))).toHaveLength(2);
-    expect(owed).toBe(false);
-    // Sent so it goes even if the page reloads straight after.
+    expect(sent.slice(1, 3)).toEqual([{ url: '/api/vectors/forget', epoch: '7' }, { url: '/api/vectors', epoch: '9' }]);
+    expect(sent.filter((x) => x.url.endsWith('/forget'))).toHaveLength(2);
+    expect(owed).toBeNull();
+    // Sent so it goes even if the page reloads straight after; and a plain forget says the epoch now.
     expect(fetch.mock.calls.find(([u]) => u.endsWith('/forget'))![1]).toMatchObject({ keepalive: true });
+    await s.forget();
+    expect(sent.at(-1)).toEqual({ url: '/api/vectors/forget', epoch: '9' });
   });
 
   it('gives nothing when off, short of signs, or when the server fails', async () => {

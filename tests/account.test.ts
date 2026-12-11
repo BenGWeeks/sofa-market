@@ -109,6 +109,7 @@ describe('the menu’s account item and the Account page', () => {
     document.body.innerHTML = '<div id="app"></div>';
     const { flushSync, mount, unmount } = await import('svelte');
     ({ app } = await import('../src/lib/app.svelte'));
+    app.reloadPage = () => {}; // jsdom can't reload
     const { default: App } = await import('../src/App.svelte');
     app.start();
     const running = mount(App, { target: document.getElementById('app')! });

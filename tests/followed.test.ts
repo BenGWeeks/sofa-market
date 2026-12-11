@@ -50,6 +50,8 @@ async function start(relays: Record<string, FakeRelay>, at = '/') {
   stop = () => { void unmount(running); for (const [type, listener] of added) window.removeEventListener(type, listener); };
   (flush = () => flushSync())();
 }
+/** What is kept, without the stamp saying whose it was. */
+const unstamped = (raw: string | null): object => { const v = JSON.parse(raw ?? '{}') as Record<string, unknown>; return ('~by' in v ? v['~data'] : v) as object; };
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
 /** The app asked to reload (once or more): it starts again, from what this TV's storage says. */
 const reloaded = async (relays: Record<string, FakeRelay>, at = '/') => { expect(reloads).toBeGreaterThan(0); reloads = 0; await start(relays, at); };
@@ -73,7 +75,7 @@ const shopsPage = () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'requestAnimationFrame', 'performance'] });
   vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
-  localStorage.clear(); asked = []; sent = []; reloads = 0;
+  localStorage.clear(); sessionStorage.clear(); asked = []; sent = []; reloads = 0;
   const send = FakeSocket.prototype.send;
   vi.spyOn(FakeSocket.prototype, 'send').mockImplementation(function (this: WebSocket, data) { sent.push(String(data)); return send.call(this, data); });
   Element.prototype.scrollTo ??= () => {};
@@ -514,7 +516,7 @@ describe('after the second review', () => {
     await start({ [PLEB]: relay([...relay().events, face(2), face(3), face(4)]) });
     await pass(9000);
     app.router.tabTo({ name: 'shops' }); await pass(9000);
-    const kept = () => Object.keys(JSON.parse(localStorage.getItem('sofa-market:shop-faces') ?? '{}') as object);
+    const kept = () => Object.keys(unstamped(localStorage.getItem('sofa-market:shop-faces')));
     expect(kept()).toEqual(expect.arrayContaining([pk(2), pk(3), pk(4)]));
     expect(await app.signOut()).toBe(true);
     // Every name and picture goes (any may have been read for the shops followed), and is looked up again as shops show.
@@ -587,7 +589,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
   const mine = (keys = [pk(6), pk(7)], at = NOW - 50) => signed(ME_SK, 3, keys.map((k) => ['p', k]), '', at);
   const oldAsks = () => asked.filter((f) => f.authors?.includes(pk(6)) || f['#d']?.some((d) => sixDs.includes(d)));
   const sixShown = () => rows().flatMap((r) => r.cards).some((t) => t.startsWith('Six'));
-  const faces = () => Object.keys(JSON.parse(localStorage.getItem('sofa-market:shop-faces') ?? '{}') as object);
+  const faces = () => Object.keys(unstamped(localStorage.getItem('sofa-market:shop-faces')));
   const face = (n: number) => signed(shops[n]!, 0, [], JSON.stringify({ name: `Shop number ${n}` }), NOW);
 
   const PURGED = ['sofa-market:last-visit', 'sofa-market:shop-faces', 'sofa-market:follows', 'sofa-market:follow-owner', 'sofa-market:purge-pending'];
@@ -626,9 +628,9 @@ describe('signing out clears what was read for the shops followed, then reloads,
       await leave();
       expect(reloads).toBe(1);
       expect(atReload).toEqual(clean);
-      expect(localStorage.getItem('sofa-market:follows-epoch')).not.toBeNull();
-      // The suggestions server was asked to forget (offline here): owed until it says it has.
-      expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('1');
+      expect(Number(localStorage.getItem('sofa-market:follows-epoch'))).toBeGreaterThan(0);
+      // The suggestions server was asked to forget (offline here): owed, for this epoch, until it says it has.
+      expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe(localStorage.getItem('sofa-market:follows-epoch'));
       reloads = 0;
       await nothingOfTheirs();
     });
@@ -647,31 +649,121 @@ describe('signing out clears what was read for the shops followed, then reloads,
     await nothingOfTheirs();
   });
 
-  /** What clearing does, in order: the page may go after any of them. */
-  const steps = [
-    () => localStorage.setItem('sofa-market:purge-pending', '1'),
-    () => localStorage.removeItem('sofa-market:last-visit'),
-    () => localStorage.removeItem('sofa-market:shop-faces'),
-    () => localStorage.removeItem('sofa-market:follows'),
-    () => localStorage.setItem('sofa-market:vector-forget-pending', '1'),
-    () => localStorage.setItem('sofa-market:follows-epoch', 'crashed'),
-    () => localStorage.removeItem('sofa-market:follow-owner'),
-  ];
-  for (const [how, left] of [['signed out', () => localStorage.removeItem('sofa-market:identity')], ['switched off', () => localStorage.setItem('sofa-market:use-follows', 'off')]] as const) {
-    it(`the page went at any step of clearing (${how}): the next start finishes it before anything is asked`, async () => {
+  /** Every state this TV's storage passes through while `act` runs (after each write to it). */
+  const states = async (act: () => unknown): Promise<Record<string, string>[]> => {
+    const shots: Record<string, string>[] = [], set = Storage.prototype.setItem, remove = Storage.prototype.removeItem;
+    const shot = (storage: Storage) => { if (storage === localStorage) shots.push({ ...localStorage } as Record<string, string>); };
+    const a = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) { set.call(this, k, v); shot(this); });
+    const b = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, k: string) { remove.call(this, k); shot(this); });
+    try { await act(); } finally { a.mockRestore(); b.mockRestore(); }
+    return shots;
+  };
+  for (const [how, act, gone] of [
+    ['signing out', () => app.signOut(), (s: Record<string, string>) => !('sofa-market:identity' in s)],
+    ['switching it off', () => app.setUseFollows(false), (s: Record<string, string>) => s['sofa-market:use-follows'] === 'off'],
+  ] as const) {
+    it(`the page went at any point while ${how}: never back where it was, and the next start finishes clearing`, async () => {
       await session();
-      const before = { ...localStorage } as Record<string, string>;
-      for (let done = 0; done <= steps.length; done++) {
+      const shots = await states(act);
+      expect(shots.length).toBeGreaterThan(5);
+      // Signed out (or switched off) before anything else is touched.
+      for (const shot of shots) if (!gone(shot)) expect(shot['sofa-market:last-visit'] && !shot['sofa-market:purge-pending']).toBeTruthy();
+      expect(gone(shots.at(-1)!)).toBe(true);
+      for (const shot of shots.filter(gone)) {
         localStorage.clear();
-        for (const [k, v] of Object.entries(before)) localStorage.setItem(k, v);
-        left();
-        steps.slice(0, done).forEach((step) => step());
+        for (const [k, v] of Object.entries(shot)) localStorage.setItem(k, v);
         await nothingOfTheirs();
+        if (how === 'signing out') expect(app.userPubkey).toBe(''); else expect(app.follows.on).toBe(false);
         expect(localStorage.getItem('sofa-market:follows')).toBeNull();
-        expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('1');
       }
     });
   }
+
+  it('switching off with this TV’s storage full holds after the reload', async () => {
+    await session();
+    const used = () => Object.entries({ ...localStorage } as Record<string, string>).reduce((n, [k, v]) => n + k.length + v.length, 0);
+    const full = used(), set = Storage.prototype.setItem;
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (this === localStorage && used() - (this.getItem(k)?.length ?? 0) + (this.getItem(k) === null ? k.length : 0) + v.length > full) throw new DOMException('full', 'QuotaExceededError');
+      set.call(this, k, v);
+    });
+    app.setUseFollows(false);
+    quota.mockRestore();
+    expect(localStorage.getItem('sofa-market:use-follows')).toBe('off');
+    await reloaded(relays());
+    await pass(12_000);
+    expect(app.follows.on).toBe(false);
+    expect(localStorage.getItem('sofa-market:follows')).toBeNull();
+    expect(sixShown()).toBe(false);
+  });
+
+  it('a shelf, or names, another window writes as it is being cleared are thrown away at the next start', async () => {
+    await session();
+    const shelf = localStorage.getItem('sofa-market:last-visit')!, names = localStorage.getItem('sofa-market:shop-faces')!;
+    // Kept stamped with whose they were, in the same write.
+    expect(JSON.parse(shelf)).toMatchObject({ '~by': ME });
+    expect(JSON.parse(names)).toMatchObject({ '~by': ME });
+    expect(await app.signOut()).toBe(true);
+    // The other window hadn't heard yet: its writes land after the clearing.
+    localStorage.setItem('sofa-market:last-visit', shelf); localStorage.setItem('sofa-market:shop-faces', names);
+    reloads = 0;
+    await nothingOfTheirs();
+  });
+
+  it('what is kept signed out isn’t stamped, and stays', async () => {
+    await start(relays());
+    await pass(60_000);
+    const shelf = localStorage.getItem('sofa-market:last-visit');
+    expect(shelf).not.toBeNull();
+    expect(shelf).not.toContain('~by');
+    await start(relays());
+    expect(localStorage.getItem('sofa-market:last-visit')).toBe(shelf);
+  });
+
+  it('a forget owed for one epoch isn’t paid by a forget for an older one', async () => {
+    const said: string[] = [];
+    let up = false;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith('/forget')) throw new Error('offline');
+      const epoch = (init?.headers as Record<string, string>)['X-Sofa-Market-Epoch']!;
+      said.push(epoch);
+      if (epoch === '50' && !up) throw new Error('down');
+      return new Response('{"ok":true}');
+    });
+    localStorage.setItem('sofa-market:follows-epoch', '40'); localStorage.setItem('sofa-market:vector-forget-pending', '50');
+    await start(relays());
+    await pass(1000);
+    expect(said).toEqual(['50']);
+    // "Clear viewing history" asks to forget too, for the epoch now (40): it works, but 50 is still owed.
+    await app.clearLooks();
+    expect(said).toEqual(['50', '40']);
+    expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('50');
+    up = true;
+    await pass(60_000);
+    expect(said).toEqual(['50', '40', '50']);
+    expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBeNull();
+  });
+
+  it('after the reload: “Signed out” is said; switched off in Settings, Settings shows again', async () => {
+    await session();
+    expect(await app.signOut()).toBe(true);
+    await reloaded(relays());
+    expect(app.toasts.map((t) => t.text)).toContain('Signed out');
+    await start(relays()); // once only
+    expect(app.toasts.map((t) => t.text)).not.toContain('Signed out');
+    await session();
+    app.router.tabTo({ name: 'settings' }); await pass(500);
+    click('use-follows');
+    await reloaded(relays());
+    expect(app.router.current.screen.name).toBe('settings');
+    // A sign-out that didn't need a reload (follows never used) leaves nothing for later.
+    localStorage.clear(); sessionStorage.clear(); reloads = 0;
+    localStorage.setItem('sofa-market:use-follows', 'off'); localStorage.setItem('sofa-market:identity', ME);
+    await start(relays());
+    expect(await app.signOut()).toBe(true);
+    expect(reloads).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
 
   it('a forget the suggestions server didn’t get is asked for again at the next start, until it works', async () => {
     let up = false;
@@ -686,7 +778,7 @@ describe('signing out clears what was read for the shops followed, then reloads,
     await reloaded(relays());
     await pass(1000);
     expect(forgets).toEqual(['down', 'down']);
-    expect(localStorage.getItem('sofa-market:vector-forget-pending')).toBe('1');
+    expect(localStorage.getItem('sofa-market:vector-forget-pending')).not.toBeNull();
     up = true;
     await pass(60_000);
     expect(forgets).toEqual(['down', 'down', 'ok']);

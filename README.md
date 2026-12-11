@@ -277,14 +277,26 @@ this TV's storage, whether or not the window you do it in ever read the list:
   you followed: they are looked up again as shops show (a saved shop keeps its own, with its heart, in
   `sofa-market:favourite-shops`);
 - what the suggestions server worked out from the listings: it is asked to forget all of it
-  (`/api/vectors/forget`, the same as "Clear viewing history" asks for). Until it says it has
-  (`sofa-market:vector-forget-pending`), it is asked again at every start, and every minute, and
-  nothing else is sent to it first.
+  (`/api/vectors/forget`, the same as "Clear viewing history" asks for). The follows epoch
+  (`sofa-market:follows-epoch`, a number that only grows) goes with that, and with every listing sent
+  to be worked out: the server refuses any sent under an epoch older than its last forget's, as from a
+  window that hasn't heard of the sign-out yet. Until the server says it has forgotten, for that epoch
+  or a later one, the forget is owed (`sofa-market:vector-forget-pending` holds the epoch): it is asked
+  again at every start, and every minute, and nothing else is sent to it first. A forget for an older
+  epoch never pays a newer one.
 
-Then the page reloads, in this window and every other open one (they hear of it through a change to
-`sofa-market:follows-epoch`, or to who is signed in, or to the setting): every listing, name and
-delivery option held in memory, every question still under way, and everything on screen goes with it.
-Your viewing history, saved shops, cart and orders are not touched.
+Signing out removes who is signed in first, and switching off writes "off" first (written again once
+the rest has gone, if the TV's storage was full), so the page going at any point never leaves you
+signed in, or switched on. Then the page reloads, in this window and every other open one (they hear of
+it through a change to `sofa-market:follows-epoch`, or to who is signed in, or to the setting): every
+listing, name and delivery option held in memory, every question still under way, and everything on
+screen goes with it. The page after says "Signed out", or, switched off in Settings, opens Settings
+again. Your viewing history, saved shops, cart and orders are not touched.
+
+The listings kept for next time and the shops' names and pictures are kept stamped with whose follows
+were in use when they were written, in the same write (kept signed out, or switched off, they aren't
+stamped). Any stamped for somebody other than who is signed in now, with follows on, goes when it is
+read, and at every start: so does one written by another window that hadn't heard of a sign-out yet.
 
 The storage is cleared in an order that survives the page going at any point: a note that it has begun
 (`sofa-market:purge-pending`) is written first, and it and the note of whose the list was are removed
