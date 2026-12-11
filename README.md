@@ -348,6 +348,8 @@ can reach a relay, a wallet server or a price API.
    npm install && npm run build && node scripts/check-build.ts
    npm run model   # optional, once (127 MB): for "Suggested for you"
    ```
+   Building and the build check need Node 22.18+ or 24 (Node runs `check-build.ts` directly, which
+   older Node can't). The TV uses Node 22.
 2. Serve `dist/` on loopback with the systemd user unit. It runs `scripts/serve.mjs`, a tiny
    server (Node 20.19+), which also passes voice searches to Sofa and compares listings for suggestions. It sends `index.html` with `no-cache`, so a
    rebuild shows on the next load instead of a stale page pointing at deleted files:
@@ -378,8 +380,9 @@ can reach a relay, a wallet server or a price API.
 
 Existing installs must re-copy `deploy/sofa-market.service` (then `systemctl --user daemon-reload`) to pick up `RestartPreventExitStatus=78`, so a refused build isn't restarted in a loop.
 
-After a rebuild (`npm run build && node scripts/check-build.ts`), the service picks up the new `dist/` with no restart needed; it checks the ordering marker on every page, and answers 503 for a build that may order. If `scripts/`
-changed, restart it: `systemctl --user restart sofa-market.service`.
+After a rebuild (`npm run build && node scripts/check-build.ts`), a running service picks up the new `dist/` with no restart needed; it checks the ordering marker on every page, and answers 503 for a build that may order. If `scripts/`
+changed, restart it: `systemctl --user restart sofa-market.service`. If the service refused to start (exit 78), it stays
+stopped after the rebuild: start it again with the same command.
 
 ## Safety
 
@@ -408,8 +411,8 @@ then it only practises: nothing in the interface switches real sending on yet. O
 already holds a live order, such a build goes on sending what that order still owes.
 
 Every build says which it is in a `<meta name="sofa-market-ordering">` tag in `index.html`. `npm run check`
-ends with `scripts/check-build.ts`, which fails if that tag isn't `off`, if any ordering-only screen or
-button text is in `dist/`, or if the real app isn't there; and `npm run serve` refuses to serve a `dist/` that
+ends with `scripts/check-build.ts`, which fails if that tag isn't `off`, if any of the nine ordering-only strings it lists
+(`ORDERING_ONLY`, such as "Place order" and "Add to cart") is in `dist/`, or if the real app isn't there; and `npm run serve` refuses to serve a `dist/` that
 isn't marked `off`, on every page and not only at startup (a developer testing ordering can pass
 `--allow-ordering-build`). A refused start exits with status 78, which the systemd unit won't retry.
 
