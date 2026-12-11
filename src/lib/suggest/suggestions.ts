@@ -42,6 +42,9 @@ const bytes = (b64: unknown): Int8Array | null => {
   try { return Int8Array.from(atob(b64), (c) => (c.charCodeAt(0) << 24) >> 24); } catch { return null; }
 };
 
+/** A forget not answered by then is given up on (and asked again later, if owed). */
+const FORGET_TIMEOUT_MS = 10_000;
+
 export class Suggester {
   #known = new Bounded<string, Int8Array>(1500);
   /**
@@ -57,12 +60,18 @@ export class Suggester {
   async forget(epoch = this.debt?.epoch() ?? Date.now()): Promise<boolean> {
     this.#era++;
     this.#known = new Bounded(1500);
+    // Given up on after a while, so one that is never answered doesn't hold up the next try.
+    const stop = new AbortController();
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<false>((r) => { late = setTimeout(() => { stop.abort(); r(false); }, FORGET_TIMEOUT_MS); });
     try {
       // keepalive: it goes even if the page is reloaded straight after (as it is after a sign-out).
-      const ok = (await this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'X-Sofa-Market-Epoch': String(epoch) }, cache: 'no-store', referrerPolicy: 'same-origin', keepalive: true })).ok;
+      const asked = this.fetch('/api/vectors/forget', { method: 'POST', headers: { 'X-Sofa-Market': '1', 'X-Sofa-Market-Epoch': String(epoch) }, cache: 'no-store', referrerPolicy: 'same-origin', keepalive: true, signal: stop.signal })
+        .then((r) => r.ok, () => false);
+      const ok = await Promise.race([asked, timeout]);
       if (ok) this.debt?.paid(epoch);
       return ok;
-    } catch { return false; }
+    } catch { return false; } finally { clearTimeout(late); }
   }
 
   /** Fills in what isn't known yet, a few at a time. Throws if the server can't, or once nobody wants it. */

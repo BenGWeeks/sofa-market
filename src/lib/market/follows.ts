@@ -252,7 +252,8 @@ export class Follows {
     this.#triedAt = -Infinity;
     this.#clear(!on);
     this.#d.claim?.(on ? this.#owner : '');
-    if (on) void this.refresh(true);
+    // Off again, now that clearing has freed room in storage: so it is remembered, and holds at the next start.
+    if (on) void this.refresh(true); else this.#d.setting.save(false, this.#owner);
   }
 
   /**

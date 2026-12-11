@@ -287,8 +287,10 @@ this TV's storage, whether or not the window you do it in ever read the list:
   anything (whether the server can suggest, or a forget owed), so a sign-out meanwhile, anywhere, has
   everything they then send refused. An epoch storage couldn't keep reads as the clock, never as 0, so
   it is never older than a forget the server has had. If storage has no room even for the forget owed,
-  the reload waits for the server to say it has forgotten, for up to 3 seconds; if it doesn't, the page
-  after says so, and asks again every minute while it is open.
+  the reload waits for the server to say it has forgotten, for up to 3 seconds (meanwhile the page shows
+  and asks nothing new); if it doesn't, the page after says so. The debt is handed on from page to page
+  in the tab's session storage (`sofa-market:forget-owed`) until the server has it, asked for every
+  minute; a forget not answered in 10 seconds is given up on until the next try.
 
 Signing out removes who is signed in first, and switching off removes the switch first (see Settings,
 below), so the page going at any point never leaves you signed in, or switched on. Then the page reloads, in this window and every other open one (they hear of
@@ -314,7 +316,8 @@ and asks nothing. It is on while `sofa-market:follows-on` holds the key signed i
 only removes something, which works even when the TV's storage is full. Signing in switches it on,
 unless it was switched off on this TV before (`sofa-market:use-follows`, remembered if there is room).
 Somebody signed in already when this build first runs gets it on too, once: `sofa-market:follows-seen`
-notes that this has been done (every sign-in, and switching off, writes it as well). Signing out removes
+notes that this has been done (every sign-in, and switching off, writes it as well; switching off
+writes it, and the remembered "off", again once the clearing has freed room). Signing out removes
 `sofa-market:follows-on` with who was signed in.
 
 ## Test listings are left out

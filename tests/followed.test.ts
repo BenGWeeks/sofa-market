@@ -753,6 +753,65 @@ describe('signing out clears what was read for the shops followed, then reloads,
       expect(app.toasts).toEqual([]);
     });
 
+    it('handed on from page to page until the server has it: a retry that fails, or never answers, isn’t the last', async () => {
+      let how: 'up' | 'down' | 'silent' = 'down';
+      const s = server(() => how);
+      await session();
+      app.reloadPage = () => { reloads++; s.order.push('reload'); };
+      const refusing = full();
+      try { app.setUseFollows(false); await pass(0); } finally { refusing.mockRestore(); }
+      expect(s.order).toEqual(['forget (down)', 'reload']);
+      await reloaded(relays());
+      await pass(1000);
+      expect(s.order.slice(2)).toEqual(['forget (down)']);
+      // An ordinary reload: still owed, and asked for at once (no answer this time).
+      how = 'silent';
+      await start(relays());
+      expect(app.toasts).toEqual([]);
+      await pass(1000);
+      expect(s.order.slice(3)).toEqual(['forget (no answer)']);
+      // Given up on after 10 seconds; asked again a minute after that.
+      how = 'up';
+      await pass(70_000);
+      expect(s.order.slice(4)).toEqual(['forget']);
+      expect(s.kept.size).toBe(0);
+      expect(sessionStorage.getItem('sofa-market:forget-owed')).toBeNull();
+      await start(relays());
+      await pass(120_000);
+      expect(s.order).toHaveLength(5);
+    });
+
+    it('while the reload waits, the page shows nothing new', async () => {
+      server(() => 'silent');
+      await session();
+      const refusing = full();
+      try {
+        app.setUseFollows(false);
+        app.router.push({ name: 'category', tag: 'home' });
+        await pass(2500);
+        expect(reloads).toBe(0);
+        expect(titles()).toEqual([]);
+      } finally { refusing.mockRestore(); }
+    });
+
+    it('switched off with no room until the clearing frees some: remembered then, so a restart with room again leaves it off', async () => {
+      await session();
+      localStorage.removeItem('sofa-market:follows-seen'); // the first start had no room for it
+      const set = Storage.prototype.setItem;
+      const tight = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (this === localStorage && k.startsWith('sofa-market:') && localStorage.getItem('sofa-market:last-visit') !== null) throw new DOMException('full', 'QuotaExceededError');
+        set.call(this, k, v);
+      });
+      try { app.setUseFollows(false); await pass(3000); } finally { tight.mockRestore(); }
+      expect([localStorage.getItem('sofa-market:use-follows'), localStorage.getItem('sofa-market:follows-seen')]).toEqual(['off', '1']);
+      localStorage.removeItem('sofa-market:favourite-shops'); // room again
+      asked = [];
+      await reloaded(relays());
+      await pass(12_000);
+      expect(app.follows.on).toBe(false);
+      expect(contactReads()).toEqual([]);
+    });
+
     it('if it fails at once, the page reloads at once, and the next says so', async () => {
       const s = server(() => 'down');
       await session();

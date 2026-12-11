@@ -74,8 +74,19 @@ function paid(epoch: number): void {
 }
 /** One-shot, for the page after a reload: what to say, and where to be. */
 const AFTER_RELOAD = 'sofa-market:after-reload';
-/** `forget`: the epoch of a forget the suggestions server didn't have, that storage wouldn't keep either. */
-type After = { signedOut?: boolean; settings?: boolean; forget?: number };
+/**
+ * The epoch of a forget owed that localStorage wouldn't keep, handed on in this tab's sessionStorage from
+ * page to page until the suggestions server has had it (for that epoch, or a later one).
+ */
+const FORGET_HANDOFF = 'sofa-market:forget-owed';
+function handedOn(): number | null {
+  let kept: string | null = null;
+  try { kept = sessionStorage.getItem(FORGET_HANDOFF); } catch { /* none */ }
+  const n = kept === null ? NaN : Number(kept);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+/** `forget`: a forget storage wouldn't keep didn't reach the suggestions server before the reload (see FORGET_HANDOFF). */
+type After = { signedOut?: boolean; settings?: boolean; forget?: boolean };
 /** How long a reload waits for a forget that storage wouldn't keep. */
 const FORGET_BEFORE_RELOAD_MS = 3000;
 const NOT_FORGOTTEN = 'What was worked out from the shops you follow couldn’t be deleted yet. The TV keeps trying while Sofa Market is open.';
@@ -93,6 +104,9 @@ function currentEpoch(): number {
   const n = kept === null ? NaN : Number(kept);
   return Number.isSafeInteger(n) && n > 0 ? n : Date.now();
 }
+
+/** The follows epoch as this TV's storage keeps it (null: none, or unreadable). */
+function keptEpoch(): string | null { try { return localStorage.getItem(FOLLOW_EPOCH); } catch { return null; } }
 
 /** Who this TV's storage says is signed in now ('' nobody). */
 function storedIdentity(): string {
@@ -204,9 +218,9 @@ export class AppState {
    * First of all, storage is cleaned: nothing below reads it before. What comes of it is a forget the
    * suggestions server is owed that this TV's storage wouldn't keep, if any: held here (see #owed).
    */
-  #owedHere: number | null = cleanAtStart();
+  #owedHere: number | null = ((unkept, handed) => (unkept === null ? handed : Math.max(unkept, handed ?? 0)))(cleanAtStart(), handedOn());
   /** The follows epoch as this page began: it reloads when it changes, so a different one means it hasn't heard yet. */
-  readonly #began = this.#epoch();
+  readonly #began = keptEpoch();
   router = new Router();
   catalog = new Catalog({ relays: this.config.readRelays, marketRelays: this.config.marketRelays, query: queryRelays, curatorPubkey: this.config.curatorPubkey, epoch: () => this.#epoch() });
 
@@ -346,12 +360,8 @@ export class AppState {
     try { after = JSON.parse(sessionStorage.getItem(AFTER_RELOAD) ?? 'null') as After | null; sessionStorage.removeItem(AFTER_RELOAD); } catch { /* nothing to say */ }
     if (after?.signedOut !== undefined) this.signedOutToast(after.signedOut);
     if (after?.settings) this.router.tabTo({ name: 'settings' });
-    // A forget that storage wouldn't keep, and the server didn't have before the reload: said, and asked for again.
-    if (typeof after?.forget === 'number' && Number.isSafeInteger(after.forget) && after.forget > 0) {
-      this.#owedHere = Math.max(this.#owedHere ?? 0, after.forget);
-      this.toast(NOT_FORGOTTEN, 'error');
-      void this.#payForget();
-    }
+    // A forget that storage wouldn't keep, and the server didn't have before the reload: said (it is asked for again, see FORGET_HANDOFF).
+    if (after?.forget) this.toast(NOT_FORGOTTEN, 'error');
     warmUp([...this.config.profileRelays, ...this.config.readRelays]);
     void this.refreshRates();
     void this.refreshDictation();
@@ -495,8 +505,12 @@ export class AppState {
   /** Whose shops the followed row was last about. */
   #followedWho = '';
 
-  /** The follows epoch, as this TV's storage says now: what was begun before it changed asks nothing more. */
-  #epoch(): string | null { try { return localStorage.getItem(FOLLOW_EPOCH); } catch { return null; } }
+  /**
+   * The follows epoch, as this TV's storage says now: what was begun before it changed asks nothing more.
+   * Once cleared (the page is about to reload), never the same twice: nothing is shown or asked from then on.
+   */
+  #epoch(): string | null { return this.#purged ? `cleared ${++this.#cleared}` : keptEpoch(); }
+  #cleared = 0;
   /** Whom this window has marked (in case storage didn't keep it then: it is written again before anything else is kept). */
   #markedHere = '';
   #mark(owner: string): void {
@@ -533,12 +547,14 @@ export class AppState {
     // Storage wouldn't keep the debt, so the next page wouldn't know of it: the server is given a moment to
     // say it has forgotten before the reload. If it doesn't, the next page says so, and asks again.
     this.#owedHere = Math.max(this.#owedHere ?? 0, unkept);
+    // Handed on to the pages after too, until it is paid (see #paid).
+    step(() => sessionStorage.setItem(FORGET_HANDOFF, String(this.#owedHere)));
     void Promise.race([sent, new Promise<false>((r) => setTimeout(() => r(false), FORGET_BEFORE_RELOAD_MS))]).then((ok) => {
       if (!ok) {
         step(() => {
           let after: After = {};
           try { after = (JSON.parse(sessionStorage.getItem(AFTER_RELOAD) ?? 'null') as After | null) ?? {}; } catch { /* only this */ }
-          sessionStorage.setItem(AFTER_RELOAD, JSON.stringify({ ...after, forget: unkept }));
+          sessionStorage.setItem(AFTER_RELOAD, JSON.stringify({ ...after, forget: true }));
         });
       }
       this.reloadPage();
@@ -555,6 +571,8 @@ export class AppState {
   #paid(epoch: number): void {
     paid(epoch);
     if (this.#owedHere !== null && this.#owedHere <= epoch) this.#owedHere = null;
+    const handed = handedOn();
+    if (handed !== null && handed <= epoch) step(() => sessionStorage.removeItem(FORGET_HANDOFF));
   }
   /** Asking for it already. */
   #paying = false;
