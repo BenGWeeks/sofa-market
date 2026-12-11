@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. Node 18+, and no dependencies
- * (suggestions need two, loaded in a process of their own, and only if they are there).
+ * Serves the built app (dist/) on http://127.0.0.1:8742 for the TV. Node 20.19+, and one dependency, parse5, to read
+ * the ordering marker (suggestions need two more, loaded in a process of their own, and only if they are there).
  *
  * Loopback only, nothing outside dist/ (links inside it aren't followed). index.html is sent with "no-cache" so a rebuild shows up
  * on the next load; Vite's hashed files under /assets/ are cached for good.
@@ -108,17 +108,21 @@ export function markerRefusal(html) {
   // Read as a browser reads it (parse5, the HTML standard's parser): comments, <title>, <script>, attribute values and
   // character references all land where a browser puts them, so text that only looks like a tag is never counted.
   const says = [];
-  const walk = (node) => {
+  // Every tag named sofa-market-ordering anywhere (even inside <template>) counts toward "more than one", but only one
+  // sitting directly in the document's <head>, saying exactly "off", can authorise serving.
+  let inHead = 0;
+  const walk = (node, parent) => {
     if (node.nodeName === 'meta' && node.attrs.find((a) => a.name === 'name')?.value.trim().toLowerCase() === 'sofa-market-ordering') {
-      says.push(node.attrs.find((a) => a.name === 'content')?.value.trim().toLowerCase() ?? '');
+      says.push(node.attrs.find((a) => a.name === 'content')?.value ?? '');
+      if (parent?.nodeName === 'head' && parent.parentNode?.nodeName === 'html') inHead++;
     }
-    if (node.content) walk(node.content); // <template>
-    for (const child of node.childNodes ?? []) walk(child);
+    if (node.content) walk(node.content, node); // <template>: counted, never in <head> itself
+    for (const child of node.childNodes ?? []) walk(child, node);
   };
-  walk(parse(html));
+  walk(parse(html), null);
   if (says.length > 1) return `index.html has ${says.length} sofa-market-ordering tags (exactly one, saying "off", is allowed)`;
   if (!says.length) return 'index.html lacks <meta name="sofa-market-ordering" content="off">: this build is old or was not made by this repo\'s vite.config.ts, so it may be able to order';
-  if (says[0] !== 'off') return `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
+  if (says[0] !== 'off' || inHead !== 1) return says[0] === 'off' ? 'index.html\'s sofa-market-ordering tag isn\'t in its <head>, where this repo\'s vite.config.ts puts it' : `index.html says ordering is "${says[0]}": this build was made with SOFA_MARKET_ORDERING set, so it can order`;
   // Fail closed as well: the marker's name, written plainly, must appear exactly once in the whole text (the one real tag).
   const seen = html.match(/sofa-market-ordering/gi)?.length ?? 0;
   if (seen !== 1) return `index.html mentions sofa-market-ordering ${seen} times (exactly one <meta> tag, saying "off", is allowed)`;

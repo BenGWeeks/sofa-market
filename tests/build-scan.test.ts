@@ -101,6 +101,10 @@ describe('build scan', () => {
     build(CLEAN, `<link rel="x" title="Using <style>">${OFF}<meta property="og:url" content="https://x.example/?a=1&amp;b=2">`);
     expect(orderingRefusal(dir)).toBeNull();
   });
+  it.each([['inside a <template>', '<template><meta name="sofa-market-ordering" content="off"></template>'], ['in capitals', '<meta name="sofa-market-ordering" content="OFF">'], ['padded', '<meta name="sofa-market-ordering" content=" off ">']])('refuses an off marker %s', (_, meta) => {
+    build(CLEAN, meta);
+    expect(orderingRefusal(dir)).toBeTruthy();
+  });
   it('still passes the plain Vite tag', () => {
     build(CLEAN, '<title>Sofa Market</title><meta name="sofa-market-ordering" content="off">');
     expect(orderingRefusal(dir)).toBeNull();
