@@ -89,12 +89,16 @@ export function sameTags(a: string[][], b: string[][]): boolean {
   return a.length === b.length && a.every((t, i) => t.length === b[i]!.length && t.every((x, j) => x === b[i]![j]));
 }
 
-/** The relays, once each (by their normal form), wss only. */
+/**
+ * The relays, once each, wss only, each in its normal form (nostr-tools' normalizeURL, as its
+ * pool sends to them): so a relay is read, counted and sent to at the very same address
+ * (`/tenant/` and `/tenant` are one relay).
+ */
 export function uniqueRelays(...lists: string[][]): string[] {
   const out = new Map<string, string>();
   for (const r of lists.flat()) {
     if (!relayAllowed(r)) continue;
-    try { const n = normalizeURL(r); if (!out.has(n)) out.set(n, r); } catch { /* not a URL */ }
+    try { const n = normalizeURL(r); if (!out.has(n)) out.set(n, n); } catch { /* not a URL */ }
   }
   return [...out.values()];
 }
@@ -102,6 +106,38 @@ export function uniqueRelays(...lists: string[][]): string[] {
 /** A relay this TV will use: `wss://` on a public host (no IP address, no local name), no credentials. */
 export function usableRelay(r: string): boolean {
   try { const u = new URL(r); return u.protocol === 'wss:' && !u.username && !u.password && isPublicHost(u.hostname); } catch { return false; }
+}
+
+/**
+ * Every relay a relay list (NIP-65) names, whatever its marker (read, write or none), in normal
+ * form, for finding where a person's lists might be (not where to write: writeRelays). Entries
+ * this TV won't use (ws://, a local or IP address, credentials, not a URL) are skipped, one by
+ * one; the rest are kept, however many there are.
+ */
+export function namedRelays(list: Pick<Event, 'tags'> | null): string[] {
+  const out = new Set<string>();
+  for (const t of list?.tags ?? []) {
+    if (t[0] !== 'r' || typeof t[1] !== 'string') continue;
+    const r = t[1].includes('://') ? t[1].trim() : `wss://${t[1].trim()}`;
+    if (!usableRelay(r)) continue;
+    try { out.add(normalizeURL(r)); } catch { /* not a URL */ }
+  }
+  return [...out];
+}
+
+/**
+ * Every relay a signed relay list names, whatever its marker or host (a local name or IP address
+ * too), in normal form: for whether a relay is in the person's current list (skipping it when down
+ * ends; it can't be chosen), never for where to connect (namedRelays). Not a URL: left out.
+ */
+export function listedRelays(list: Pick<Event, 'tags'> | null): string[] {
+  const out = new Set<string>();
+  for (const t of list?.tags ?? []) {
+    if (t[0] !== 'r' || typeof t[1] !== 'string') continue;
+    const r = t[1].includes('://') ? t[1].trim() : `wss://${t[1].trim()}`;
+    try { out.add(normalizeURL(r)); } catch { /* not a URL */ }
+  }
+  return [...out];
 }
 
 export interface WriteRelays {

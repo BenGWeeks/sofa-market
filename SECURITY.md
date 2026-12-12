@@ -96,8 +96,24 @@ connection in your phone's signer), then tell us.
   publisher both refuse to send anything, and the cart, checkout and orders screens aren't in the build.
   Only a developer build with `SOFA_MARKET_ORDERING=developer-testing-only` includes them (a `.env` file
   can't), and `tests/ordering.test.ts` covers the lock. Even then it starts in DRY RUN.
-- **The normal build can't publish orders, reviews or notes:** nor comments or a follow list. Favourite
-  shops, what you looked at and suggestions are stored only on the TV. Relays can still infer some of it
+- **The normal build can't publish orders, reviews, notes or comments.** The one thing it can publish is
+  your follow list (kind 3), through **Follow / Unfollow**, never with ordering, and only once you confirm
+  on the TV and approve on your phone (NIP-46; no key is ever on the TV). Favourite shops saved on the TV
+  (from before Follow), what you looked at and suggestions are stored only on the TV.
+- **Follow never builds on a stale list.** The newest list this TV knows (K) is kept per account; only
+  that list with the one change is ever signed and sent, checked right before signing and each send.
+  Every relay asked for the account's lists must answer both reads (relay list, follow list) in full, at
+  the one normal address it is then sent to; one that doesn't is asked once more, then the change is
+  refused, naming it. The relays asked are this TV's follow relays, every relay asked for the account
+  before (a set kept per account that never shrinks), and every relay any relay list of theirs names (at
+  most 100); unlike Sofa Live, the phone's own relays only if a relay list names them. None is skipped,
+  except one the person chose to skip when it's down (asked first, offered only for an unreachable or
+  log-in relay that no current relay list, this TV's relays or the signer names; ended for good the
+  moment any of those names it), and then only if it never connects in that read. Anything a relay sent
+  that couldn't be read refuses the change. A new list is dated by the relays' time, not this TV's
+  clock: the median date of notes from at least three other people within 10 minutes of it (else
+  refused); never past that, except one second after a list dated later, and more than 10 minutes past it
+  is refused, checked again just before sending. Relays can still infer some of it
   from what the TV asks them: loading the favourites row asks for those shops' listings, and opening a
   listing or shop asks for that listing or shop.
 - **Strangers' content is data:** everything from relays is size-limited and parsed strictly. A picture

@@ -206,22 +206,47 @@ stays locked: no order, address or payment path uses it (see "Ordering is switch
   never turns into Unfollow). Given up, it goes too. An account signed in by an older build has no way
   to reach the phone: Follow says "Pair your phone again to follow shops from this TV" and opens the
   pairing, titled "Pair your phone again" (as the Account page's Pair again is).
-- **Where.** Follow reads and sends your list on the general relays that carry follow lists (the
-  read relays, without the marketplaces' own, `relay.plebeian.market` and `relay.conduit.market`) and
-  `purplepag.es` (which has most relay lists too), with the write relays your own relay list (NIP-65,
-  kind 10002) names. The marketplaces' relays and your phone's NIP-46 relays are used only if your
-  relay list names them.
-- **Asked first.** Your list is read in full from those relays. A relay has answered only if it says
-  it has sent everything (EOSE). Every write relay you name must answer. Any relay reached that doesn't
-  finish its answer (no EOSE in time, closed, cut off) refuses the change ("Couldn't check all your
-  relays"): it might hold a newer list. One that can't be reached at all is left out, and isn't sent
-  the list; of the general relays, one may be when there are three or more. The list is sent only to
-  the relays whose answer to the last read, just before sending, finished. If this TV has had a newer list than
+- **Where.** Follow asks for your lists on the general relays that carry follow lists (the read
+  relays, without the marketplaces' own, `relay.plebeian.market` and `relay.conduit.market`) and
+  `purplepag.es` (which has most relay lists too); on every relay asked for them before, kept per
+  account (`sofa-market:follow-relays:<pubkey>`, written before a relay is asked, so a refused change
+  never asks fewer next time: this set only grows); and on every relay your relay lists (NIP-65, kind
+  10002) name, whatever the marker: the one this TV keeps, and every one with your signature a relay
+  sends in this read, newer or older (their relays asked in turn). Entries this TV won't use (`ws://`,
+  a local or IP address, credentials) are skipped one by one; more than 100 relays in one change, and
+  nothing is changed. Unlike Sofa Live, your phone's NIP-46 relays are asked only if your relay list
+  names them. Each address is put in one normal form (as nostr-tools' pool writes it), and that same
+  address is read, counted and sent to. The list is sent to the general relays and the write relays
+  your relay list names, and only those whose answers to both questions finished in the last read
+  before sending.
+- **Asked first, in full.** Your relay list, then your follow list, from every one of those relays. A
+  relay has answered only if it says it has sent everything (EOSE). **Every relay asked must answer
+  both questions in full**: one not reached, or reached with no EOSE in time, is asked once more,
+  waiting longer (12 seconds); one that closed the question (rate-limited), once more after a short
+  pause. Still not: "Couldn't reach <relay>" or "The relay <relay> didn't answer", and nothing is
+  changed. Anything a relay sent that couldn't be read (too big, a bad signature, cut off) refuses,
+  naming it. Every list that arrives, from any attempt, counts. If this TV has had a newer list than
   they send (one an earlier build noted for the follows row, which kept no signed copy), nothing is
-  changed: it is read again, and Follow works once that newer list is in hand. Then: "Follow <name>?" / "Unfollow
-  <name>?", "This updates your public Nostr follow list. Your list: N people, last changed …". The
-  first time it also says follow lists are public. Nothing is signed before you confirm. Only that
-  one entry changes: everyone else, petnames, relay hints and the content stay as they were.
+  changed: it is read again, and Follow works once that newer list is in hand. Then: "Follow <name>?" /
+  "Unfollow <name>?", "This updates your public Nostr follow list. Your list: N people, last changed
+  …". The first time it also says follow lists are public. Nothing is signed before you confirm. Only
+  that one entry changes: everyone else, petnames, relay hints and the content stay as they were.
+- **Skip when down, by choice.** When a relay that isn't one of this TV's, your signer's, or named by
+  your newest relay list couldn't be reached or wants a log-in, the refusal says so ("Couldn't reach
+  <relay>": "Nothing was changed. It isn't in your current relay list, so you can try again later or
+  skip it when it can't be reached or read.") with **Close** and **Skip when down…**, which asks first
+  ("Skip <relay> when it can't be reached or read?", and why that could drop people from your list).
+  Confirmed, it is checked again under your account's follow lock (the same account, the relay still in
+  no current list, no change under way: "A change to your follow list is in progress. Try again when
+  it's done"), then kept with the newest relay list this TV had (`sofa-market:follow-skips-v2:<pubkey>`).
+  Such a relay is still asked every time, and skipped only if it never connects (or wants a log-in) in
+  that read; the question then says "Skipped <relay>: it couldn't be reached and you chose to skip
+  it." A relay that connects must answer in full, as any must. A skip ends for good, at once, when
+  anything finds it no longer holds: the relay configured, your signer's, or named by a relay list newer
+  than the one it was chosen against (any `r` entry, whatever its marker or host), checked at every read,
+  before each send, in Settings, whenever this TV's relays or a stored account change, and however a read
+  or change ends. **Settings** lists, when there are any, the older relays checked for your follow list
+  (**Skip when down…**) and those skipped when down (**Always wait for it**).
 - **On the phone.** The change goes to your phone over NIP-46, with the session kept for that pairing
   (its own client key, the phone's key and relays: never a secret of yours). It is sent to your relays
   only if, right before each send, the same pairing is still signed in and nothing newer has turned
@@ -234,14 +259,17 @@ stays locked: no order, address or payment path uses it (see "Ordering is switch
   `sofa-market:relays-known:<pubkey>`), so an unconfirmed change is never lost or undone by an older
   list. Signing out of an account drops both, unless they hold a change no relay has confirmed yet:
   then they stay, and signing in again sends it, or settles it. Every follow list the follows row reads
-  is told to Follow as it arrives. A change made while this TV's clock was more than ten minutes fast
-  is never sent. Before each change the clock is checked against your relays: a few notes (kind 1)
-  are asked for, and one from someone else, with a good signature, dated within ten minutes of this
-  TV's clock (either way) must come back, else "Couldn't check this TV's clock against the relays".
-  The new list is dated now, but never more than a minute past the newest such note; if the list it
-  replaces is dated later (another device's clock ahead), one second after that, and more than ten
-  minutes past this TV's clock is refused. At most eight changes wait for a relay at once; a list too
-  big for the phone to sign is refused.
+  is told to Follow as it arrives. **The clock: dated by the relays, not by this TV.** Before the
+  question, before signing, and again just before sending (and for a change sent again too), the relays'
+  time is taken: notes (kind 1) with a good signature from at least three people other than you, each
+  dated within ten minutes of this TV's clock, and their median. Every configured relay is asked for up
+  to 100 notes (once more, for older ones, if fewer than three people); unlike Sofa Live, nothing seen
+  earlier in the session counts. Fewer than three: "Couldn't check this TV's clock against the
+  relays". The new list is dated no later than the relays' time, and one second after the list it
+  replaces if that is dated later (another device's clock ahead); more than ten minutes past the relays'
+  time is refused ("Your follow list is dated ahead of this TV's clock"), and nothing is sent dated
+  later than the relays' time allows. An unconfirmed change dated too far ahead isn't sent again, but is
+  kept. At most eight changes wait for a relay at once; a list too big for the phone to sign is refused.
 
 **Favourite shops** (signed in, with "Use who I follow on Nostr" on) are the shops you follow that
 sell here, the most recently followed first. "Use who I follow on Nostr" off hides it and "New from

@@ -12,7 +12,7 @@ import { Dispatcher, type Mode } from './market/dispatch';
 import { accountName, isProfile, localAccountStore, NO_PROFILE, parseAccount, shortNpub, type Account, type Kept } from './market/account';
 import { cleanSession as phoneSession, IDENTITY_KEY, loadAccount, loadPaired, MAX_PAIRED, nextPaired, PAIRED_KEY, savePaired, withoutPaired, withPaired, withSession, type FollowAccount, type Paired, type PhoneSession } from './market/accounts';
 import { FOLLOWING } from './features';
-import { FollowCancelled, FollowEditor, FollowRefused, MAYBE_SAVED, PAIR_AGAIN, type FollowDone, type FollowPlan } from './follow/change';
+import { FOLLOW_IN_PROGRESS, FollowCancelled, FollowEditor, FollowRefused, MAYBE_SAVED, PAIR_AGAIN, RelayRefused, SKIP_CONFIRM_BODY, SKIP_CONFIRM_LABEL, SKIP_LABEL, SKIP_OFFER_BODY, skipConfirmTitle, skipOfferTitle, skippedRelay, skipping, stillListed, type FollowDone, type FollowPlan } from './follow/change';
 import { FOLLOW_LIST_KIND, followsOf as listFollows, knownKey, listAge, loadKnown, RELAY_LIST_KIND, unconfirmed, type FollowAction, type Known } from './follow/edit';
 import { PairingCancelled, PairingOverBudget, pairingId, PhoneSilent, publishFollowList, samePairing, SignatureRefused, signOnPhone, type PhoneSigner, type Publisher } from './follow/phone';
 import { signedEvent, SocketReader, type RelayReader } from './follow/reader';
@@ -224,8 +224,18 @@ const SWEEP_AFTER_MS = 4000;
 /** Reviewers asked about in one question. */
 const REVIEWER_BATCH = 150;
 
+/** Said when a follow setting was confirmed for an account no longer the one signed in (as Sofa Live says it). */
+export const ACCOUNTS_CHANGED = 'Accounts changed on this TV. Try again.';
+
 export class AppState {
-  config = readConfig(import.meta.env);
+  #config = readConfig(import.meta.env);
+  /** The build's config (its relays). A change ends, at once, every skip (when down) a relay it names had. */
+  get config(): ReturnType<typeof readConfig> { return this.#config; }
+  // Never assign it inside $derived or $effect: it writes storage (skips ended) as it is set.
+  set config(next: ReturnType<typeof readConfig>) {
+    this.#config = next;
+    this.#skipsMayHaveEnded();
+  }
   /**
    * First of all, storage is cleaned: nothing below reads it before. What comes of it is a forget the
    * suggestions server is owed that this TV's storage wouldn't keep, if any: held here (see #owed).
@@ -374,10 +384,10 @@ export class AppState {
     // The accounts on this TV. One signed in before there could be several is the first, and the active
     // one, with nothing else changing. Signed out, none is left listed.
     const listed = loadPaired();
-    if (!this.userPubkey) { if (listed.length) savePaired([]); return; }
+    if (!this.userPubkey) { if (listed.length) this.#savePaired([]); return; }
     const mine = listed.find((p) => p.pubkey === this.userPubkey);
     this.paired = mine ? listed : withPaired(listed, this.userPubkey, Date.now(), this.follows.on).slice(0, MAX_PAIRED);
-    if (!mine) savePaired(this.paired);
+    if (!mine) this.#savePaired(this.paired);
   }
 
   /** Started: a key signed in from now on is a sign-in, not one still signed in from before. */
@@ -507,7 +517,7 @@ export class AppState {
    * relay lists too). Not the marketplaces' own relays, nor the phone's (NIP-46) relays, unless the
    * person's relay list names them.
    */
-  followRelays(): string[] {
+  followListRelays(): string[] {
     const market = new Set(this.config.marketRelays);
     return [...new Set([...this.config.readRelays.filter((r) => !market.has(r)), ...this.config.profileRelays])];
   }
@@ -720,19 +730,80 @@ export class AppState {
       const stop = (m as MessageEvent).data as { stopFollow?: unknown } | null;
       if (typeof stop?.stopFollow === 'string') this.#follow?.stop(stop.stopFollow);
     });
-    return (this.#follow = new FollowEditor({
+    this.#follow = new FollowEditor({
       reader: { query: (relays, filters, options) => this.followDeps.reader.query(relays, filters, options) },
       storage: localStorage,
       now: () => this.followDeps.now(),
       verify: signedEvent,
-      relays: () => this.followRelays(),
+      relays: () => this.followListRelays(),
       accountFor: (pairing) => this.#accountFor(pairing),
       signOnPhone: (template, pairing, signal) => this.#signFollow(template, pairing, signal),
       publish: (event, relays, options) => this.followDeps.publish(event, relays, options),
       knownChanged: (pubkey, known) => this.#knownChanged(pubkey, known),
       // Nothing here is a note (kind 1): the clock is checked with the relays each time.
-      newestFromOthers: () => null,
-    }, d.locks));
+      recentFromOthers: () => [],
+    }, d.locks);
+    // Skips (when down) that no longer hold end now: this build's relays, or a stored account's signer, may name the
+    // relay. Nothing has shown them yet, so no state changes (this may run inside Settings' $derived).
+    this.#endStaleSkips();
+    return this.#follow;
+  }
+
+  /** The accounts on this TV, written: an account (its signer's relays) may be new or gone, so skips (when down) that no longer hold end now. */
+  #savePaired(list: readonly Paired[]): boolean {
+    const saved = savePaired(list);
+    this.#skipsMayHaveEnded();
+    return saved;
+  }
+
+  /**
+   * Skip `relay` when it's down, for the account of `pairing` (the one the question was asked
+   * for), checked again now (FollowEditor.skipWhenDown). Says what went wrong; true if done.
+   */
+  async skipRelayWhenDown(pairing: string | null, relay: string): Promise<boolean> {
+    if (!this.#following()) return false;
+    const how = await this.#editor().skipWhenDown(pairing, relay);
+    this.#relaysRev++;
+    if (how === 'skipping') return true;
+    if (how === 'busy') this.toast(FOLLOW_IN_PROGRESS, 'error');
+    else if (how === 'listed') this.toast(stillListed(relay), 'error');
+    else if (how === 'changed') this.toast(ACCOUNTS_CHANGED, 'error');
+    else this.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
+    return false;
+  }
+
+  /** Always wait for a relay skipped when down (Settings), checked again now (FollowEditor.alwaysWait). Says what went wrong; true if done. */
+  async alwaysWaitFor(pairing: string | null, relay: string): Promise<boolean> {
+    if (!this.#following()) return false;
+    const how = await this.#editor().alwaysWait(pairing, relay);
+    this.#relaysRev++;
+    if (how === 'waiting') return true;
+    if (how === 'busy') this.toast(FOLLOW_IN_PROGRESS, 'error');
+    else if (how === 'changed') this.toast(ACCOUNTS_CHANGED, 'error');
+    else this.toast('This TV’s storage won’t keep that, so nothing was changed', 'error');
+    return false;
+  }
+
+  #relaysRev = $state(0);
+  /** The configuration or a stored account changed: skips (when down) that no longer hold end now, for every account. */
+  #skipsMayHaveEnded(): void {
+    if (!this.#follow) return; // (not yet made: nothing has been read; made, it ends them first)
+    this.#endStaleSkips();
+    this.#relaysRev++;
+  }
+  #endStaleSkips(): void {
+    const accounts: { pubkey: string; signer: string[] }[] = [];
+    try { for (const a of [...loadPaired(), loadAccount()]) if (a) accounts.push({ pubkey: a.pubkey, signer: a.session?.bunker.relays ?? [] }); } catch { /* each read checks again */ }
+    this.#follow?.endStaleSkipsEverywhere(accounts);
+  }
+
+  /** The signed-in account's relays for Settings: those that may be skipped when down, and those that are. Null if none, or storage can't be read. */
+  get followRelays(): { skippable: string[]; skipped: string[] } | null {
+    void this.#relaysRev;
+    if (!this.#following()) return null;
+    const account = loadAccount();
+    if (!account?.session || account.pubkey !== this.userPubkey) return null;
+    return this.#editor().relaysChecked(account.pubkey, account.session.bunker.relays);
   }
 
   /** The active pairing, as this TV's storage says now (null: nobody, or a build that can order). Follow, and its question, are bound to it. */
@@ -889,7 +960,7 @@ export class AppState {
         : `Your list: ${plan.count} ${plan.count === 1 ? 'person' : 'people'}, last changed ${listAge(plan.base.created_at, this.followDeps.now())}.`;
       this.router.openDialog({
         kind: 'confirm', title: `${verb} ${name}?`, confirmLabel: verb,
-        body: `This updates your public Nostr follow list. ${list}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
+        body: `This updates your public Nostr follow list. ${list}${plan.skipped.map((r) => ` ${skippedRelay(r)}`).join('')}${first ? ' Follow lists on Nostr are public: anyone can see who you follow. Your phone asks you to approve each change, and nothing else in your list is touched.' : ''}`,
         onConfirm: () => { this.followIsExplained(); void this.#runFollow(plan, name); },
       });
     } catch (e) {
@@ -911,10 +982,25 @@ export class AppState {
       this.#busy(plan.pubkey, false);
     }
   }
+  /**
+   * A relay no current list names couldn't be reached, didn't answer, or wants a log-in: say so,
+   * and offer to skip it when down (asked first). Nothing else changes; no Follow runs.
+   */
+  #offerToSkip(e: RelayRefused, pairing: string | null): void {
+    const { relay } = e;
+    this.router.openDialog({
+      kind: 'confirm', title: skipOfferTitle(e), body: SKIP_OFFER_BODY, confirmLabel: SKIP_LABEL, cancelLabel: 'Close',
+      onConfirm: () => this.router.openDialog({
+        kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true,
+        onConfirm: () => { void this.skipRelayWhenDown(pairing, relay).then((done) => { if (done) this.toast(skipping(relay)); }); },
+      }),
+    });
+  }
   /** Say what went wrong, unless the account changed meanwhile (nothing is said for an old one, unless it may have been sent). */
   #sayWhy(e: unknown, pairing: string | null): void {
     if (e instanceof FollowRefused && e.message === MAYBE_SAVED) { this.toast(e.message, 'error'); return; }
     if (this.pairing() !== pairing) return;
+    if (e instanceof RelayRefused && e.stoppable) { this.#offerToSkip(e, pairing); return; }
     if (e instanceof FollowCancelled) this.toast('Cancelled, so nothing was changed', 'error');
     else if (e instanceof FollowRefused && e.message === PAIR_AGAIN) { this.toast(e.message, 'error'); }
     else if (e instanceof FollowRefused || e instanceof SignatureRefused) this.toast(e.message, 'error');
@@ -941,7 +1027,7 @@ export class AppState {
     const i = list.findIndex((p) => samePairing({ pubkey: p.pubkey, pairedAt: p.pairedAt ?? 0, session: p.session ?? null }, account));
     if (i < 0 || !!list[i]!.silent === silent) return;
     const next = list.map((p, j) => (j === i ? { ...p, silent } : p));
-    if (savePaired(next)) this.paired = next;
+    if (this.#savePaired(next)) this.paired = next;
   }
 
   /**
@@ -1207,7 +1293,7 @@ export class AppState {
     if (!ORDERING) {
       this.paired = withPaired(this.paired, pubkey, Date.now(), this.follows.on);
       if (phone) this.paired = withSession(this.paired, pubkey, phone, Date.now());
-      savePaired(this.paired);
+      this.#savePaired(this.paired);
     }
     return true;
   }
@@ -1216,7 +1302,7 @@ export class AppState {
     if (pubkey !== this.userPubkey) return false;
     const was = this.paired.find((p) => p.pubkey === pubkey)?.pairedAt ?? 0;
     const list = withSession(withPaired(this.paired, pubkey, Date.now(), this.follows.on), pubkey, phone, Math.max(Date.now(), was + 1));
-    if (!savePaired(list)) { this.toast('Couldn’t save this: this TV’s storage is full.', 'error'); return false; }
+    if (!this.#savePaired(list)) { this.toast('Couldn’t save this: this TV’s storage is full.', 'error'); return false; }
     this.paired = list;
     return true;
   }
@@ -1286,7 +1372,7 @@ export class AppState {
     list = withPaired(list, to, Math.max(Date.now(), ...list.map((p) => p.usedAt + 1)), follows);
     // Paired just now: how to reach the phone for Follow goes with it.
     if (phone) list = withSession(list, to, phone, Date.now());
-    savePaired(list);
+    this.#savePaired(list);
     try { localStorage.setItem(IDENTITY_KEY, to); } catch {
       this.toast('Couldn’t switch: this TV’s storage is full.', 'error');
       return false;
@@ -1308,7 +1394,7 @@ export class AppState {
     if (!ORDERING && pubkey && pubkey !== this.userPubkey) {
       if (!this.paired.some((p) => p.pubkey === pubkey)) return true;
       this.paired = withoutPaired(this.paired, pubkey);
-      const saved = savePaired(this.paired);
+      const saved = this.#savePaired(this.paired);
       await this.#forgetKnown(pubkey);
       return saved;
     }
@@ -1418,7 +1504,7 @@ export class AppState {
     step(() => localStorage.removeItem(FOLLOWS_ON));
     // Signed out of the last account on this TV: none is left listed, and nothing of theirs carries over
     // to the next to sign in (whose follows switch starts on). (With others left, see signOutOf.)
-    if (!ORDERING) { this.paired = []; savePaired([]); }
+    if (!ORDERING) { this.paired = []; this.#savePaired([]); }
     step(() => localStorage.removeItem(FOLLOWS_OFF));
     // Then off the screen (and, if their follows were used, the page reloads, saying so).
     let left: Promise<void> = Promise.resolve();

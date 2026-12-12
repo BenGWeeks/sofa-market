@@ -8,6 +8,7 @@
   import { canSuggest } from '../lib/suggest/suggestions';
   import { countryName, shortCountry } from '../lib/market/places';
   import { ORDERING } from '../lib/ordering';
+  import { ALWAYS_WAIT_LABEL, alwaysWaiting, shortRelay, SKIP_CONFIRM_BODY, SKIP_CONFIRM_LABEL, SKIP_LABEL, skipConfirmTitle } from '../lib/follow/change';
   import logoUrl from '../../assets/brand/logo.svg';
   import knowallUrl from '../../assets/brand/knowall-ai-light.png';
 
@@ -59,6 +60,21 @@
   }
 
   const follows = $derived((app.followTick, { on: app.follows.on, count: app.follows.shops.length }));
+
+  // Follow (FOLLOWING, never with ordering): the relays checked for the follow list that may be skipped when down, and those that are.
+  const followRelays = $derived(app.userPubkey ? app.followRelays : null);
+
+  function skipWhenDown(relay: string) {
+    const pairing = app.pairing();
+    app.router.openDialog({
+      kind: 'confirm', title: skipConfirmTitle(relay), body: SKIP_CONFIRM_BODY, confirmLabel: SKIP_CONFIRM_LABEL, danger: true,
+      onConfirm: () => { void app.skipRelayWhenDown(pairing, relay).then((done) => { if (done) app.toast(`${shortRelay(relay)} will be skipped when it can’t be reached or read`); }); },
+    });
+  }
+
+  function alwaysWait(relay: string) {
+    void app.alwaysWaitFor(app.pairing(), relay).then((done) => { if (done) app.toast(alwaysWaiting(relay)); });
+  }
 
   function toggleFiat() {
     app.fiat = app.fiat ? '' : app.config.fiatCurrency || 'GBP';
@@ -167,11 +183,26 @@
     <p class="small muted">Listings: {app.config.readRelays.join(', ')}</p>
     {#if ORDERING}<p class="small muted">Orders: only the relays in each shop’s own inbox list, always encrypted to the shop.</p>
     <p class="small muted">Signer: {app.config.signerRelays.join(', ')}</p>{/if}
+    {#if followRelays?.skippable.length}
+      <h3>Relays checked for your follow list</h3>
+      <p class="small muted">Before each Follow or Unfollow, Sofa Market also checks these older relays, in case your newest follow list is only there. They aren’t in your current relay list, so you can let Follow skip one when it can’t be reached.</p>
+      {#each followRelays.skippable as relay (relay)}
+        <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`skip:${relay}`} onclick={() => skipWhenDown(relay)}>{SKIP_LABEL}</button></div>
+      {/each}
+    {/if}
+    {#if followRelays?.skipped.length}
+      <h3>Relays skipped when down</h3>
+      <p class="small muted">Still checked when they can be reached. To make Follow wait for one every time, choose Always wait for it.</p>
+      {#each followRelays.skipped as relay (relay)}
+        <div class="row relay-row"><code>{shortRelay(relay)}</code><button class="btn" data-focusable data-key={`always-wait:${relay}`} onclick={() => alwaysWait(relay)}>{ALWAYS_WAIT_LABEL}</button></div>
+      {/each}
+    {/if}
   </div>
 </section>
 
 <style>
   .warn { color: var(--warn); }
+  .relay-row { align-items: center; gap: 1rem; }
   .addr { display: flex; justify-content: space-between; align-items: center; gap: 2rem; padding: 1.2rem 1.6rem; border-radius: var(--radius); background: var(--surface-2); }
   .what { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; align-items: baseline; }
   .about { display: grid; grid-template-columns: auto 1fr auto; gap: 2.4rem; align-items: center; }

@@ -56,7 +56,8 @@ class Net implements RelayReader {
   reads = 0;
   /** Every relay asked about the follow list. */
   askedRelays = new Set<string>();
-  notes: Event[] = [finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000) - 60, tags: [], content: 'hi' }, STRANGER)];
+  /** Notes from three people (Follow's clock check takes the relays' time from three at least). */
+  notes: Event[] = [STRANGER, generateSecretKey(), generateSecretKey()].map((sk) => finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000) - 5, tags: [], content: 'hi' }, sk));
   async query(relays: string[], filters: Filter[], options?: QueryOptions): Promise<QueryResult> {
     if (options?.signal?.aborted) throw options.signal.reason;
     const kinds = filters.flatMap((f) => f.kinds ?? []);
@@ -176,10 +177,9 @@ describe('Follow and Unfollow, on the shop’s page', () => {
     expect(asked[0]!.template.kind).toBe(3);
     expect(tagsOf(asked[0]!.template)).toEqual([pk(2), pk(3), FRIEND, pk(5)]); // nothing else in the list touched
     expect(published).toHaveLength(1);
-    // Not the marketplaces' relays, nor the phone's: the general ones, and purplepag.es.
-    expect(published[0]!.relays).not.toContain(`wss://${PLEB}`);
-    expect(published[0]!.relays).not.toContain(SIGNER_RELAY);
-    expect(published[0]!.relays).toContain('wss://purplepag.es');
+    // Not the marketplaces' relays, nor the phone's: the general ones, and purplepag.es (each as it is sent: its normal form).
+    expect(published[0]!.relays.some((r) => /plebeian|conduit|signer\.example/.test(r))).toBe(false);
+    expect(published[0]!.relays).toContain('wss://purplepag.es/');
     expect([...net.askedRelays].some((r) => /plebeian|conduit|signer\.example/.test(r))).toBe(false);
     expect(toasts()).toContain(`Following ${NAME}`);
     expect(followButton()!.textContent!.trim()).toBe('Following');
@@ -553,7 +553,7 @@ describe('after review', () => {
     net.list = listOf([pk(2)], NOW - 3600);
     await start(relay(net.list));
     await pass(9000);
-    const relays = app.followRelays();
+    const relays = app.followListRelays();
     expect(relays).toContain('wss://purplepag.es');
     expect(relays).toContain(`wss://${DITTO}`);
     expect(relays.some((r) => /plebeian|conduit|signer\.example/.test(r))).toBe(false);
@@ -562,9 +562,9 @@ describe('after review', () => {
     await openShop(5);
     followButton()!.click(); await settle();
     dialogButton('Follow')!.click(); await settle();
-    expect(net.askedRelays.has(`wss://${PLEB}`)).toBe(true);
-    expect(published[0]!.relays).toContain(`wss://${PLEB}`);
-    expect(published[0]!.relays).not.toContain(SIGNER_RELAY);
+    expect(net.askedRelays.has(`wss://${PLEB}/`)).toBe(true);
+    expect(published[0]!.relays).toContain(`wss://${PLEB}/`);
+    expect(published[0]!.relays.some((r) => /signer\.example/.test(r))).toBe(false);
   });
 
   it('upgraded from a build that kept only a note of the list ([A, B]), with every relay sending the older [A]: Follow C is refused, not built on [A]; once [A, B] is read, it is', async () => {
@@ -791,6 +791,133 @@ describe('after review', () => {
     dialogButton('Follow')!.click(); await settle();
     expect(await app.signOut()).toBe(true);
     expect(known()).not.toBeNull();
+  });
+});
+
+describe('skip when down (ported from Sofa Live)', () => {
+  // As change.ts names them (not imported: nothing from nostr-tools loads before the fake sockets).
+  const consulted = (pk = ME) => `sofa-market:follow-relays:${pk}`, tolerated = (pk = ME) => `sofa-market:follow-skips-v2:${pk}`;
+  const X = 'wss://x.example.org/', Y = 'wss://y.example.org/';
+  /** Follow's reads of `down` relays never connect (lists only; the clock's notes still come). */
+  const unreachable = (down: string[], kinds = [3, 10002]) => {
+    const real = net.query.bind(net), relaysAsked: string[] = [];
+    net.query = async (relays, filters, options) => {
+      relaysAsked.push(...relays);
+      if (relays.some((r) => down.includes(r)) && filters.some((f) => f.kinds?.some((k) => kinds.includes(k)))) throw new Error('No relay answered');
+      return real(relays, filters, options);
+    };
+    return relaysAsked;
+  };
+  const skipped = () => (JSON.parse(localStorage.getItem(tolerated()) ?? '[]') as { relay: string }[]).map((x) => x.relay);
+
+  it('a relay no current list names can’t be reached: “Skip when down…” is offered (Close or it), asked first, and runs no Follow; the next question names it as skipped', async () => {
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    localStorage.setItem(consulted(), JSON.stringify([X, Y]));
+    await start(relay(net.list));
+    await pass(9000);
+    const relaysAsked = unreachable([X]);
+    await openShop(5);
+    followButton()!.click(); await settle(); await pass(30_000);
+    expect(dialog()!.textContent).toContain('Couldn’t reach x.example.org');
+    expect(dialog()!.textContent).toContain('Nothing was changed. It isn’t in your current relay list, so you can try again later or skip it when it can’t be reached or read.');
+    expect(dialogButton('Close')).toBeTruthy();
+    expect(dialogButton('Cancel')).toBeUndefined();
+    dialogButton('Skip when down…')!.click(); await settle();
+    expect(dialog()!.textContent).toContain('Skip x.example.org when it can’t be reached or read?');
+    expect(dialog()!.textContent).toContain('It’s not in your current relay list. If your newest follow list is only there, people on it could be dropped the next time you follow or unfollow here while it’s unavailable.');
+    expect(dialogButton('Skip when down')!.classList.contains('danger')).toBe(true);
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel'); // Cancel focused
+    expect(localStorage.getItem(tolerated())).toBeNull(); // nothing yet
+    dialogButton('Skip when down')!.click(); await settle();
+    expect(toasts()).toContain('x.example.org will be skipped when it can’t be reached or read. Press Follow again.');
+    expect(skipped()).toEqual([X]);
+    expect(JSON.parse(localStorage.getItem(consulted())!)).toContain(X); // still checked
+    expect(asked).toHaveLength(0);
+    expect(published).toHaveLength(0);
+    relaysAsked.length = 0;
+    followButton()!.click(); await settle(); await pass(30_000);
+    expect(relaysAsked).toContain(X); // still asked
+    expect(dialog()!.textContent).toContain(`Follow ${NAME}?`);
+    expect(dialog()!.textContent).toContain('Skipped x.example.org: it couldn’t be reached and you chose to skip it.');
+  });
+
+  it('Settings: relays that may be skipped when down (asked first, checked again when confirmed), and relays skipped when down (Always wait for it); each list only when it has some', async () => {
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    app.router.tabTo({ name: 'settings' }); await pass(3000);
+    expect(document.body.textContent).toContain('Signed in as');
+    expect(document.body.textContent).not.toContain('Relays checked for your follow list');
+    expect(document.body.textContent).not.toContain('Relays skipped when down');
+    localStorage.setItem(consulted(), JSON.stringify([X, 'wss://purplepag.es/']));
+    await start(relay(net.list));
+    app.router.tabTo({ name: 'settings' }); await pass(3000);
+    expect(document.body.textContent).toContain('Relays checked for your follow list');
+    expect(document.querySelector('[data-key="skip:wss://purplepag.es/"]')).toBeNull(); // configured: never offered
+    document.querySelector<HTMLElement>(`[data-key="skip:${X}"]`)!.click(); await settle();
+    expect(dialog()!.textContent).toContain('Skip x.example.org when it can’t be reached or read?');
+    dialogButton('Skip when down')!.click(); await settle();
+    expect(document.querySelector(`[data-key="always-wait:${X}"]`)).toBeTruthy();
+    expect(document.body.textContent).toContain('Relays skipped when down');
+    expect(document.body.textContent).not.toContain('Relays checked for your follow list');
+    expect(skipped()).toEqual([X]);
+    document.querySelector<HTMLElement>(`[data-key="always-wait:${X}"]`)!.click(); await settle();
+    expect(document.querySelector(`[data-key="skip:${X}"]`)).toBeTruthy();
+    expect(toasts()).toContain('Follow will wait for x.example.org every time');
+    expect(skipped()).toEqual([]);
+    expect(document.body.textContent).not.toContain('Relays skipped when down');
+    expect(JSON.parse(localStorage.getItem(consulted())!)).toContain(X);
+  });
+
+  it('the app’s relays changed to name a skipped relay: its skip ends at once (the config setter), and Follow waits for it again', async () => {
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    localStorage.setItem(consulted(), JSON.stringify([X]));
+    await start(relay(net.list));
+    await pass(9000);
+    expect(await app.skipRelayWhenDown(app.pairing(), X)).toBe(true);
+    expect(skipped()).toEqual([X]);
+    app.config = { ...app.config, readRelays: [...app.config.readRelays, X] };
+    expect(skipped()).toEqual([]);
+    app.config = { ...app.config, readRelays: app.config.readRelays.filter((r) => r !== X) };
+    expect(skipped()).toEqual([]); // not back by itself
+  });
+
+  it('signed in again with a signer whose relays name a skipped relay: its skip ends as the account is written (no Follow, no Settings)', async () => {
+    const phone = fakePhone();
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    localStorage.setItem(consulted(), JSON.stringify([X]));
+    await start(relay(net.list), '/', { phone });
+    await pass(9000);
+    expect(await app.skipRelayWhenDown(app.pairing(), X)).toBe(true);
+    expect(await app.signOut()).toBe(true);
+    expect(skipped()).toEqual([X]); // kept with the account's other Follow settings
+    app.router.openDialog({ kind: 'pair' }); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => /bunker/i.test(b.textContent!))!.click(); await settle();
+    const keyboard = app.router.dialogs.at(-1)!.dialog as { kind: string; onSubmit: (v: string) => void };
+    await app.router.closeDialog(); await settle();
+    keyboard.onSubmit(`bunker://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(X)}`); await settle();
+    const t = phone.tries.at(-1)!;
+    t.connect.ok(); await settle();
+    t.key.ok(ME); await settle(); await pass(3000);
+    expect(app.userPubkey).toBe(ME);
+    expect(skipped()).toEqual([]);
+  });
+
+  it('a configured relay can’t be reached: said, and no Skip when down (it must be fixed where it is set)', async () => {
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    unreachable(['wss://purplepag.es/']);
+    await openShop(5);
+    followButton()!.click(); await settle();
+    for (let i = 0; i < 30 && !toasts().some((t) => t.startsWith('Couldn’t reach')); i++) await pass(1000);
+    expect(toasts()).toContain('Couldn’t reach wss://purplepag.es, so nothing was changed. Try again later');
+    expect(dialog()).toBeNull();
   });
 });
 
