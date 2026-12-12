@@ -17,7 +17,7 @@ import { bytesToHex } from 'nostr-tools/utils';
 import type { Filter } from 'nostr-tools/filter';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowEditor, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE,
+  BUSY, CHANGED_BEFORE, CHANGED_MEANWHILE, CHANGED_WHILE_SENDING, CLOCK_UNCHECKED, RELAYS_INCOMPLETE, CONFLICT, TOO_MANY_WAITING, FollowCancelled, FollowEditor, FollowRefused, FUTURE_DATED, MAYBE_SAVED, NO_FOLLOW_LIST, NO_LOCKS, NO_RELAY_LIST, NO_STORAGE,
   NOT_IN_FULL, NOT_SENT, NOTHING_TO_CHANGE, PAIR_AGAIN, REJECTED, RELAY_LIST_NOT_IN_FULL, RELAYS_CHANGED, relayNotUsed, TOO_BIG, TOO_MANY_WRITE_RELAYS, writeRelayAuth, writeRelaySilent,
   type FollowDone, type FollowPlan,
 } from '../src/lib/follow/change';
@@ -38,10 +38,13 @@ const person = (): Person => { const sk = generateSecretKey(); return { sk, pk: 
 const me = person(), host = person(), friend = person(), other = person(), stranger = person();
 const A = person(), B = person(), C = person(), D = person();
 const R = ['wss://a.example.org', 'wss://b.example.org', 'wss://c.example.org'];
+/** A fourth relay Follow uses (Live's tests had it as the signer's; in Sofa Market the signer's relays aren't used, so it is configured). */
 const SIGNER_RELAY = 'wss://signer.example.org';
 const ALL = [...R, SIGNER_RELAY];
+/** The phone's own (NIP-46) relay: Sofa Market never asks it about, or sends it, a follow list unless the person's relay list names it. */
+const PHONE_RELAY = 'wss://phone-only.example.org';
 const PHONE = person();
-const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: PHONE.pk, relays: [R[0]!, SIGNER_RELAY] } };
+const SESSION = { clientSecret: 'c'.repeat(64), bunker: { pubkey: PHONE.pk, relays: [R[0]!, PHONE_RELAY] } };
 const ME: Account = { pubkey: me.pk, pairedAt: 1, session: SESSION };
 /** Who is signed in, as Sofa Market keeps it: the active key, and the accounts on this TV with their pairings. */
 function storeAccount(store: Map<string, string>, account: Account | null, others: Account[] = []) {
@@ -63,8 +66,8 @@ const RELAY_JSON = '{"wss://a.example.org":{"read":true,"write":true}}';
 const list = (tags: string[][], at: number, content = RELAY_JSON, by = me) => finalizeEvent({ kind: 3, created_at: at, tags, content }, by.sk);
 const follows = (people: { pk: string }[], at: number) => list(people.map((p) => ['p', p.pk]), at, '');
 const relayList = (tags: string[][], at = NOW - 100, by = me) => finalizeEvent({ kind: 10002, created_at: at, tags, content: '' }, by.sk);
-/** Someone's note, a minute old (the relays are live by this TV's clock). */
-const note = (at = NOW - 60, by = stranger) => finalizeEvent({ kind: 1, created_at: at, tags: [], content: 'hello' }, by.sk);
+/** Someone’s note, a few seconds old (the relays are live by this TV’s clock). */
+const note = (at = NOW - 5, by = stranger) => finalizeEvent({ kind: 1, created_at: at, tags: [], content: 'hello' }, by.sk);
 const manyFollows = (n: number) => Array.from({ length: n }, (_, i) => ['p', i.toString(16).padStart(64, '0')]);
 const pks = (tags: string[][]) => tags.filter((t) => t[0] === 'p').map((t) => t[1]);
 /** The most people a follow list (of plain p tags) may have and still be signed through the phone. */
@@ -334,7 +337,7 @@ class Tv {
       },
       publish: (event, relays, options) => o.publish(event, relays, options),
       knownChanged: (pubkey, known) => { if (this.account?.pubkey === pubkey) this.#showKnown(known); },
-      seenFromOthers: () => false,
+      newestFromOthers: () => null,
     }, o.locks as unknown as LockManager | null);
     this.#channel?.addEventListener('message', (m) => {
       const stop = (m as MessageEvent).data as { stopFollow?: unknown } | null;
@@ -427,7 +430,7 @@ afterEach(() => { for (const a of apps.splice(0)) a.stop(); for (const s of Fake
 type Publish = (event: Event, to: string[], options?: PublishOptions) => Promise<PublishResult>;
 
 /** A TV window. Two windows: the same `store`, `locks`, `net` and `bus`. */
-function tv({ account = ME as Account | null, phone, reader, relays: configured = R, locks = new FakeLocks() as FakeLocks | null, store = new Map<string, string>(), net = new Relays(), bus = null as FakeBus | null, now = NOW }: {
+function tv({ account = ME as Account | null, phone, reader, relays: configured = ALL, locks = new FakeLocks() as FakeLocks | null, store = new Map<string, string>(), net = new Relays(), bus = null as FakeBus | null, now = NOW }: {
   account?: Account | null; phone?: (t: EventTemplate) => Promise<Event>; reader?: RelayReader; relays?: string[]; locks?: FakeLocks | null;
   store?: Map<string, string>; net?: Relays; bus?: FakeBus | null; now?: number;
 } = {}) {
@@ -464,7 +467,7 @@ async function change(t: ReturnType<typeof tv>, pubkey: string, action: 'follow'
 }
 
 describe('Follow and Unfollow', () => {
-  it('reads every relay (configured, the signer’s, the person’s write relays) one by one, and sends to the configured and write relays', async () => {
+  it('reads every relay (configured, the person’s write relays) one by one, and sends to the configured and write relays', async () => {
     const t = tv();
     await t.app.start();
     t.relays.allOutbox([relayList([['r', 'wss://mine.example.org'], ['r', 'wss://read-only.example.org', 'read']])]);
@@ -482,7 +485,7 @@ describe('Follow and Unfollow', () => {
     expect(new Set(t.relays.asked)).toEqual(new Set([...ALL, 'wss://mine.example.org']));
     expect(t.asked).toEqual([{ kind: 3, created_at: NOW, tags: [...RICH_TAGS, ['p', host.pk]], content: RELAY_JSON }]);
     expect(t.sent).toHaveLength(1);
-    expect(t.sent[0]!.relays).toEqual([...R, 'wss://mine.example.org']);
+    expect(t.sent[0]!.relays).toEqual([...ALL, 'wss://mine.example.org']);
     expect([...t.app.follows!].sort()).toEqual([friend.pk, other.pk, host.pk].sort());
     // The change is the newest this TV has seen now, and the lock is let go.
     expect(t.mark()!.id).toBe(t.sent[0]!.event.id);
@@ -507,16 +510,36 @@ describe('Follow and Unfollow', () => {
     expect(t.sent).toHaveLength(0);
   });
 
-  it('every relay must answer, all but one when there are three or more; cut short (no EOSE) is no answer', async () => {
+  it('the phone’s (NIP-46) relays are neither asked nor sent to, unless the person’s relay list names them (Sofa Market)', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([list([['p', friend.pk]], NOW - 100)], [...ALL, PHONE_RELAY]);
+    expect(await change(t, host.pk, 'follow')).toBe('followed');
+    expect(t.relays.asked).not.toContain(PHONE_RELAY);
+    expect(t.relays.outboxAsked).not.toContain(PHONE_RELAY);
+    expect(t.sent[0]!.relays).not.toContain(PHONE_RELAY);
+    // Named as a write relay: then it is.
+    const u = tv();
+    await u.app.start();
+    u.relays.allOutbox([relayList([['r', PHONE_RELAY]])], [...ALL, PHONE_RELAY]);
+    u.relays.all([list([['p', friend.pk]], NOW - 100)], [...ALL, PHONE_RELAY]);
+    expect(await change(u, host.pk, 'follow')).toBe('followed');
+    expect(u.relays.asked).toContain(PHONE_RELAY);
+    expect(u.sent[0]!.relays).toContain(PHONE_RELAY);
+  });
+
+  it('a relay reached that doesn’t finish its answer (no EOSE) refuses; one that can’t be reached is unavailable: all but one of three or more may be', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([list(RICH_TAGS, NOW - 100)]);
     t.relays.by.set(R[2]!, 'down');
     expect((await t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).tags).not.toBeNull(); // three of four
-    t.relays.by.set(SIGNER_RELAY, 'no-eose');
+    t.relays.by.set(SIGNER_RELAY, 'no-eose'); // reached, but slow: it may hold a newer list
+    await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAYS_INCOMPLETE);
+    t.relays.by.set(SIGNER_RELAY, 'down'); // two unreachable of four
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_FOLLOW_LIST);
     // Two relays: both must answer.
-    const two = tv({ relays: [R[0]!] });
+    const two = tv({ relays: [R[0]!, SIGNER_RELAY] });
     await two.app.start();
     two.relays.all([list(RICH_TAGS, NOW - 100)], [R[0]!, SIGNER_RELAY]);
     two.relays.by.set(SIGNER_RELAY, 'down');
@@ -542,22 +565,42 @@ describe('Follow and Unfollow', () => {
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NOT_IN_FULL);
   });
 
-  it('a newer list from a relay that then closed (no EOSE) is the base: Follow C keeps B', async () => {
+  it('two relays send [A], a third (not a write relay) the newer [A, B] but no EOSE: refused, nothing signed or sent; [A, B] is K, so the next Follow C keeps B', async () => {
     const t = tv();
     await t.app.start();
+    const ab = follows([A, B], NOW - 100);
+    t.relays.allOutbox([relayList([['r', 'wss://w.example.org']])]);
     t.relays.all([follows([A], NOW - 500)]);
-    t.relays.by.set(R[2]!, { cut: [follows([A, B], NOW - 100)] });
+    t.relays.by.set('wss://w.example.org', [follows([A], NOW - 500)]);
+    t.relays.by.set(R[2]!, { cut: [ab] });
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(RELAYS_INCOMPLETE);
+    expect(t.asked).toHaveLength(0);
+    expect(t.sent).toHaveLength(0);
+    expect(t.mark()!.id).toBe(ab.id);
+    t.relays.by.set(R[2]!, [ab]);
     expect(await change(t, C.pk, 'follow')).toBe('followed');
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
   });
 
-  it('Unfollow D, with the newer list only on a relay cut short: B is kept', async () => {
+  it('a relay that answered before signing but can’t be reached by the read after it isn’t sent the list', async () => {
+    let t!: ReturnType<typeof tv>;
+    t = tv({ phone: async (tpl) => { t.relays.by.set(R[2]!, 'down'); return finalizeEvent(structuredClone(tpl), me.sk); } });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 500)]);
+    expect(await change(t, B.pk, 'follow')).toBe('followed');
+    expect(t.sent[0]!.relays).toEqual([R[0], R[1], SIGNER_RELAY]); // Sofa Market: SIGNER_RELAY is a configured relay here
+  });
+
+  it('Unfollow D, with the newer list only on a relay cut short: refused; that relay then unreachable: B is kept, and it isn’t sent the list', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A, D], NOW - 500)]);
-    t.relays.by.set(SIGNER_RELAY, { cut: [follows([A, B, D], NOW - 100)] });
+    t.relays.by.set(R[2]!, { cut: [follows([A, B, D], NOW - 100)] });
+    await expect(change(t, D.pk, 'unfollow')).rejects.toThrow(RELAYS_INCOMPLETE);
+    t.relays.by.set(R[2]!, 'down');
     expect(await change(t, D.pk, 'unfollow')).toBe('unfollowed');
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk]);
+    expect(t.sent[0]!.relays).toEqual([R[0], R[1], SIGNER_RELAY]); // Sofa Market: SIGNER_RELAY is a configured relay here
   });
 
   it('a read that fails its quorum still takes the newest list it saw into K; a later stale read builds on K', async () => {
@@ -566,7 +609,7 @@ describe('Follow and Unfollow', () => {
     const newer = follows([A, B], NOW - 100);
     t.relays.all('down');
     t.relays.by.set(R[0]!, { cut: [newer] });
-    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_FOLLOW_LIST);
+    await expect(t.app.prepareFollow(C.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAYS_INCOMPLETE);
     expect(t.mark()!.id).toBe(newer.id);
     t.relays.all([follows([A], NOW - 500)]);
     expect(await change(t, C.pk, 'follow')).toBe('followed');
@@ -748,6 +791,7 @@ describe('Follow and Unfollow', () => {
 
   it('created_at after the list it replaces, when this TV’s clock is behind', async () => {
     const t = tv();
+    t.relays.notes = [note(NOW + 195)]; // the relays’ clock: this TV is about 200 s behind
     await t.app.start();
     t.relays.all([list([['p', friend.pk]], NOW + 200)]);
     await change(t, host.pk, 'follow');
@@ -762,8 +806,9 @@ describe('Follow and Unfollow', () => {
     expect(t.asked[0]!.created_at).toBe(NOW);
   });
 
-  it('a list dated ahead of this TV’s clock: up to 10 minutes, dated just after it; more, refused before the phone, saying why', async () => {
+  it('a list dated ahead of this TV’s clock (this TV behind the relays): up to 10 minutes, dated just after it; more, refused before the phone, saying why', async () => {
     const t = tv();
+    t.relays.notes = [note(NOW + 595)];
     await t.app.start();
     t.relays.all([follows([A], NOW + 599)]);
     expect(await change(t, B.pk, 'follow')).toBe('followed');
@@ -799,20 +844,25 @@ describe('Follow and Unfollow', () => {
     t.relays.allOutbox('down');
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_RELAY_LIST);
     t.relays.allOutbox([]);
-    t.relays.outbox.set(R[0]!, 'no-eose');
-    t.relays.outbox.set(R[1]!, 'no-eose');
+    t.relays.outbox.set(R[0]!, 'down');
+    t.relays.outbox.set(R[1]!, 'down');
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_RELAY_LIST);
+    t.relays.allOutbox([]);
+    t.relays.outbox.set(R[0]!, 'no-eose');
+    await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAYS_INCOMPLETE);
     t.relays.allOutbox([]);
     t.relays.outbox.set(R[2]!, 'dropped');
     await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAY_LIST_NOT_IN_FULL);
     expect(t.relays.asked).toHaveLength(0);
   });
 
-  it('a relay list from a relay cut short is still the one used, and every write relay it names must answer', async () => {
+  it('a relay list from a relay cut short refuses, but is still the one used after, and every write relay it names must answer', async () => {
     const t = tv();
     await t.app.start();
     t.relays.all([follows([A], NOW - 500)]);
     t.relays.outbox.set(R[2]!, { cut: [relayList([['r', 'wss://w.example.org']])] });
+    await expect(t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAYS_INCOMPLETE);
+    t.relays.outbox.set(R[2]!, []); // answers now (with nothing newer): the relay list seen is kept
     t.relays.by.set('wss://w.example.org', 'no-eose');
     await expect(t.app.prepareFollow(B.pk, 'follow', t.app.pairing)).rejects.toThrow(writeRelaySilent('wss://w.example.org'));
     // It answers, with the newest list: that is the base.
@@ -1285,7 +1335,7 @@ describe('round three: the invariants, replayed', () => {
     expect(await change(t, C.pk, 'follow')).toBe('followed');
     expect(pks(t.asked[0]!.tags)).toEqual([A.pk, B.pk, C.pk]);
     t.relays.all([follows([A], NOW - 900)]); // or holds only an older one, a year on
-    t.relays.notes = [note(NOW + 365 * 86_400 - 60)];
+    t.relays.notes = [note(NOW + 365 * 86_400 - 5)];
     const later = tv({ store: t.store, net: t.relays, now: NOW + 365 * 86_400 });
     await later.app.start();
     expect(await change(later, D.pk, 'follow')).toBe('followed');
@@ -1726,19 +1776,52 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
   });
 
   it('the clock checked against the relays before the phone: a note from someone else in the last hour (by this clock) is enough; none, refused', async () => {
-    for (const notes of [[], [note(NOW - 4000)], [note(NOW - 60, me)], [{ ...note(NOW - 60), content: 'forged' }]]) {
+    for (const notes of [[], [note(NOW - 601)], [note(NOW - 3600)], [note(NOW - 60, me)], [{ ...note(NOW - 60), content: 'forged' }]]) {
       const t = tv();
       t.relays.notes = notes;
       await t.app.start();
-      t.relays.all([follows([A], NOW - 100)]);
+      t.relays.all([follows([A], NOW - 1000)]);
       await expect(change(t, C.pk, 'follow')).rejects.toThrow(CLOCK_UNCHECKED);
       expect(t.asked).toHaveLength(0);
     }
+    // Ten minutes old is enough, but the list is then dated no more than a minute past it.
     const t = tv();
-    t.relays.notes = [note(NOW - 3600)];
+    t.relays.notes = [note(NOW - 600)];
     await t.app.start();
-    t.relays.all([follows([A], NOW - 100)]);
+    t.relays.all([follows([A], NOW - 1000)]);
     expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(t.asked[0]!.created_at).toBe(NOW - 540);
+  });
+
+  it('this TV’s clock 30 minutes fast: refused before the phone, nothing signed or sent; 9 minutes fast: dated no more than a minute past the relays’ newest note', async () => {
+    const fast = NOW + 1800;
+    const t = tv({ now: fast });
+    await t.app.start();
+    t.relays.all([follows([A], NOW - 1000)]);
+    t.relays.notes = [note(NOW - 5), note(NOW - 40)]; // the relays, by the right clock
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(CLOCK_UNCHECKED);
+    expect(t.asked).toHaveLength(0);
+    expect(t.sent).toHaveLength(0);
+    const u = tv({ now: NOW + 540 });
+    await u.app.start();
+    u.relays.all([follows([A], NOW - 1000)]);
+    u.relays.notes = [note(NOW - 40), note(NOW - 5)];
+    expect(await change(u, C.pk, 'follow')).toBe('followed');
+    expect(u.asked[0]!.created_at).toBe(NOW + 55);
+  });
+
+  it('K dated past the relays’ newest note (another device’s clock ahead): 2 minutes, dated one second after it; 11 minutes, refused, nothing signed', async () => {
+    const t = tv();
+    await t.app.start();
+    t.relays.all([follows([A], NOW + 120)]);
+    expect(await change(t, C.pk, 'follow')).toBe('followed');
+    expect(t.asked[0]!.created_at).toBe(NOW + 121);
+    const u = tv();
+    await u.app.start();
+    u.relays.all([follows([A], NOW + 660)]);
+    await expect(change(u, C.pk, 'follow')).rejects.toThrow(FUTURE_DATED);
+    expect(u.asked).toHaveLength(0);
+    expect(u.sent).toHaveLength(0);
   });
 
   it('the clock is checked with the relays before each new change (nothing here is a note to go by), and not before the phone is asked again for nothing', async () => {
@@ -1756,7 +1839,7 @@ describe('round five: settling K (GPT report e, Fable S8 to S10, N3)', () => {
   it('an unconfirmed change dated more than 10 minutes ahead (made while this TV’s clock was fast) is never sent again: dropped, as refused', async () => {
     const store = new Map<string, string>(), net = new Relays();
     const fast = tv({ store, net, now: NOW + 7200 });
-    net.notes = [note(NOW + 7200 - 60)];
+    net.notes = [note(NOW + 7200 - 5)];
     await fast.app.start();
     net.all([follows([A], NOW - 100)]);
     fast.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
@@ -1775,7 +1858,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
   /** [A] on every relay; Follow B, then Follow C, each sent with no OK. */
   async function twoUncertain(now = NOW) {
     const t = tv({ now });
-    t.relays.notes = [note(now - 60)];
+    t.relays.notes = [note(now - 5)];
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
@@ -1832,7 +1915,7 @@ describe('round six: chains and the clock (GPT report f)', () => {
   /** [A] on every relay; Follow each of `who` in turn, each sent with no OK. */
   async function waitingChanges(who: { pk: string }[], now = NOW) {
     const t = tv({ now });
-    t.relays.notes = [note(now - 60)];
+    t.relays.notes = [note(now - 5)];
     await t.app.start();
     t.relays.all([follows([A], NOW - 100)]);
     t.publish = async (_e, to) => ({ ok: [], failed: to, sent: to });
@@ -1984,13 +2067,14 @@ describe('the real reader, over fake sockets', () => {
     expect(t.asked).toHaveLength(0);
   });
 
-  it('two relays send [A] and EOSE, a third the newer [A, B] and then CLOSED: Follow C sends [A, B, C]', async () => {
+  it('two relays send [A] and EOSE, a third the newer [A, B] and then CLOSED: refused, nothing sent, and [A, B] is K', async () => {
     const a = follows([A], NOW - 500), ab = follows([A, B], NOW - 100);
     relaysAnswer({ [R[0]!]: [a, 'EOSE'], [R[1]!]: [a, 'EOSE'], [R[2]!]: [ab, 'CLOSED'], [SIGNER_RELAY]: [a, 'EOSE'] });
     const t = tv({ reader: reader() });
     await t.app.start();
-    expect(await change(t, C.pk, 'follow')).toBe('followed');
-    expect(pks(t.sent[0]!.event.tags)).toEqual([A.pk, B.pk, C.pk]);
+    await expect(change(t, C.pk, 'follow')).rejects.toThrow(RELAYS_INCOMPLETE);
+    expect(t.sent).toHaveLength(0);
+    expect(t.mark()!.id).toBe(ab.id);
   });
 
   it('a 65,386-character relay list is read in full, and the write relay it names (holding the newest list) is read', async () => {
@@ -2113,7 +2197,7 @@ describe('the real reader, over fake sockets', () => {
     relaysAnswer({ [R[0]!]: [l, 'EOSE'], [R[1]!]: [l, 'EOSE'], [R[2]!]: [l, 'CLOSED'], [SIGNER_RELAY]: [l, 'CLOSED'] });
     const t = tv({ reader: reader() });
     await t.app.start();
-    await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(NO_FOLLOW_LIST);
+    await expect(t.app.prepareFollow(host.pk, 'follow', t.app.pairing)).rejects.toThrow(RELAYS_INCOMPLETE);
   });
 });
 

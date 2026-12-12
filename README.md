@@ -200,11 +200,25 @@ is the one thing this app ever has your phone sign, and only when you press it a
 stays locked: no order, address or payment path uses it (see "Ordering is switched off").
 
 - **Signed in only.** Signed out, the button reads "Follow"; pressing it says "Sign in to follow shops"
-  and opens the sign-in. Once the phone is paired, that Follow carries on (the question, then the phone,
-  as ever). Given up, it goes too. An account signed in by an older build has no way to reach the phone:
-  Follow says "Pair your phone again to follow shops from this TV" and opens the pairing.
-- **Asked first.** Your list is read in full from your relays (every write relay you name must answer,
-  and of the others all but one when there are three or more), then: "Follow <name>?" / "Unfollow
+  and opens the sign-in. Once the phone is paired (by QR, or a bunker:// link typed on the keyboard)
+  and the sign-in's own work is done, that Follow carries on: the question, then the phone, as ever.
+  If the account already follows the shop, it says "Already following <name>" (a press of Follow
+  never turns into Unfollow). Given up, it goes too. An account signed in by an older build has no way
+  to reach the phone: Follow says "Pair your phone again to follow shops from this TV" and opens the
+  pairing, titled "Pair your phone again" (as the Account page's Pair again is).
+- **Where.** Follow reads and sends your list on the general relays that carry follow lists (the
+  read relays, without the marketplaces' own, `relay.plebeian.market` and `relay.conduit.market`) and
+  `purplepag.es` (which has most relay lists too), with the write relays your own relay list (NIP-65,
+  kind 10002) names. The marketplaces' relays and your phone's NIP-46 relays are used only if your
+  relay list names them.
+- **Asked first.** Your list is read in full from those relays. A relay has answered only if it says
+  it has sent everything (EOSE). Every write relay you name must answer. Any relay reached that doesn't
+  finish its answer (no EOSE in time, closed, cut off) refuses the change ("Couldn't check all your
+  relays"): it might hold a newer list. One that can't be reached at all is left out, and isn't sent
+  the list; of the general relays, one may be when there are three or more. The list is sent only to
+  the relays whose answer to the last read, just before sending, finished. If this TV has had a newer list than
+  they send (one an earlier build noted for the follows row, which kept no signed copy), nothing is
+  changed: it is read again, and Follow works once that newer list is in hand. Then: "Follow <name>?" / "Unfollow
   <name>?", "This updates your public Nostr follow list. Your list: N people, last changed …". The
   first time it also says follow lists are public. Nothing is signed before you confirm. Only that
   one entry changes: everyone else, petnames, relay hints and the content stay as they were.
@@ -217,10 +231,17 @@ stays locked: no order, address or payment path uses it (see "Ordering is switch
   there is no Follow). Switching account, adding one, or signing out stops a Follow under way, in
   every window, and waits for it. The newest list this TV knows, and its own changes not yet confirmed
   by a relay, are kept per account (`sofa-market:follow-known:<pubkey>`, and the relay list in
-  `sofa-market:relays-known:<pubkey>`), and stay after signing out, so an unconfirmed change is never
-  lost or undone by an older list. A change made while this TV's clock was more than ten minutes fast
-  is never sent; the clock is checked against your relays before each change; at most eight changes
-  wait for a relay at once; a list too big for the phone to sign is refused.
+  `sofa-market:relays-known:<pubkey>`), so an unconfirmed change is never lost or undone by an older
+  list. Signing out of an account drops both, unless they hold a change no relay has confirmed yet:
+  then they stay, and signing in again sends it, or settles it. Every follow list the follows row reads
+  is told to Follow as it arrives. A change made while this TV's clock was more than ten minutes fast
+  is never sent. Before each change the clock is checked against your relays: a few notes (kind 1)
+  are asked for, and one from someone else, with a good signature, dated within ten minutes of this
+  TV's clock (either way) must come back, else "Couldn't check this TV's clock against the relays".
+  The new list is dated now, but never more than a minute past the newest such note; if the list it
+  replaces is dated later (another device's clock ahead), one second after that, and more than ten
+  minutes past this TV's clock is refused. At most eight changes wait for a relay at once; a list too
+  big for the phone to sign is refused.
 
 **Favourite shops** (signed in, with "Use who I follow on Nostr" on) are the shops you follow that
 sell here, the most recently followed first. "Use who I follow on Nostr" off hides it and "New from
@@ -228,8 +249,10 @@ shops you follow", and Follow still works.
 
 **Saved on this TV.** Older builds saved shops on this TV only (`sofa-market:favourite-shops`). Nothing
 new is saved there, and nothing in it is ever published by itself. Signed in, any not yet followed
-show in a small "Saved on this TV" part of Favourite shops, each with Follow; one followed (and
-confirmed by a relay) goes from there. **Forget these** clears them all. Signed out, they aren't shown.
+show in a small "Saved on this TV" part of Favourite shops, each with Follow. One goes from there
+(and from this TV) only once a read in full shows it followed (Follow's, which every relay it needs
+has answered) or a Follow of it is confirmed by a relay: never on a list as it arrives, which a later
+relay may replace. **Forget these** clears them all. Signed out, they aren't shown.
 
 ## Shops you follow on Nostr
 
@@ -262,9 +285,10 @@ Favourite shops"). Signed out, none of this happens.
   follows. A shop that moves into the first group
   while you are on it keeps the focus.
 - **Home** has a row "New from shops you follow": their listings, newest first, each once, always
-  Home's first row, above "Just listed". While it may still come (the list being read for the first
-  time, or those shops' listings), its place at the top is kept as blank cards that can't be focused,
-  so it arrives in place; if it turns out empty, the place goes. When that place opens or closes above
+  Home's first row, above "Just listed", with one listing or more. While it may still come (the list
+  being read for the first time, or those shops' listings), its place at the top is kept as blank cards
+  that can't be focused, so it arrives in place: for eight seconds at most (a big list can take longer),
+  then the place goes and the row comes up there when it can. If it turns out empty, the place goes. When that place opens or closes above
   the card in focus, the page scrolls with it, so the focused row stays where it is. A newer list changes who is in it, and its "See all", at once, and asks for
   the listings of those you follow now, even if the row was still being read for the ones before; if
   nothing on it is from a shop you still follow, it comes back with theirs as they arrive. If you follow

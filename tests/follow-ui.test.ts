@@ -50,14 +50,18 @@ function signIn(who = ME, { follows = true, phone = session() as ReturnType<type
 /** The relays, as Follow reads them: my newest list, a note from someone else (the clock check). */
 class Net implements RelayReader {
   list: Event | null = null;
+  /** The person's relay list (kind 10002), if any. */
+  relayList: Event | null = null;
   down = false;
   reads = 0;
+  /** Every relay asked about the follow list. */
+  askedRelays = new Set<string>();
   notes: Event[] = [finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000) - 60, tags: [], content: 'hi' }, STRANGER)];
   async query(relays: string[], filters: Filter[], options?: QueryOptions): Promise<QueryResult> {
     if (options?.signal?.aborted) throw options.signal.reason;
     const kinds = filters.flatMap((f) => f.kinds ?? []);
-    if (kinds.includes(3)) { this.reads++; if (this.down) throw new Error('No relay answered'); }
-    const events = kinds.includes(1) ? this.notes : kinds.includes(3) && this.list ? [this.list] : [];
+    if (kinds.includes(3)) { this.reads++; for (const r of relays) this.askedRelays.add(r); if (this.down) throw new Error('No relay answered'); }
+    const events = kinds.includes(1) ? this.notes : kinds.includes(3) && this.list ? [this.list] : kinds.includes(10002) && this.relayList ? [this.relayList] : [];
     for (const e of events) options?.onEvent?.(e);
     return { events, complete: true, eose: relays.length, dropped: 0 };
   }
@@ -172,7 +176,11 @@ describe('Follow and Unfollow, on the shop’s page', () => {
     expect(asked[0]!.template.kind).toBe(3);
     expect(tagsOf(asked[0]!.template)).toEqual([pk(2), pk(3), FRIEND, pk(5)]); // nothing else in the list touched
     expect(published).toHaveLength(1);
-    expect(published[0]!.relays).toContain(`wss://${PLEB}`);
+    // Not the marketplaces' relays, nor the phone's: the general ones, and purplepag.es.
+    expect(published[0]!.relays).not.toContain(`wss://${PLEB}`);
+    expect(published[0]!.relays).not.toContain(SIGNER_RELAY);
+    expect(published[0]!.relays).toContain('wss://purplepag.es');
+    expect([...net.askedRelays].some((r) => /plebeian|conduit|signer\.example/.test(r))).toBe(false);
     expect(toasts()).toContain(`Following ${NAME}`);
     expect(followButton()!.textContent!.trim()).toBe('Following');
     expect(followButton()!.getAttribute('aria-pressed')).toBe('true');
@@ -532,6 +540,257 @@ describe('New from shops you follow', () => {
     expect(row(LABEL)).toBeUndefined();
     await pass(15_000);
     expect(row(LABEL)).toBeUndefined();
+  });
+});
+
+describe('after review', () => {
+  const PURPLE = 'purplepag.es', DITTO = 'relay.ditto.pub';
+  const record = (ev: Event, at = Date.now()) => ({ v: 2, owner: ME, list: { id: ev.id, at: ev.created_at, follows: tagsOf(ev) }, readAt: at, shops: [], seen: [] });
+  const known = (pk = ME) => localStorage.getItem(`sofa-market:follow-known:${pk}`);
+
+  it('Follow reads and sends where follow lists are: not the marketplaces’ relays, nor the phone’s, unless the person’s relay list names them', async () => {
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    const relays = app.followRelays();
+    expect(relays).toContain('wss://purplepag.es');
+    expect(relays).toContain(`wss://${DITTO}`);
+    expect(relays.some((r) => /plebeian|conduit|signer\.example/.test(r))).toBe(false);
+    // Their relay list names Plebeian's relay: then it is asked, and sent to.
+    net.relayList = finalizeEvent({ kind: 10002, created_at: NOW - 100, tags: [['r', `wss://${PLEB}`]], content: '' }, ME_SK);
+    await openShop(5);
+    followButton()!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    expect(net.askedRelays.has(`wss://${PLEB}`)).toBe(true);
+    expect(published[0]!.relays).toContain(`wss://${PLEB}`);
+    expect(published[0]!.relays).not.toContain(SIGNER_RELAY);
+  });
+
+  it('upgraded from a build that kept only a note of the list ([A, B]), with every relay sending the older [A]: Follow C is refused, not built on [A]; once [A, B] is read, it is', async () => {
+    signIn();
+    const older = listOf([pk(2)], NOW - 3600), newer = listOf([pk(2), pk(3)], NOW - 600);
+    localStorage.setItem('sofa-market:follows', JSON.stringify(record(newer)));
+    net.list = older;
+    const relays = relay(older);
+    await start(relays);
+    await pass(9000);
+    expect(known()).toBeNull(); // the earlier build kept no signed copy
+    await openShop(5);
+    followButton()!.click(); await settle();
+    expect(dialog()).toBeNull();
+    expect(toasts().some((t) => t.startsWith('This TV has seen a newer follow list than your relays sent'))).toBe(true);
+    expect([asked.length, published.length]).toEqual([0, 0]);
+    // A relay has it after all: read again (as the refusal asked), it is in K, and Follow builds on it.
+    relays[PLEB]!.events.push(newer);
+    net.list = newer;
+    await pass(9000);
+    followButton()!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    expect(tagsOf(published[0]!.event)).toEqual([pk(2), pk(3), pk(5)]);
+  });
+
+  it('each follow list the row reads is told to Follow (K) as it arrives, not once every relay has answered', async () => {
+    signIn();
+    const list = listOf([pk(2)], NOW - 600);
+    // Plebeian's relay answers at once; purplepag.es (always waited for) not for a while.
+    await start({ ...relay(list), [PURPLE]: { events: [], after: 4000 } });
+    await pass(200);
+    expect(app.follows.at).toBe(0); // the read isn't over
+    expect(JSON.parse(known()!)).toBeTruthy();
+    expect(known()).toContain(list.id);
+  });
+
+  it('a TV save goes only once a read in full (or a confirmed Follow) shows it followed: not on an older list that arrives first', async () => {
+    signIn();
+    localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([2, 5].map((n, i) => ({ pubkey: pk(n), market: 'gamma', name: `Saved ${n}`, picture: '', addedAt: i + 1 }))));
+    const older = listOf([pk(2), pk(5)], NOW - 3600), newer = listOf([pk(2)], NOW - 600);
+    // The older list (with 5) comes first; the current one (without it) later.
+    await start({ ...relay(older), [PURPLE]: { events: [newer], after: 1500 } }); // purplepag.es: always waited for
+    await pass(9000);
+    const savedKeys = () => (JSON.parse(localStorage.getItem('sofa-market:favourite-shops') ?? '[]') as { pubkey: string }[]).map((f) => f.pubkey);
+    expect(savedKeys()).toEqual([pk(2), pk(5)]); // nothing gone on a list as it arrived
+    expect(app.savedOnTv().map((f) => f.pubkey)).toEqual([pk(5)]);
+    // Follow's read in full (every relay it needs): 2 is followed, so it goes; 5 isn't, so it stays.
+    net.list = newer;
+    await openShop(2);
+    followButton()!.click(); await settle();
+    expect(savedKeys()).toEqual([pk(5)]);
+  });
+
+  it('a TV save stays while the Follow that covers it is unconfirmed (no relay said OK)', async () => {
+    signIn();
+    localStorage.setItem('sofa-market:favourite-shops', JSON.stringify([{ pubkey: pk(5), market: 'gamma', name: 'Saved 5', picture: '', addedAt: 1 }]));
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    await openShop(5);
+    publishMode = 'unconfirmed';
+    followButton()!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    const k = JSON.parse(known()!) as { confirmed: boolean; list: Event };
+    expect(k.confirmed).toBe(false);
+    expect(tagsOf(k.list)).toContain(pk(5));
+    // The next Follow reads while that change is still unconfirmed: the save stays.
+    await pass(6000);
+    await openShop(4);
+    followButton()!.click(); await settle();
+    expect(dialog()!.textContent).toContain('Follow ');
+    const savedKeys = (JSON.parse(localStorage.getItem('sofa-market:favourite-shops') ?? '[]') as { pubkey: string }[]).map((f) => f.pubkey);
+    expect(savedKeys).toEqual([pk(5)]);
+  });
+
+  it('"New from shops you follow" shows with a single listing', async () => {
+    signIn();
+    await start(relay(listOf([pk(4)], NOW - 50), [item('Only one', 4, NOW - 100)]));
+    await pass(15_000);
+    expect(rows()[0]!.label).toBe('New from shops you follow');
+    expect(row('New from shops you follow')!.cards).toEqual(['Only one']);
+  });
+
+  it('the Follow asked for while signed out survives the bunker:// keyboard', async () => {
+    const phone = fakePhone();
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list), '/', { phone });
+    await pass(9000);
+    await openShop(5);
+    followButton()!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => /bunker/i.test(b.textContent!))!.click(); await settle();
+    const keyboard = app.router.dialogs.at(-1)!.dialog as { kind: string; onSubmit: (v: string) => void };
+    expect(keyboard.kind).toBe('keyboard');
+    await app.router.closeDialog(); await settle();
+    keyboard.onSubmit(`bunker://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(SIGNER_RELAY)}`); await settle();
+    const t = phone.tries.at(-1)!;
+    t.connect.ok(); await settle();
+    t.key.ok(ME); await settle(); await pass(3000);
+    expect(app.userPubkey).toBe(ME);
+    expect(dialog()!.textContent).toContain(`Follow ${NAME}?`);
+  });
+
+  it('paired again for a Follow: it carries on only once the sign-in’s own work is done (under the follow lock), and the dialog says "Pair your phone again"', async () => {
+    const phone = fakePhone();
+    signIn(ME, { phone: null });
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list), '/', { phone });
+    await pass(9000);
+    await openShop(5);
+    let release!: () => void;
+    const held = locks.request(`sofa-market-follow:${ME}`, () => new Promise<void>((r) => { release = r; }));
+    followButton()!.click(); await settle();
+    expect(document.querySelector('[role="dialog"] h2')!.textContent).toBe('Pair your phone again');
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await settle();
+    qr!.connect.ok(); await settle();
+    qr!.key.ok(ME); await settle(); await pass(3000);
+    expect(dialog()).toBeNull(); // the sign-in has closed, but the session isn't kept yet
+    expect(app.phoneOf(ME).paired).toBe(false);
+    const reads = net.reads;
+    release(); await held; await settle(); await pass(3000);
+    expect(app.phoneOf(ME).paired).toBe(true);
+    expect(net.reads).toBeGreaterThan(reads);
+    expect(dialog()!.textContent).toContain(`Follow ${NAME}?`);
+  });
+
+  it('the Account page’s Pair again says "Pair your phone again"', async () => {
+    signIn(ME);
+    await start(relay(null));
+    await pass(3000);
+    app.router.tabTo({ name: 'account' }); await pass(3000);
+    // Mark the phone silent, as a timed-out signature does, so Pair again shows.
+    const paired = JSON.parse(localStorage.getItem('sofa-market:paired')!) as { silent?: boolean }[];
+    paired[0]!.silent = true;
+    localStorage.setItem('sofa-market:paired', JSON.stringify(paired));
+    await start(relay(null), '/');
+    app.router.tabTo({ name: 'account' }); await pass(3000);
+    document.querySelector<HTMLElement>('[data-key="account-pair-again"]')!.click(); await settle();
+    expect(document.querySelector('[role="dialog"] h2')!.textContent).toBe('Pair your phone again');
+  });
+
+  it('signed in to carry on a Follow, as an account that already follows the shop: "Already following", never an Unfollow question', async () => {
+    const phone = fakePhone();
+    net.list = listOf([pk(2), pk(5)], NOW - 3600);
+    await start(relay(net.list), '/', { phone });
+    await pass(9000);
+    await openShop(5);
+    followButton()!.click(); await settle();
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await settle();
+    qr!.connect.ok(); await settle();
+    qr!.key.ok(ME); await settle(); await pass(1000);
+    expect(toasts()).toContain(`Already following ${NAME}`);
+    expect(dialog()).toBeNull();
+    expect(asked).toHaveLength(0);
+  });
+
+  it('a Follow carried on after pairing again stays a Follow even when the list read meanwhile shows the shop followed: "Already following", never an Unfollow question', async () => {
+    const phone = fakePhone();
+    signIn(ME, { phone: null });
+    net.list = listOf([pk(2)], NOW - 3600);
+    const relays = relay(net.list);
+    await start(relays, '/', { phone });
+    await pass(9000);
+    await openShop(5);
+    let release!: () => void;
+    const held = locks.request(`sofa-market-follow:${ME}`, () => new Promise<void>((r) => { release = r; }));
+    expect(app.followingShop(pk(5))).toBe(false);
+    followButton()!.click(); await settle(); // the button reads "Follow"
+    const [qr] = phone.tries;
+    qr!.scan.ok(); await settle();
+    qr!.connect.ok(); await settle();
+    qr!.key.ok(ME); await settle(); await pass(3000);
+    // Followed in another app meanwhile, and read before the Follow carries on.
+    net.list = listOf([pk(2), pk(5)], NOW - 60);
+    relays[PLEB]!.events.push(net.list);
+    void app.follows.refresh(true); await pass(3000);
+    expect(app.followingShop(pk(5))).toBe(true);
+    release(); await held; await settle();
+    await pass(1000);
+    expect(toasts()).toContain(`Already following ${NAME}`);
+    expect(dialog()).toBeNull();
+    expect(asked).toHaveLength(0);
+  });
+
+  it('a big first read: the top place is kept 8 seconds at most, then the row comes up there later, moving no focus', async () => {
+    signIn();
+    // Shop 2's listings only where only questions about particular shops are answered, slowly: not in "Just listed".
+    const slow = (f: Filter) => (f.authors && f.kinds?.includes(30402) ? 4500 : 'silent');
+    await start({ [PLEB]: { events: [...set('home', 24), listOf([pk(2)], NOW - 50)], after: 10 }, [CONDUIT]: { events: own(2, 6, 'Two', NOW - 100), after: slow as never } });
+    await pass(500);
+    expect(rows()[0]!.label).toBe('New from shops you follow');
+    await pass(8000);
+    expect(rows()[0]!.label).toBe('Just listed');
+    const card = document.querySelectorAll<HTMLElement>('.shelf[aria-label="Just listed"] .card:not(.blank)')[0]!;
+    card.focus();
+    await pass(20_000);
+    expect(rows()[0]!.label).toBe('New from shops you follow');
+    expect(row('New from shops you follow')!.cards.length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(card);
+  });
+
+  it('signing out drops the list Follow kept for them, unless it holds a change no relay has confirmed', async () => {
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    await openShop(5);
+    followButton()!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    expect(known()).not.toBeNull();
+    expect(await app.signOut()).toBe(true);
+    expect(known()).toBeNull();
+    expect(localStorage.getItem(`sofa-market:relays-known:${ME}`)).toBeNull();
+    // A change no relay confirmed: kept.
+    localStorage.clear();
+    signIn();
+    net.list = listOf([pk(2)], NOW - 3600);
+    await start(relay(net.list));
+    await pass(9000);
+    await openShop(5);
+    publishMode = 'unconfirmed';
+    followButton()!.click(); await settle();
+    dialogButton('Follow')!.click(); await settle();
+    expect(await app.signOut()).toBe(true);
+    expect(known()).not.toBeNull();
   });
 });
 

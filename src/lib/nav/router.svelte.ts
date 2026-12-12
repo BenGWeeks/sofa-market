@@ -13,7 +13,7 @@ import type { Market } from '../market/model';
 export type Dialog =
   | { kind: 'keyboard'; title: string; value?: string; hint?: string; submitLabel?: string; secret?: boolean; onSubmit: (value: string) => void | Promise<void> }
   | { kind: 'confirm'; title: string; body: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void>; cancelLabel?: string; onCancel?: () => void | Promise<void> }
-  | { kind: 'pair' }
+  | { kind: 'pair'; /** Pairing the account signed in again (its phone, for Follow): not adding one. */ again?: boolean }
   | { kind: 'country' }
   | { kind: 'phone'; product: string; address: string; pubkey: string; unchecked: boolean; /** There is none left: only to look at. */ soldOut: boolean; text: string; marketplace: string | null }
   | { kind: 'listening'; onText: (text: string) => void }

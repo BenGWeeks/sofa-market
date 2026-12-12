@@ -94,7 +94,7 @@
               <!-- Its phone didn't answer a Follow: Sofa may have been taken off the signer app. Pairing again sets it right. -->
               {#if app.phoneOf(a.pubkey).silent}
                 <span class="tag silent" data-key="account-silent">Phone not answering</span>
-                <button class="btn" data-focusable data-key="account-pair-again" onclick={() => app.router.openDialog({ kind: 'pair' })}>Pair again</button>
+                <button class="btn" data-focusable data-key="account-pair-again" onclick={() => app.router.openDialog({ kind: 'pair', again: true })}>Pair again</button>
               {/if}
             {:else}
               <button class="btn who-row" data-focusable data-key="account-switch-{tag(a.pubkey)}" onclick={() => app.switchAccount(a.pubkey)}>

@@ -15,11 +15,16 @@
  * - One change at a time: a Web Lock per person, held from the read before signing to the end
  *   of sending; sign-out and signing in as someone else take it first. No Web Locks: no Follow.
  *   K is written under a second lock per person, read back each time.
- * - The read: the relay list (NIP-65) from the configured and signer's relays and from the
+ * - The read: the relay list (NIP-65) from the host's relays (not the signer's) and from the
  *   relays it names (a newer one there is taken, its relays asked in turn); then the follow
- *   list from all of them. Every write relay must be one this TV uses and must answer (EOSE);
- *   of the configured and signer's relays, all but one when there are three or more. Anything
- *   dropped or cut off refuses (it might have held a newer list).
+ *   list from all of them. Every write relay must be one this TV uses and must answer (EOSE).
+ *   Any relay reached that doesn't finish its answer (no EOSE in time, closed, cut off) refuses:
+ *   it might hold a newer list. One that can't be reached at all is unavailable: of the
+ *   host's relays, one may be when there are three or more. Anything dropped
+ *   refuses. The list is sent only to relays whose read finished (the last read before sending).
+ * - The clock: a note from someone else dated within 10 minutes of this TV's clock (either way)
+ *   must have been seen, and this TV's clock never dates the list more than a minute past the
+ *   newest one (K dated later is followed, one second after it, up to 10 minutes ahead).
  * - Delivery: a relay's OK confirms it. Certainly never delivered (refused by every relay it
  *   reached, or a new change that never left): K goes back to what it was. No answer: K stays,
  *   unconfirmed, and the same Follow again sends it again (no new signature).
@@ -61,6 +66,7 @@ export const CHANGED_MEANWHILE = 'Your follow list changed while this was under 
 export const CHANGED_WHILE_SENDING = 'Your follow list changed while this was being sent: check it in another app before trying again';
 export const CONFLICT = 'Your follow list was changed in another app while a change from this TV was unconfirmed, so nothing was changed. Make any follow change in another app, then try again';
 export const TOO_MANY_WAITING = 'Your last few changes haven’t been confirmed by any relay yet, so nothing was changed. Press Follow or Unfollow again on one of them to send it again';
+export const RELAYS_INCOMPLETE = 'Couldn’t check all your relays, so nothing was changed. Try again';
 export const CLOCK_UNCHECKED = 'Couldn’t check this TV’s clock against the relays, so nothing was changed. Check the TV’s date and time, then try again';
 export const RELAYS_CHANGED = 'Your relays changed while this was under way, so nothing was sent. Try again';
 export const FUTURE_DATED = 'Your follow list is dated ahead of this TV’s clock (another app’s clock, or this one’s), so nothing was changed';
@@ -85,6 +91,10 @@ export const relayNotUsed = (relay: string): string => `Your relay list names ${
 
 /** A new list is dated max(now, K + 1): more than this past `now` (K dated in the future), and nothing is changed (s). */
 export const MAX_AHEAD_S = 10 * 60;
+/** The clock check: a note from someone else dated no more than this before this TV's clock (or MAX_AHEAD_S after it) (s). */
+export const CLOCK_WINDOW_S = 10 * 60;
+/** A new list is never dated more than this past the newest note from someone else that the relays gave (s). */
+export const PAST_NEWEST_S = 60;
 
 /** What prepareFollow read, to show in the confirmation. commitFollow reads again; it takes only who and what from here. */
 export interface FollowPlan {
@@ -120,12 +130,12 @@ export interface FollowHost {
   publish: Publisher;
   /** K (the follow list) changed for `pubkey`: the follows row. */
   knownChanged(pubkey: string, known: Known): void;
-  /** Was a checked event by someone other than `pubkey`, dated from `since` to `until`, seen this session? (The clock check.) */
-  seenFromOthers(pubkey: string, since: number, until: number): boolean;
+  /** The newest checked event by someone other than `pubkey`, dated from `since` to `until`, seen this session (its created_at; null: none). (The clock check.) */
+  newestFromOthers(pubkey: string, since: number, until: number): number | null;
 }
 
-/** One relay's answer to one question. */
-interface RelayRead { relay: string; answered: boolean; dropped: boolean; auth: boolean }
+/** One relay's answer to one question: `reached` false, it couldn't be connected to at all. */
+interface RelayRead { relay: string; reached: boolean; answered: boolean; dropped: boolean; auth: boolean }
 
 interface Read { known: Known; relayListId: string | null; readFrom: string[]; sendTo: string[] }
 
@@ -279,13 +289,16 @@ export class FollowEditor {
     await this.settle();
     if (signal.aborted) throw new FollowCancelled('Cancelled');
     return reads.map((r, i) => (r.status === 'fulfilled'
-      ? { relay: relays[i]!, answered: r.value.eose > 0, dropped: r.value.dropped > 0, auth: (r.value.closed ?? []).some((c) => c.startsWith('auth-required')) }
-      : { relay: relays[i]!, answered: false, dropped: false, auth: false }));
+      ? { relay: relays[i]!, reached: true, answered: r.value.eose > 0, dropped: r.value.dropped > 0, auth: (r.value.closed ?? []).some((c) => c.startsWith('auth-required')) }
+      : { relay: relays[i]!, reached: false, answered: false, dropped: false, auth: false })); // the reader rejects only if it reached no relay
   }
 
   /**
-   * Enough relays answered? Every write relay must (else refused, naming it); of the others
-   * (configured and the signer's), one may be missing when there are three or more of them.
+   * Enough relays answered? Every write relay must (else refused, naming it). Any other relay
+   * reached that didn't finish its answer (no EOSE in time, closed, cut off) refuses: it may hold
+   * a newer list, and must never be sent one built without it. One that couldn't be reached at
+   * all is unavailable (and isn't sent to): of the host's relays, one may be when there are
+   * three or more of them.
    */
   #enough(reads: RelayRead[], home: string[], writes: string[], otherwise: string): void {
     const mustAnswer = new Set(writes.map((r) => normalizeURL(r)));
@@ -293,6 +306,7 @@ export class FollowEditor {
       if (r.answered || !mustAnswer.has(normalizeURL(r.relay))) continue;
       throw new FollowRefused(r.auth ? writeRelayAuth(r.relay) : writeRelaySilent(r.relay));
     }
+    if (reads.some((r) => r.reached && !r.answered)) throw new FollowRefused(RELAYS_INCOMPLETE);
     if (reads.filter((r) => !r.answered).length > (home.length >= 3 ? 1 : 0)) throw new FollowRefused(otherwise);
   }
 
@@ -307,7 +321,9 @@ export class FollowEditor {
   /** Look for newer lists (relay list, then follow list) everywhere they might be; K is then the base. */
   async #read(account: Paired, signal: AbortSignal): Promise<Read> {
     const pk = account.pubkey;
-    const home = uniqueRelays(this.#host.relays(), account.session.bunker.relays);
+    // Sofa Market: the host's relays only. The signer's (NIP-46) relays are asked, and sent to, only if
+    // the person's own relay list names them (as a write relay, below).
+    const home = uniqueRelays(this.#host.relays());
     if (!home.length) throw new FollowRefused(NO_FOLLOW_LIST);
     // The relay list: from the configured and signer's relays, then from those K's names (and so on).
     let rk: Known | null = null;
@@ -326,11 +342,13 @@ export class FollowEditor {
     this.#enough(rl, home, writes, NO_RELAY_LIST);
     // The follow list, from all of them.
     const readFrom = uniqueRelays(home, writes);
-    const sendTo = uniqueRelays(this.#host.relays(), writes);
     const fl = await this.#each(readFrom, FOLLOW_LIST_KIND, pk, signal);
     const known = await this.#knownWritten(FOLLOW_LIST_KIND, pk);
     if (fl.some((r) => r.dropped)) throw new FollowRefused(NOT_IN_FULL);
     this.#enough(fl, home, writes, NO_FOLLOW_LIST);
+    // Sent only where this read finished (one that couldn't be reached is left out).
+    const finished = new Set(fl.filter((r) => r.answered).map((r) => normalizeURL(r.relay)));
+    const sendTo = uniqueRelays(this.#host.relays(), writes).filter((r) => finished.has(normalizeURL(r)));
     if (!known) throw new FollowRefused(NO_FOLLOW_LIST); // never a list from nothing
     if (known.conflict) throw new FollowRefused(CONFLICT);
     return { known, relayListId: rk?.list.id ?? null, readFrom, sendTo };
@@ -358,10 +376,15 @@ export class FollowEditor {
     if (waiting(k) >= MAX_CHAIN) throw new FollowRefused(TOO_MANY_WAITING);
   }
 
-  /** The list to sign: K with the change, dated max(now, K + 1); refused if too big or too far ahead. */
-  #template(base: Event, tags: string[][], pubkey: string): EventTemplate {
+  /**
+   * The list to sign: K with the change, dated max(K + 1, min(now, `latest`)): this TV's clock
+   * never takes it past `latest` (the clock check's: a minute past the newest note the relays
+   * gave), though K dated later (another device's clock ahead) is followed, one second after it.
+   * Refused if too big, or dated more than MAX_AHEAD_S past this TV's clock.
+   */
+  #template(base: Event, tags: string[][], pubkey: string, latest = Infinity): EventTemplate {
     const now = this.#host.now();
-    const template = followListTemplate(base, tags, now);
+    const template = followListTemplate(base, tags, Math.min(now, latest));
     if (template.created_at > now + MAX_AHEAD_S) throw new FollowRefused(FUTURE_DATED);
     if (!fitsPhoneSigning(template, pubkey)) throw new FollowRefused(TOO_BIG);
     return template;
@@ -386,19 +409,24 @@ export class FollowEditor {
   }
 
   /**
-   * This TV's clock is trusted, but not when it is an hour or more ahead: one checked note from
-   * someone else (not whoever is signed in now), dated within the last hour by this clock and no
-   * more than 10 minutes ahead of it, says it isn't. Already seen this session (anything checked:
-   * listings, profiles), no question is asked.
+   * This TV's clock is trusted only within 10 minutes of the relays': a checked note from someone
+   * else (not whoever is signed in now), dated no more than 10 minutes before this clock and no
+   * more than 10 minutes after it, must have been seen. Gives the newest such note's date: the
+   * new list is never dated more than PAST_NEWEST_S past it. One seen this session (anything
+   * checked: listings, profiles) recent enough that it caps nothing is enough; otherwise the
+   * configured relays are asked for a few notes.
    */
-  async #clockChecked(pubkey: string, signal: AbortSignal): Promise<void> {
-    const now = this.#host.now(), since = now - 3600, until = now + MAX_AHEAD_S;
-    if (this.#host.seenFromOthers(pubkey, since, until)) return;
+  async #clockChecked(pubkey: string, signal: AbortSignal): Promise<number> {
+    const now = this.#host.now(), since = now - CLOCK_WINDOW_S, until = now + MAX_AHEAD_S;
+    let newest = this.#host.newestFromOthers(pubkey, since, until);
+    if (newest !== null && newest + PAST_NEWEST_S >= now) return newest;
     const { events } = await this.#host.reader.query(this.#host.relays(), [{ kinds: [1], since, until, limit: 3 }], { signal, maxEventsPerRelay: 3, maxChars: 300_000 })
       .catch(() => ({ events: [] as Event[] }));
     if (signal.aborted) throw new FollowCancelled('Cancelled');
     const fits = (e: Event) => e.kind === 1 && e.pubkey !== pubkey && e.created_at >= since && e.created_at <= until && this.#host.verify(e);
-    if (!events.some(fits)) throw new FollowRefused(CLOCK_UNCHECKED);
+    for (const e of events) if (fits(e) && (newest === null || e.created_at > newest)) newest = e.created_at;
+    if (newest === null) throw new FollowRefused(CLOCK_UNCHECKED);
+    return newest;
   }
 
   async #commitHeld(plan: FollowPlan, account: Paired, signal: AbortSignal): Promise<FollowDone> {
@@ -431,8 +459,8 @@ export class FollowEditor {
       }
     } else {
       parent = first.known.list;
-      const template = this.#template(parent, tags, pk);
-      await this.#clockChecked(pk, signal);
+      const newest = await this.#clockChecked(pk, signal);
+      const template = this.#template(parent, tags, pk, newest + PAST_NEWEST_S);
       if (!mayGo(kNow(), template, parent, who, action) || !relaysNow()) throw new FollowRefused(CHANGED_MEANWHILE);
       try {
         event = await this.#host.signOnPhone(template, plan.pairing, signal);
@@ -473,7 +501,7 @@ export class FollowEditor {
     // G and the account, right before each send.
     const go = () => mayGo(kNow(), event, parent, who, action) && relaysNow();
     const mayPublish = () => !signal.aborted && samePairing(loadAccount(this.#host.storage), account) && go();
-    const sendTo = uniqueRelays(first.sendTo, again.sendTo);
+    const sendTo = again.sendTo; // where the last read finished
     let result: PublishResult;
     try {
       result = await this.#host.publish(event, sendTo, { signal, mayPublish });

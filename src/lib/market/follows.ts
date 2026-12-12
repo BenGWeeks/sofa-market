@@ -30,7 +30,8 @@ export const AHEAD_S = 600;
 const KEY = /^[0-9a-f]{64}$/;
 const MARKETS: readonly Market[] = ['gamma', 'conduit'];
 
-export interface ContactList { id: string; at: number; follows: string[] }
+/** `k`: taken from Follow's own record (K), not read: a later K may take it back to an older list (a change of this TV's undone). */
+export interface ContactList { id: string; at: number; follows: string[]; k?: true }
 export interface FollowedShop { pubkey: string; market: Market }
 /**
  * What is kept. `shops`: found by asking about the whole list, the only ones Home asks about. `seen`:
@@ -77,7 +78,7 @@ export function followsOf(ev: Pick<NostrEvent, 'tags'>, owner: string, max = MAX
 export function cleanRecord(v: unknown, now = Date.now()): FollowRecord | null {
   const r = v as (Partial<Omit<FollowRecord, 'v'>> & { v?: unknown }) | null;
   if (!r || typeof r !== 'object' || typeof r.owner !== 'string' || !KEY.test(r.owner) || !r.list || typeof r.list !== 'object') return null;
-  const { id, at, follows } = r.list;
+  const { id, at, follows, k } = r.list;
   if (typeof id !== 'string' || !KEY.test(id) || !Number.isSafeInteger(at) || at > now / 1000 + AHEAD_S || !Array.isArray(follows)) return null;
   const list = followsOf({ tags: follows.map((k) => ['p', k]) }, r.owner), following = new Set(list), current = r.v === VERSION;
   const read = (from: unknown, not: ReadonlySet<string> = new Set()): FollowedShop[] => {
@@ -89,7 +90,7 @@ export function cleanRecord(v: unknown, now = Date.now()): FollowRecord | null {
     return [...out.values()].slice(0, MAX_FOLLOWED_SHOPS);
   };
   const shops = current ? read(r.shops) : [], found = new Set(shops.map((s) => s.pubkey));
-  return { v: VERSION, owner: r.owner, list: { id, at, follows: list }, readAt: current && Number.isFinite(r.readAt) ? Number(r.readAt) : 0, shops, seen: read(current ? r.seen : r.shops, found) };
+  return { v: VERSION, owner: r.owner, list: { id, at, follows: list, ...(k === true ? { k } : {}) }, readAt: current && Number.isFinite(r.readAt) ? Number(r.readAt) : 0, shops, seen: read(current ? r.seen : r.shops, found) };
 }
 
 export interface FollowStore { load(): unknown; save(r: FollowRecord): void; clear(): void }
@@ -207,6 +208,8 @@ export class Follows {
   get discovered(): readonly FollowedShop[] { return this.#record?.shops ?? []; }
   /** When the list was written (Unix seconds), 0 for none. */
   get at(): number { return this.#record?.list.at ?? 0; }
+  /** The list kept (id and date), whoever's it is (see `owner`): kept by this build or an earlier one, it is the newest this TV has had. */
+  get list(): { id: string; at: number } | null { const l = this.#record?.list; return l ? { id: l.id, at: l.at } : null; }
 
   #now(): number { return this.#d.now?.() ?? Date.now(); }
 
@@ -301,7 +304,7 @@ export class Follows {
     const ev = newestList(k ? [...events, k] : events, owner, now, this.#d.verify);
     // Only a newer list replaces the one kept: a relay that hasn't heard of it can't bring an older one back.
     const list: ContactList | null = ev && (!had || supersedes({ at: ev.created_at, id: ev.id }, { at: had.list.at, id: had.list.id }))
-      ? { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner) } : had?.list ?? null;
+      ? { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner), ...(events.some((e) => e.id === ev.id) ? {} : { k: true as const }) } : had?.list ?? null;
     if (!list) {
       // All there was is a list dated ahead: it goes.
       if (r) this.#clear(true);
@@ -312,6 +315,10 @@ export class Follows {
     let found: Awaited<ReturnType<FollowDeps['sellers']>> = { found: [], complete: false };
     try { found = list.follows.length ? await this.#d.sellers([...list.follows], () => era === this.#era && this.#wanted(owner)) : { found: [], complete: true }; } catch { /* as if nobody answered */ }
     if (era !== this.#era) return;
+    // The list changed meanwhile (Follow's, taken in): this answer is about one that isn't the list now,
+    // and changes nothing (the next read is about the one that is).
+    const meanwhile = this.#record?.list.id;
+    if (meanwhile && meanwhile !== had?.list.id && meanwhile !== list.id) return;
     const following = new Set(list.follows), newest = new Map<string, Pick<Product, 'market' | 'createdAt'>>();
     for (const p of found.found) {
       if (p.test || !following.has(p.pubkey)) continue;
@@ -337,7 +344,10 @@ export class Follows {
     if (!this.#wanted(owner) || r?.list.id === ev.id || ev.created_at > this.#now() / 1000 + AHEAD_S) return Promise.resolve();
     // None read yet: read now (K is taken in as it is read).
     if (!r) return this.refresh(true);
-    const list: ContactList = { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner) };
+    // Never back to an older list than one read (or kept by an earlier build, which kept no signed copy
+    // for Follow to know): only K's own may be taken back (this TV's change, undone).
+    if (!r.list.k && !supersedes({ at: ev.created_at, id: ev.id }, { at: r.list.at, id: r.list.id })) return Promise.resolve();
+    const list: ContactList = { id: ev.id, at: ev.created_at, follows: followsOf(ev, owner), k: true };
     const following = new Set(list.follows), before = new Set(r.list.follows), era = this.#era;
     const fresh = list.follows.filter((k) => !before.has(k));
     this.#save({ ...r, list, shops: this.#ordered(r.shops.filter((s) => following.has(s.pubkey)), list.follows), seen: this.#ordered(r.seen.filter((s) => following.has(s.pubkey)), list.follows) });

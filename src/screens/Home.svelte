@@ -5,7 +5,7 @@
   import FilterBar from '../components/FilterBar.svelte';
   import Loading from '../components/Loading.svelte';
   import ProductRow from '../components/ProductRow.svelte';
-  import { FOLLOWED_LABEL, type Row } from '../lib/market/visit.svelte';
+  import { FOLLOWED_LABEL, FOLLOWED_WAIT_MS, type Row } from '../lib/market/visit.svelte';
 
   const visit = app.enterHome();
   let end = $state<HTMLElement>();
@@ -35,10 +35,13 @@
   onMount(() => () => app.leaveHome());
   /**
    * "New from shops you follow" is always the first row, above "Just listed": its place is kept while it
-   * may still come (the list being read), as blank cards that can't be focused, so it arrives in place.
-   * If it turns out empty the place goes.
+   * may still come (the list being read), as blank cards that can't be focused, so it arrives in place:
+   * for FOLLOWED_WAIT_MS at most. If it turns out empty the place goes.
    */
-  const followed = $derived(app.followedSlot(visit));
+  // Kept for a while only (a big list can take long to read): then it comes when it comes.
+  let patient = $state(true);
+  onMount(() => { const t = setTimeout(() => { patient = false; }, FOLLOWED_WAIT_MS); return () => clearTimeout(t); });
+  const followed = $derived.by(() => { const slot = app.followedSlot(visit); return slot === 'waiting' && !patient ? null : slot; });
   const keep: Row = { id: 'followed', label: FOLLOWED_LABEL, cards: [], done: false, early: true };
   const others = (rows: readonly Row[]) => rows.filter((r) => r.id !== 'followed');
   // When that place opens or closes above what has the focus, the page scrolls with it: the focused row stays where it is on screen.

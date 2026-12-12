@@ -73,6 +73,8 @@
   /** This dialog, as the router holds it. */
   const me = app.router.dialogs.at(-1);
   const onTop = () => app.router.dialogs.at(-1) === me;
+  /** Opened to pair the signed-in account's phone again (Follow, or the Account page's Pair again). */
+  const again = !ORDERING && !!app.userPubkey && me?.dialog.kind === 'pair' && !!me.dialog.again;
 
   let uri = $state('');
   let status = $state(SCAN);
@@ -95,8 +97,9 @@
     // Back from the bunker:// keyboard with a link being tried: that is the attempt, not a new QR.
     if (current?.kind === 'bunker' && !current.cancelled) mine.show({ status: 'Connecting to your signer…', failed: false, qr: '' });
     else begin();
-    // Gone without pairing (Cancel, Back): a Follow that was waiting for it goes too.
-    return () => { if (view === mine) view = null; stop(); app.pairingGivenUp(); };
+    // Gone without pairing (Cancel, Back): a Follow that was waiting for it goes too. Not when the
+    // bunker:// keyboard is only over it: this sign-in is still there, under it, and comes back.
+    return () => { if (view === mine) view = null; stop(); if (!app.router.dialogs.includes(me!)) app.pairingGivenUp(); };
   });
   // Back cancels at once, before the page has gone back: keydown comes before the browser moves.
   // That includes Alt+Left, which is how Sofa sends the remote's Back and which the browser itself
@@ -126,7 +129,7 @@
 
 <svelte:window onkeydowncapture={onKey} />
 
-<Frame title={app.userPubkey && !ORDERING ? 'Add an account' : 'Sign in with your phone'} wide>
+<Frame title={again ? 'Pair your phone again' : app.userPubkey && !ORDERING ? 'Add an account' : 'Sign in with your phone'} wide>
   <div class="pair">
     {#if uri}<QrCode text={uri} size="30rem" />{/if}
     <div class="stack">

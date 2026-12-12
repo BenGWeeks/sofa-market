@@ -37,6 +37,8 @@ const empty = (id: string): Spec => ({ id, label: LABELS[id] ?? id, order: 'give
 const FOLLOWED_FIRST_MS = 1200;
 /** Its label: what the shops you follow on Nostr listed last, newest first. */
 export const FOLLOWED_LABEL = 'New from shops you follow';
+/** How long Home keeps the top place for that row while it may still come: then the place goes, and the row comes up there once it can (the page scrolling so the focused row stays put). */
+export const FOLLOWED_WAIT_MS = 8000;
 const READS_AT_ONCE = 2;
 /** Asked of each relay for a category's row, which shows twelve. "See all" asks for more. */
 const ROW_READ = 60;
@@ -387,7 +389,7 @@ export class Visit {
   #followedSpec(): Spec | null {
     const shops = this.#followedShops();
     if (!shops.length) return null;
-    const spec: Spec = { id: 'followed', label: FOLLOWED_LABEL, order: 'newest', fits: () => false, fed: 'no' };
+    const spec: Spec = { id: 'followed', label: FOLLOWED_LABEL, order: 'newest', min: 1, fits: () => false, fed: 'no' };
     this.#member(spec, shops);
     return spec;
   }

@@ -656,3 +656,48 @@ describe('which follows sell: only the sweep’s own answers count', () => {
     expect(log.filter((f) => f.kinds?.includes(30402)).map((f) => f.authors)).toEqual([[busy, quiet].sort(), [quiet]]);
   });
 });
+
+describe('a slow look for sellers, and a newer list meanwhile', () => {
+  it('a read paused in its seller lookup on [A], with [A, B] taken in meanwhile: the old lookup, ending, changes nothing', async () => {
+    const A = key(1), B = key(2);
+    const older = list([A], NOW_S - 200), newer = list([A, B], NOW_S - 100);
+    let release!: () => void;
+    const paused = new Promise<void>((r) => { release = r; });
+    let first = true;
+    const { f, store } = make({
+      events: [older],
+      sellers: async (keys) => {
+        if (first) { first = false; await paused; return { found: [product(1)], complete: true }; }
+        return { found: keys.includes(B) ? [product(2)] : [], complete: true };
+      },
+    });
+    f.start(ME);
+    await vi.waitFor(() => expect(first).toBe(false)); // the first read is in its seller lookup, about [A]
+    // No record yet: taking [A, B] reads now, which waits for the one under way; so take it once there is one.
+    release();
+    await f.refresh();
+    expect((store.kept() as FollowRecord).list.id).toBe(older.id);
+    // Again, with a record: pause the next lookup, take [A, B] meanwhile, then let the old lookup end.
+    let again!: () => void;
+    const hold = new Promise<void>((r) => { again = r; });
+    first = true;
+    const { f: g, store: kept } = make({
+      store: memory(store.kept()),
+      events: [older],
+      sellers: async (keys) => {
+        if (first) { first = false; await hold; return { found: [product(1)], complete: true }; }
+        return { found: keys.includes(B) ? [product(2)] : [], complete: true };
+      },
+    });
+    g.start(ME);
+    const reading = g.refresh(true);
+    await vi.waitFor(() => expect(first).toBe(false));
+    await g.take(ME, newer);
+    expect((kept.kept() as FollowRecord).list.id).toBe(newer.id);
+    again();
+    await reading;
+    expect((kept.kept() as FollowRecord).list.id).toBe(newer.id);
+    expect(g.follows).toEqual([A, B]);
+    expect(g.shops.map((s) => s.pubkey).sort()).toEqual([A, B].sort());
+  });
+});
